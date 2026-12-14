@@ -264,6 +264,15 @@ S.requestedItemIDs = {}
 S.pendingItemInfoIDs = {}
 S.itemInfoPending = false
 S.dirty = true
+S.buildToken = 0
+S.debounceToken = 0
+S.debouncePending = false
+S.isBuilding = false
+S._lastScanBtnSig = nil
+S._lastScanPillSig = nil
+S._activeBuildSig = nil
+S._justRefreshedOnShow = false
+S.pendingPostBuildPatchIDs = {}
 
 ---------------------------------------------------------------------------------------------------
 -- Secret-Value, Combat, Theme, Money & Formatting Helpers
@@ -2981,6 +2990,22 @@ end
 -- UI State Synchronization, KPI Updates, Cold-Start Banner & Theme Painting
 ---------------------------------------------------------------------------------------------------
 
+function H.isScanOrCommitBusy()
+	if ns.MarketScan and type(ns.MarketScan.GetState) == "function" then
+		local ok, mSt = pcall(ns.MarketScan.GetState)
+		if ok and type(mSt) == "table" and mSt.active == true then
+			return true
+		end
+	end
+	if ns.ArmoryDB and type(ns.ArmoryDB.IsAsyncCommitActive) == "function" then
+		local okC, committing = pcall(ns.ArmoryDB.IsAsyncCommitActive)
+		if okC and committing == true then
+			return true
+		end
+	end
+	return false
+end
+
 function H.syncScanControls(marketState)
 	local v = S.view
 	if not v then return end
@@ -2991,27 +3016,39 @@ function H.syncScanControls(marketState)
 	end
 	local isScanning = (type(st) == "table" and st.active == true)
 	if v.scanBtn then
+		local btnTxt
 		if isScanning then
 			local pct = H.safeNum(st.progressPct, nil)
 			if pct and pct > 0 then
-				H.setBtnText(v.scanBtn, format("Scanning %d%%...", floor(pct)))
+				btnTxt = format("Scanning %d%%...", floor(pct))
 			else
-				H.setBtnText(v.scanBtn, "Scanning AH...")
+				btnTxt = "Scanning AH..."
 			end
 		else
-			H.setBtnText(v.scanBtn, "Scan Equipment AH")
+			btnTxt = "Scan Equipment AH"
 		end
-		H.styleScanButton(v.scanBtn, isScanning, H.getPalette())
+		local btnSig = tostring(isScanning) .. "|" .. btnTxt
+		if S._lastScanBtnSig ~= btnSig then
+			S._lastScanBtnSig = btnSig
+			H.setBtnText(v.scanBtn, btnTxt)
+			H.styleScanButton(v.scanBtn, isScanning, H.getPalette())
+		end
 	end
 	if v.scanAgePill and type(v.scanAgePill.SetVariant) == "function" then
 		local ds = S.dataset
+		local var, ageTxt
 		if ds and ds.lastScanAt and ds.lastScanAt > 0 then
-			local ageTxt = "Scan: " .. H.formatAge(ds.scanAgeSec)
-			local var = (ds.scanAgeSec and ds.scanAgeSec <= 3600) and "positive"
+			ageTxt = "Scan: " .. H.formatAge(ds.scanAgeSec)
+			var = (ds.scanAgeSec and ds.scanAgeSec <= 3600) and "positive"
 				or ((ds.scanAgeSec and ds.scanAgeSec <= 86400) and "info" or "warning")
-			v.scanAgePill:SetVariant(var, ageTxt)
 		else
-			v.scanAgePill:SetVariant("neutral", "No Scan")
+			var = "neutral"
+			ageTxt = "No Scan"
+		end
+		local pillSig = tostring(var) .. "|" .. tostring(ageTxt)
+		if S._lastScanPillSig ~= pillSig then
+			S._lastScanPillSig = pillSig
+			v.scanAgePill:SetVariant(var, ageTxt)
 		end
 	end
 end
@@ -3202,6 +3239,8 @@ end
 function H.applyTheme()
 	local v = S.view
 	if not v then return end
+	S._lastScanBtnSig = nil
+	S._lastScanPillSig = nil
 	local pal = H.getPalette()
 	local isLight = (pal and pal.mode == "light")
 	local isCustom = H.isCustomSkin()
@@ -3431,27 +3470,100 @@ function H.renderActiveSubView()
 	H.layoutOneTable(S.tables[S.subView], S.lastWidth, true)
 end
 
-function H.refreshDataAndRender()
-	local eng = H.getEngine()
-	local econ = H.resolveEconKey()
-	if S.subView == "tests" then
-		H.maybeAutoReconcile(econ)
-	end
-	if eng and type(eng.BuildDataset) == "function" then
-		local ctx = S.latest or S.host or {}
-		S.dataset = eng.BuildDataset({
-			econKey = econ,
-			econInfo = ctx.econInfo,
-			priceBank = ctx.priceBank,
-			durationHours = S.filters.durationHours,
-			minProfitCopper = S.filters.minProfitCopper,
-		})
-	end
+function H.applyBuiltDataset(ds)
+	S.isBuilding = false
+	S.dataset = ds
 	S.dirty = false
+	if ds ~= nil and next(S.pendingPostBuildPatchIDs) ~= nil then
+		local ids = S.pendingPostBuildPatchIDs
+		S.pendingPostBuildPatchIDs = {}
+		local eng = H.getEngine()
+		if eng and type(eng.PatchHydratedVendorSell) == "function" then
+			eng.PatchHydratedVendorSell(ds, ids)
+		end
+	end
 	H.updateKPIs()
 	H.updateColdStartBanner()
 	H.syncScanControls()
 	H.renderActiveSubView()
+end
+
+function H.refreshDataAndRender(opts)
+	S.debounceToken = S.debounceToken + 1
+	S.debouncePending = false
+	S._justRefreshedOnShow = false
+	S.buildToken = S.buildToken + 1
+	local myToken = S.buildToken
+	S.isBuilding = false
+
+	local eng = H.getEngine()
+	if eng and type(eng.CancelAsyncBuild) == "function" then
+		eng.CancelAsyncBuild()
+	end
+
+	local forceSync = (type(opts) == "table" and opts.forceSync == true)
+	if not forceSync and H.isScanOrCommitBusy() then
+		S.dirty = true
+		H.syncScanControls()
+		if S.dataset == nil and S.view and S.view.oppCountFs and S.view.oppCountFs.SetText then
+			S.view.oppCountFs:SetText("Updating after AH scan completes...")
+		end
+		return
+	end
+
+	local econ = H.resolveEconKey()
+	S._activeBuildSig = tostring(econ or "") .. "|" .. tostring(S.filters.durationHours) .. "|" .. tostring(S.filters.minProfitCopper)
+	if S.subView == "tests" then
+		H.maybeAutoReconcile(econ)
+	end
+
+	local ctx = S.latest or S.host or {}
+	local buildCtx = {
+		econKey = econ,
+		econInfo = ctx.econInfo,
+		priceBank = ctx.priceBank,
+		durationHours = S.filters.durationHours,
+		minProfitCopper = S.filters.minProfitCopper,
+	}
+
+	if not forceSync and eng and type(eng.BuildDatasetAsync) == "function" then
+		local doneSync = false
+		local inSyncCall = true
+		local syncDs = nil
+		local function onDone(ds)
+			if myToken ~= S.buildToken then return end
+			if inSyncCall then
+				doneSync = true
+				syncDs = ds
+				return
+			end
+			H.applyBuiltDataset(ds)
+		end
+		local function onProgress(pct)
+			if myToken ~= S.buildToken then return end
+			local v = S.view
+			if v and v.oppCountFs and v.oppCountFs.SetText then
+				v.oppCountFs:SetText(format("Indexing Equipment Flipper... %d%%", floor((pct or 0) * 100 + 0.5)))
+			end
+		end
+		local resDs, finished = eng.BuildDatasetAsync(buildCtx, onDone, onProgress)
+		inSyncCall = false
+		if doneSync or (finished and resDs ~= nil) then
+			if myToken == S.buildToken then
+				H.applyBuiltDataset(doneSync and syncDs or resDs)
+			end
+		elseif myToken == S.buildToken then
+			S.isBuilding = true
+			H.syncScanControls()
+		end
+		return
+	end
+
+	local builtDs = nil
+	if eng and type(eng.BuildDataset) == "function" then
+		builtDs = eng.BuildDataset(buildCtx)
+	end
+	H.applyBuiltDataset(builtDs)
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -3479,20 +3591,37 @@ function EFUI.CloseModals()
 	H.hideTooltip()
 end
 
+function EFUI.NeedsRefresh()
+	return (S.dirty == true) or (S.dataset == nil)
+end
+
 function EFUI.Invalidate(reason)
-	S.dataset = nil
+	S.buildToken = S.buildToken + 1
+	S.debounceToken = S.debounceToken + 1
+	S.debouncePending = false
+	S.isBuilding = false
+	S._justRefreshedOnShow = false
 	S.dirty = true
+	local isSoftBg = (reason == "item_prices" or reason == "armory_db")
+	if not isSoftBg then
+		S.dataset = nil
+	end
+	local eng = H.getEngine()
 	if reason ~= "ui_only" then
-		local eng = H.getEngine()
 		if eng and type(eng.Invalidate) == "function" then
 			eng.Invalidate()
 		end
+	elseif eng and type(eng.CancelAsyncBuild) == "function" then
+		eng.CancelAsyncBuild()
 	end
 end
 
 function EFUI.OnScanStateChanged(marketState)
 	if S.view and H.shown(S.view) then
 		H.syncScanControls(marketState)
+		if type(marketState) == "table" and marketState.active == false and S.dirty and not H.isScanOrCommitBusy() then
+			H.refreshDataAndRender()
+		end
 	end
 end
 
@@ -3764,8 +3893,10 @@ end
 
 function EFUI.Refresh(ctx)
 	if not S.view then return end
+	local reason = nil
 	if type(ctx) == "table" then
 		S.latest = ctx
+		reason = ctx.reason
 		if ctx.search ~= nil then
 			S.searchOverride = nil
 		end
@@ -3773,6 +3904,48 @@ function EFUI.Refresh(ctx)
 	local db = H.getDB(ctx)
 	if db and db ~= S.lastLoadedDB then
 		H.loadPrefs(db)
+	end
+	local buildSig = tostring(H.resolveEconKey() or "") .. "|" .. tostring(S.filters.durationHours) .. "|" .. tostring(S.filters.minProfitCopper)
+	if reason ~= "item_prices" and reason ~= "armory_db" then
+		if S._justRefreshedOnShow and S._activeBuildSig == buildSig then
+			S._justRefreshedOnShow = false
+			H.syncScanControls()
+			return
+		end
+		S._justRefreshedOnShow = false
+		if S.isBuilding and S._activeBuildSig == buildSig and not H.isScanOrCommitBusy() then
+			H.syncScanControls()
+			return
+		end
+	end
+	if reason == "item_prices" or reason == "armory_db" then
+		S._justRefreshedOnShow = false
+		if H.isScanOrCommitBusy() then
+			S.dirty = true
+			H.syncScanControls()
+			return
+		end
+		local afterFn = _G.C_Timer and _G.C_Timer.After
+		if S.dataset ~= nil and type(afterFn) == "function" then
+			S.debounceToken = S.debounceToken + 1
+			local myDeb = S.debounceToken
+			S.debouncePending = true
+			afterFn(0.35, function()
+				if myDeb ~= S.debounceToken then return end
+				S.debouncePending = false
+				if not S.view or not H.shown(S.view) then
+					S.dirty = true
+					return
+				end
+				if H.isScanOrCommitBusy() then
+					S.dirty = true
+					H.syncScanControls()
+					return
+				end
+				H.refreshDataAndRender()
+			end)
+			return
+		end
 	end
 	H.refreshDataAndRender()
 end
@@ -3845,7 +4018,25 @@ function EFUI.Create(parent, ctx)
 		local function flush()
 			S.itemInfoPending = false
 			if next(S.pendingItemInfoIDs) == nil then return end
+			local ids = S.pendingItemInfoIDs
 			S.pendingItemInfoIDs = {}
+			local eng = H.getEngine()
+			if H.isActive() and S.view and H.shown(S.view) then
+				if S.dataset ~= nil and eng and type(eng.PatchHydratedVendorSell) == "function" then
+					local patched = eng.PatchHydratedVendorSell(S.dataset, ids)
+					if (patched or 0) > 0 then
+						H.updateKPIs()
+						H.updateColdStartBanner()
+						H.renderActiveSubView()
+					end
+					return
+				elseif S.isBuilding then
+					for iid, flag in pairs(ids) do
+						if flag then S.pendingPostBuildPatchIDs[iid] = true end
+					end
+					return
+				end
+			end
 			EFUI.Invalidate()
 			if H.isActive() and S.view and H.shown(S.view) then
 				H.refreshDataAndRender()
@@ -3863,11 +4054,42 @@ function EFUI.Create(parent, ctx)
 		H.syncScanControls()
 		if S.latest and S.latest.econInfo ~= nil and (S.dirty or not S.dataset) then
 			H.refreshDataAndRender()
+			S._justRefreshedOnShow = (not S.dirty or S.isBuilding)
+			return
+		end
+		if S.dataset ~= nil and (S.dataset.depositUnknownCount or 0) > 0 then
+			local eng = H.getEngine()
+			if eng and type(eng.PatchHydratedVendorSell) == "function" then
+				local unknownIDs = {}
+				local rows = S.dataset.rows or {}
+				for i = 1, #rows do
+					local r = rows[i]
+					if r and r.depositUnknown == true and r.itemID then
+						unknownIDs[r.itemID] = true
+					end
+				end
+				if next(unknownIDs) ~= nil and (eng.PatchHydratedVendorSell(S.dataset, unknownIDs) or 0) > 0 then
+					H.updateKPIs()
+					H.updateColdStartBanner()
+					H.renderActiveSubView()
+				end
+			end
 		end
 	end)
 
 	v:SetScript("OnHide", function()
 		unregisterLiveEvents()
+		if S.isBuilding or S.debouncePending then
+			S.dirty = true
+		end
+		S.buildToken = S.buildToken + 1
+		S.debounceToken = S.debounceToken + 1
+		S.debouncePending = false
+		S.isBuilding = false
+		local eng = H.getEngine()
+		if eng and type(eng.CancelAsyncBuild) == "function" then
+			eng.CancelAsyncBuild()
+		end
 		for id in pairs(S.requestedItemIDs) do
 			S.requestedItemIDs[id] = nil
 		end

@@ -2973,18 +2973,6 @@ local function finishMarketScan()
 		end
 	end
 	local seenCount = marketScan.seen or 0
-	marketScan.active = false
-	marketScan.equipmentOnly = false
-	marketScan.armoryEquipmentOnly = false
-	marketScan.onReady = nil
-	marketScan.wedgeSince = nil
-	if marketScan.timer then
-		marketScan.timer:Cancel()
-		marketScan.timer = nil
-	end
-	if ns.AHChannel and ns.AHChannel.Release then
-		ns.AHChannel.Release("market_scan")
-	end
 	if not isEquipmentOnly and not isArmoryOnly then
 		if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
 		if ns.MP and ns.MP.app then ns.MP.app.lastPathResult = nil end
@@ -3026,8 +3014,20 @@ local function finishMarketScan()
 	if ns.ArmoryDB and type(ns.ArmoryDB.FinishBrowseScan) == "function" then
 		local armoryPartial = isPartial or (isEquipmentOnly and not isArmoryOnly)
 		app._inArmoryBrowseFinish = true
-		pcall(ns.ArmoryDB.FinishBrowseScan, activeEcon, armoryPartial)
+		pcall(ns.ArmoryDB.FinishBrowseScan, activeEcon, armoryPartial, { async = true })
 		app._inArmoryBrowseFinish = false
+	end
+	marketScan.active = false
+	marketScan.equipmentOnly = false
+	marketScan.armoryEquipmentOnly = false
+	marketScan.onReady = nil
+	marketScan.wedgeSince = nil
+	if marketScan.timer then
+		marketScan.timer:Cancel()
+		marketScan.timer = nil
+	end
+	if ns.AHChannel and ns.AHChannel.Release then
+		ns.AHChannel.Release("market_scan")
 	end
 	if app.ui and app.ui.statusText then
 		app.ui.statusText:SetText("")

@@ -2202,6 +2202,525 @@ do
 		check(res.maxLocals <= 180 and res.maxUpvalues <= 52,
 			string.format("G10: %s Lua 5.1 caps safe (locals=%d/200, upvalues=%d/60)", fname, res.maxLocals, res.maxUpvalues))
 	end
+	for _, fname in ipairs({ "MarketScan.lua" }) do
+		local res = auditLua51Bytecode(host.addonDir .. fname)
+		eq(res.setGlobalCount, 0, "G10: " .. fname .. " OP_SETGLOBAL == 0")
+		check(res.maxLocals <= 198 and res.maxUpvalues <= 55,
+			string.format("G10: %s Lua 5.1 caps safe (locals=%d/200, upvalues=%d/60)", fname, res.maxLocals, res.maxUpvalues))
+	end
+end
+
+---------------------------------------------------------------------------------------------------
+-- GROUP 11: Async Build, Static Demand Caching, Browse Commit & In-Place Hydration Performance
+---------------------------------------------------------------------------------------------------
+do
+	-- 11A. BuildDatasetAsync parity vs BuildDataset + multi-slice yielding + evalDepth == 0 across yields/cancel
+	withSyntheticEnv(function()
+		local econ = "EF-G11A"
+		local ts = 1796083200
+		local prevTimer = _G.C_Timer
+		local prevProf = _G.debugprofilestop
+		local prevBegin = ns.BeginEval
+		local prevEnd = ns.EndEval
+		local evalBalance = 0
+
+		local ok11A, err11A = pcall(function()
+			_G.time = function() return ts end
+			_G.MerchantMasterDB = {}
+			_G.MerchantMasterLedgerDB = {}
+			ns.DetectActiveEconomy = function() return econ end
+			ns.CurrentEconomyInfo = function() return makeEconInfo(econ) end
+			ns.GetMultiSourceDemand = function() return { effectiveDailySold = 2.0 } end
+			ns.GetItemMarketPrice = function() return 150000, "Mock", 3 end
+			ns.ComputeSmartCraftCost = function() return nil end
+			ns.GetLinkVerifiedVendorSell = function() return 1500, true, false end
+			SniperEngine.GetLinkVerifiedVendorSell = ns.GetLinkVerifiedVendorSell
+
+			ArmoryData.EnsureLoaded()
+			ArmoryDB.Init(_G.MerchantMasterDB)
+			Store.Init()
+
+			local batch = {}
+			for id, rec in pairs(ArmoryData.GetAllItems()) do
+				if EFE.GetCategory(rec) ~= nil then
+					local ilv = rec.ilvl or 40
+					batch[#batch + 1] = {
+						itemID = id,
+						itemKey = { itemID = id, itemLevel = ilv, itemSuffix = 0 },
+						minPrice = 45000 + (#batch * 100),
+						totalQuantity = 2,
+					}
+					if #batch >= 120 then break end
+				end
+			end
+			check(#batch >= 100, "G11A: Collected >= 100 real BoE equipment items (got " .. tostring(#batch) .. ")")
+
+			ArmoryDB.BeginScanSession(econ)
+			ArmoryDB.IngestBrowseBatch(batch, econ)
+			ArmoryDB.FinishBrowseScan(econ, false)
+
+			local syncDs = EFE.BuildDataset({ econKey = econ, forceRebuild = true })
+			eq(#syncDs.rows, #batch, "G11A: Sync BuildDataset built all seeded items")
+
+			EFE.Invalidate()
+			_G.debugprofilestop = nil
+			local timerQueue = {}
+			_G.C_Timer = {
+				After = function(_, cb)
+					timerQueue[#timerQueue + 1] = cb
+				end,
+			}
+			ns.BeginEval = function(...)
+				evalBalance = evalBalance + 1
+				if type(prevBegin) == "function" then return prevBegin(...) end
+			end
+			ns.EndEval = function(...)
+				local r
+				if type(prevEnd) == "function" then r = prevEnd(...) end
+				evalBalance = evalBalance - 1
+				return r
+			end
+
+			local asyncDs, progressCalls, doneCalls = nil, 0, 0
+			local immediateDs, finishedNow = EFE.BuildDatasetAsync({ econKey = econ, forceRebuild = true }, function(ds)
+				doneCalls = doneCalls + 1
+				asyncDs = ds
+			end, function()
+				progressCalls = progressCalls + 1
+			end)
+
+			eq(finishedNow, false, "G11A: >80 candidates yields across slices on Slice 1")
+			eq(immediateDs, nil, "G11A: Async Slice 1 returns nil before final slice")
+			eq(#timerQueue, 1, "G11A: Async Slice 1 scheduled continuation via C_Timer.After")
+			eq(evalBalance, 0, "G11A: evalDepth == 0 cleanly after Slice 1 yield")
+
+			local stepIdx = 0
+			while stepIdx < #timerQueue do
+				stepIdx = stepIdx + 1
+				timerQueue[stepIdx]()
+				eq(evalBalance, 0, "G11A: evalDepth == 0 after slice step " .. tostring(stepIdx))
+			end
+			check(stepIdx >= 2, "G11A: Executed multiple async slices (" .. tostring(stepIdx) .. " yielded steps)")
+			eq(doneCalls, 1, "G11A: BuildDatasetAsync invoked onDone once")
+			check(progressCalls >= 1, "G11A: BuildDatasetAsync reported progress")
+			check(asyncDs ~= nil, "G11A: BuildDatasetAsync delivered dataset")
+			eq(#asyncDs.rows, #syncDs.rows, "G11A: Async row count matches Sync row count")
+			eq(asyncDs.readyFlips, syncDs.readyFlips, "G11A: Async readyFlips matches Sync")
+			eq(asyncDs.trapCount, syncDs.trapCount, "G11A: Async trapCount matches Sync")
+			eq(asyncDs.goldPotential, syncDs.goldPotential, "G11A: Async goldPotential matches Sync")
+			for t = 1, 4 do
+				eq(asyncDs.tierCounts[t], syncDs.tierCounts[t], "G11A: Async tierCounts[" .. tostring(t) .. "] matches Sync")
+			end
+
+			-- Mid-flight cancellation leaves evalDepth == 0 and prevents stale callback delivery
+			EFE.Invalidate()
+			timerQueue = {}
+			local staleDone = 0
+			local _, finCancel = EFE.BuildDatasetAsync({ econKey = econ, forceRebuild = true }, function()
+				staleDone = staleDone + 1
+			end)
+			eq(finCancel, false, "G11A: Cancellation setup started async build")
+			eq(evalBalance, 0, "G11A: evalDepth == 0 before CancelAsyncBuild")
+			EFE.CancelAsyncBuild()
+			for i = 1, #timerQueue do
+				timerQueue[i]()
+			end
+			eq(staleDone, 0, "G11A: CancelAsyncBuild suppresses stale onDone callback")
+			eq(evalBalance, 0, "G11A: evalDepth == 0 after CancelAsyncBuild")
+		end)
+
+		_G.C_Timer = prevTimer
+		_G.debugprofilestop = prevProf
+		ns.BeginEval = prevBegin
+		ns.EndEval = prevEnd
+		if not ok11A then error(err11A, 0) end
+	end)
+
+	-- 11B. staticDemandCache hits deduplicate ComputeSchoolPowerValues across builds & Invalidate(), reset on fn change
+	withSyntheticEnv(function()
+		ArmoryData.EnsureLoaded()
+		local greenLens = ArmoryData.GetItem(10504)
+		local origPowerFn = ArmoryEngine.ComputeSchoolPowerValues
+		local powerCalls = 0
+		local ok11B, err11B = pcall(function()
+			ArmoryEngine.ComputeSchoolPowerValues = function(...)
+				powerCalls = powerCalls + 1
+				return origPowerFn(...)
+			end
+			-- First call installs new function ref and computes once per matched unique school
+			local d1 = EFE.ComputeDemandBase(greenLens, 0, nil, 1.5, 2, false)
+			local firstCalls = powerCalls
+			eq(firstCalls, 7,
+				"G11B: First ComputeDemandBase deduped schoolPower calls to 7 unique cloth schools (down from 16)")
+
+			-- EFE.Invalidate() MUST NOT wipe staticDemandCache
+			EFE.Invalidate()
+			local d2 = EFE.ComputeDemandBase(greenLens, 0, nil, 3.0, 4, false)
+			eq(powerCalls, firstCalls, "G11B: Second ComputeDemandBase after Invalidate() hit staticDemandCache (0 extra calls)")
+			eq(d2.breadthPts, d1.breadthPts, "G11B: Cached breadthPts preserved")
+			eq(d2.statPts, d1.statPts, "G11B: Cached statPts preserved")
+
+			-- Replacing ComputeSchoolPowerValues function ref automatically invalidates staticDemandCache
+			local secondFnCalls = 0
+			ArmoryEngine.ComputeSchoolPowerValues = function(...)
+				secondFnCalls = secondFnCalls + 1
+				return origPowerFn(...)
+			end
+			local d3 = EFE.ComputeDemandBase(greenLens, 0, nil, 1.5, 2, false)
+			check(secondFnCalls > 0, "G11B: Changing ComputeSchoolPowerValues fn ref auto-resets staticDemandCache")
+			eq(d3.breadthPts, d1.breadthPts, "G11B: Recomputed breadthPts matches")
+		end)
+		ArmoryEngine.ComputeSchoolPowerValues = origPowerFn
+		if not ok11B then error(err11B, 0) end
+	end)
+
+	-- 11C. ArmoryDB.FinishBrowseScan(..., { async = true }) uses commitMinMapAsync for >250 items while default stays sync
+	do
+		local prevDB = _G.MerchantMasterDB
+		local prevTime = _G.time
+		local prevTimer = _G.C_Timer
+		local prevProf = _G.debugprofilestop
+		local prevDetect = ns.DetectActiveEconomy
+		local prevCurEcon = ns.CurrentEconomyInfo
+		local ok11C, err11C = pcall(function()
+			local ts = 1796083200
+			_G.time = function() return ts end
+			_G.MerchantMasterDB = {}
+			_G.debugprofilestop = nil
+			local qAsync = {}
+			_G.C_Timer = { After = function(_, fn) qAsync[#qAsync + 1] = fn end }
+
+			ArmoryData.EnsureLoaded()
+			ArmoryDB.Init(_G.MerchantMasterDB)
+
+			local bigBatch = {}
+			for id, rec in pairs(ArmoryData.GetAllItems()) do
+				if EFE.GetCategory(rec) ~= nil then
+					bigBatch[#bigBatch + 1] = {
+						itemID = id,
+						itemKey = { itemID = id, itemLevel = rec.ilvl or 30, itemSuffix = 0 },
+						minPrice = 20000 + #bigBatch,
+						totalQuantity = 1,
+					}
+					if #bigBatch >= 280 then break end
+				end
+			end
+			check(#bigBatch > 250, "G11C: Seeded >250 BoE batch (" .. tostring(#bigBatch) .. ")")
+
+			local econA = "EF-G11C-Async"
+			ns.DetectActiveEconomy = function() return econA end
+			ns.CurrentEconomyInfo = function() return makeEconInfo(econA) end
+			ArmoryDB.BeginScanSession(econA)
+			ArmoryDB.IngestBrowseBatch(bigBatch, econA)
+			ArmoryDB.FinishBrowseScan(econA, false, { async = true })
+			eq(ArmoryDB.IsAsyncCommitActive(), true, "G11C: FinishBrowseScan({ async = true }) >250 items starts activeAsyncCommit")
+			check(#qAsync >= 1, "G11C: Async browse commit scheduled frame continuation")
+
+			local idx = 0
+			while idx < #qAsync do
+				idx = idx + 1
+				qAsync[idx]()
+			end
+			eq(ArmoryDB.IsAsyncCommitActive(), false, "G11C: IsAsyncCommitActive() == false once async commit completes")
+			local curA = ArmoryDB.GetRawPriceCursor(econA)
+			check(curA and (curA.count or 0) == #bigBatch and (curA.completeSeq or 0) >= 1,
+				"G11C: All async browse entries committed to ArmoryDB")
+
+			-- Partial FinishBrowseScan({ async = true }) >250 items also tracks IsAsyncCommitActive == true and aborts cleanly in combat
+			qAsync = {}
+			local econP = "EF-G11C-Partial"
+			local combatCalls = 0
+			local prevInCombat = _G.InCombatLockdown
+			ns.DetectActiveEconomy = function() return econP end
+			ns.CurrentEconomyInfo = function() return makeEconInfo(econP) end
+			ArmoryDB.RegisterOnChange(function(evEcon)
+				if evEcon == econP then combatCalls = combatCalls + 1 end
+			end)
+			ArmoryDB.BeginScanSession(econP)
+			ArmoryDB.IngestBrowseBatch(bigBatch, econP)
+			ArmoryDB.FinishBrowseScan(econP, true, { async = true })
+			eq(ArmoryDB.IsAsyncCommitActive(), true, "G11C: Partial FinishBrowseScan({ async = true }) >250 sets IsAsyncCommitActive == true")
+			check(#qAsync >= 1, "G11C: Partial async commit scheduled continuation")
+			_G.InCombatLockdown = function() return true end
+			qAsync[1]()
+			_G.InCombatLockdown = prevInCombat
+			eq(ArmoryDB.IsAsyncCommitActive(), false, "G11C: Combat abort clears IsAsyncCommitActive == false")
+			check(combatCalls >= 1, "G11C: Aborted async commit fires fireOnChange so deferred UI unsticks")
+
+			-- Default FinishBrowseScan without { async = true } remains synchronous (preserves R2.2a)
+			qAsync = {}
+			local econS = "EF-G11C-Sync"
+			ns.DetectActiveEconomy = function() return econS end
+			ns.CurrentEconomyInfo = function() return makeEconInfo(econS) end
+			ArmoryDB.BeginScanSession(econS)
+			ArmoryDB.IngestBrowseBatch(bigBatch, econS)
+			ArmoryDB.FinishBrowseScan(econS, false)
+			eq(ArmoryDB.IsAsyncCommitActive(), false, "G11C: Default FinishBrowseScan remains synchronous")
+			local curS = ArmoryDB.GetRawPriceCursor(econS)
+			eq(curS and curS.count or 0, #bigBatch, "G11C: Synchronous browse entries committed immediately before any timer tick")
+		end)
+		_G.MerchantMasterDB = prevDB
+		_G.time = prevTime
+		_G.C_Timer = prevTimer
+		_G.debugprofilestop = prevProf
+		ns.DetectActiveEconomy = prevDetect
+		ns.CurrentEconomyInfo = prevCurEcon
+		ArmoryDB.Init(_G.MerchantMasterDB)
+		EFE.Invalidate()
+		if not ok11C then error(err11C, 0) end
+	end
+
+	-- 11D & 11E & 11F: Mid-scan deferral, in-place GET_ITEM_INFO hydration (0 BuildDataset calls), and syncScanControls dirty guard
+	withSyntheticEnv(function()
+		local econ = "EF-G11D"
+		local ts = 1796083200
+		local dayNum = math.floor(ts / 86400)
+		local prevTimer = _G.C_Timer
+		local prevGetState = ns.MarketScan and ns.MarketScan.GetState
+		local prevIsAsync = ArmoryDB.IsAsyncCommitActive
+		local prevBuild = EFE.BuildDataset
+		local prevBuildAsync = EFE.BuildDatasetAsync
+		local prevPatch = EFE.PatchHydratedVendorSell
+
+		local ok11UI, err11UI = pcall(function()
+			_G.time = function() return ts end
+			_G.MerchantMasterDB = {}
+			_G.MerchantMasterLedgerDB = {}
+			ns.DetectActiveEconomy = function() return econ end
+			ns.CurrentEconomyInfo = function() return makeEconInfo(econ) end
+			ns.GetMultiSourceDemand = function() return { effectiveDailySold = 2.0 } end
+			ns.GetItemMarketPrice = function() return 100000, "Mock", 2 end
+			ns.ComputeSmartCraftCost = function() return nil end
+
+			local vendor10504 = nil
+			ns.GetLinkVerifiedVendorSell = function(itemID)
+				if itemID == 10504 then
+					if vendor10504 == nil then return nil, false, false end
+					return vendor10504, true, false
+				end
+				return 1200, true, false
+			end
+			SniperEngine.GetLinkVerifiedVendorSell = ns.GetLinkVerifiedVendorSell
+
+			ArmoryDB.Init(_G.MerchantMasterDB)
+			Store.Init()
+			ArmoryDB.BeginScanSession(econ)
+			ArmoryDB.IngestBrowseBatch({
+				{ itemID = 10504, itemKey = { itemID = 10504, itemLevel = 45, itemSuffix = 0 }, minPrice = 80000, totalQuantity = 2 },
+			}, econ)
+			ArmoryDB.FinishBrowseScan(econ, false)
+			local k10504 = ArmoryDB.MakeKey(10504, 45, 0)
+			_G.MerchantMasterDB.armoryVariantHist[econ][k10504] =
+				string.format("v1:%d,220000,0,0,2,2;%d,220000,0,0,2,2;%d,220000,0,0,2,2", dayNum - 2, dayNum - 1, dayNum)
+
+			-- 11D. Mid-scan deferral while MarketScan active or ArmoryDB async commit active
+			local buildCalls = 0
+			EFE.BuildDataset = function(...)
+				buildCalls = buildCalls + 1
+				return prevBuild(...)
+			end
+			EFE.BuildDatasetAsync = function(...)
+				buildCalls = buildCalls + 1
+				return prevBuildAsync(...)
+			end
+
+			local scanActive = true
+			local scanPct = 35
+			ns.MarketScan.GetState = function()
+				return { active = scanActive, progressPct = scanPct, matchedCount = 12, page = 1 }
+			end
+			local commitActive = false
+			ArmoryDB.IsAsyncCommitActive = function()
+				return commitActive
+			end
+
+			EFE.Invalidate()
+			EFUI.Invalidate()
+			app.setTab("equip_flipper")
+			EFUI.Refresh(app.buildEquipFlipperContext({ econInfo = makeEconInfo(econ), reason = "armory_db" }))
+			local st = EFUI._test.state
+			eq(buildCalls, 0, "G11D: 0 builds run while MarketScan.GetState().active == true")
+			eq(st.dirty, true, "G11D: Mid-scan refresh keeps S.dirty == true")
+
+			scanActive = false
+			commitActive = true
+			EFUI.OnScanStateChanged({ active = false })
+			eq(buildCalls, 0, "G11D: 0 builds run while ArmoryDB.IsAsyncCommitActive() == true")
+
+			commitActive = false
+			EFUI.OnScanStateChanged({ active = false })
+			eq(buildCalls, 1, "G11D: Deferred rebuild runs once both scan & async commit finish")
+			eq(st.dirty, false, "G11D: Deferred rebuild clears S.dirty")
+
+			-- 11D-ext1: Opening tab runs only 1 Slice 1 (OnShow + EFUI.Refresh coalesced)
+			EFE.Invalidate()
+			EFUI.Invalidate()
+			app.setTab("dashboard")
+			buildCalls = 0
+			scanActive = false
+			commitActive = false
+			app.setTab("equip_flipper")
+			eq(buildCalls, 1, "G11D: app.setTab('equip_flipper') triggers single Slice 1 (no double build across OnShow+Refresh)")
+
+			-- 11D-ext2: EFUI.Invalidate('armory_db') + EFUI.Refresh('armory_db') honors 0.35s trailing debounce
+			local debTimerDelay, debTimerCb = nil, nil
+			local prevDebTimer = _G.C_Timer
+			_G.C_Timer = {
+				After = function(delay, cb)
+					debTimerDelay = delay
+					debTimerCb = cb
+				end,
+			}
+			buildCalls = 0
+			EFUI.Invalidate("armory_db")
+			check(st.dataset ~= nil and st.dirty == true, "G11D: Soft armory_db invalidation preserves S.dataset while marking dirty")
+			EFUI.Refresh(app.buildEquipFlipperContext({ econInfo = makeEconInfo(econ), reason = "armory_db" }))
+			eq(buildCalls, 0, "G11D: Soft armory_db refresh does not rebuild synchronously before 0.35s debounce fires")
+			approx(debTimerDelay or 0, 0.35, 0.01, "G11D: Trailing debounce delay == 0.35s")
+			check(type(debTimerCb) == "function", "G11D: Debounce scheduled callback")
+			debTimerCb()
+			eq(buildCalls, 1, "G11D: Debounce callback performs deferred rebuild once")
+			_G.C_Timer = prevDebTimer
+
+			-- 11D-ext3: Mid-build async scan start cancels in-flight BuildDatasetAsync
+			local cancelCalled = 0
+			local origCancel = EFE.CancelAsyncBuild
+			EFE.CancelAsyncBuild = function(...)
+				cancelCalled = cancelCalled + 1
+				return origCancel(...)
+			end
+			scanActive = true
+			st.isBuilding = true
+			EFUI.Refresh(app.buildEquipFlipperContext({ econInfo = makeEconInfo(econ), reason = "manual" }))
+			check(cancelCalled >= 1 and st.isBuilding == false and st.dirty == true,
+				"G11D: Busy scan deferral cancels active BuildDatasetAsync before returning")
+			EFE.CancelAsyncBuild = origCancel
+			scanActive = false
+			EFUI.OnScanStateChanged({ active = false })
+
+			-- 11E. In-place GET_ITEM_INFO_RECEIVED hydration via PatchHydratedVendorSell (0 BuildDataset calls)
+			local view = EFUI.GetView()
+			check(st.dataset and st.dataset.rowsByKey[k10504] and st.dataset.rowsByKey[k10504].depositUnknown == true,
+				"G11E: Initial row has depositUnknown == true before hydration")
+			local patchCalls = 0
+			EFE.PatchHydratedVendorSell = function(...)
+				patchCalls = patchCalls + 1
+				return prevPatch(...)
+			end
+			local flushFn = nil
+			_G.C_Timer = { After = function(_, fn) flushFn = fn end }
+			buildCalls = 0
+			vendor10504 = 1500
+			st.requestedItemIDs[10504] = true
+			view:GetScript("OnEvent")(view, "GET_ITEM_INFO_RECEIVED", 10504, true)
+			check(type(flushFn) == "function", "G11E: GET_ITEM_INFO_RECEIVED scheduled coalesced flush")
+			flushFn()
+
+			eq(patchCalls, 1, "G11E: GET_ITEM_INFO_RECEIVED calls PatchHydratedVendorSell in-place")
+			eq(buildCalls, 0, "G11E: In-place hydration performs 0 BuildDataset/BuildDatasetAsync calls")
+			local hydratedRow = st.dataset.rowsByKey[k10504]
+			eq(hydratedRow.depositUnknown, false, "G11E: Hydrated row depositUnknown == false")
+			eq(hydratedRow.vendorSell, 1500, "G11E: Hydrated row vendorSell updated to 1500")
+			check(type(hydratedRow.netProfit) == "number", "G11E: Hydrated row netProfit computed")
+			eq(st.dataset.depositUnknownCount, 0, "G11E: Dataset depositUnknownCount updated to 0")
+
+			-- 11E-ext: Tier 4 PatchHydratedVendorSell recalculates testTargetCopper/maxRelists & OnShow auto-patches hidden rows
+			local t4Row = {
+				variantKey = "10504:45:14340",
+				itemID = 10504,
+				levelBracket = "40_49",
+				priceTier = 4,
+				buyCopper = 50000,
+				durationHours = 8,
+				isNeutral = false,
+				ahCutRate = 0.05,
+				expRelists = 2.0,
+				demandBase = 50,
+				depositUnknown = true,
+				isDepositTrap = true,
+				isLive = true,
+				link = ArmoryData.BuildLink(10504, 45, 14340),
+			}
+			local mockDsT4 = {
+				minProfitCopper = 10000,
+				bracketP75ByKey = { ["40_49"] = 250000 },
+				rows = { t4Row },
+			}
+			vendor10504 = 25000 -- 50s 8h deposit = 5000c
+			local patchedT4 = prevPatch(mockDsT4, { [10504] = true })
+			eq(patchedT4, 1, "G11E-T4: PatchHydratedVendorSell patches Tier 4 row")
+			eq(t4Row.depositUnknown, false, "G11E-T4: Tier 4 depositUnknown cleared")
+			check(t4Row.testTargetCopper > 0 and t4Row.depPerRelist == 5000 and type(t4Row.priceTooltipLines) == "table",
+				"G11E-T4: Tier 4 recomputes testTargetCopper, depPerRelist, and tooltip lines")
+
+			-- Simulate tab hidden while 10504 hydrates: OnShow auto-patches cached depositUnknown rows
+			_G.C_Timer = prevTimer
+			vendor10504 = nil
+			EFE.Invalidate()
+			EFUI.Invalidate()
+			EFUI.Refresh(app.buildEquipFlipperContext({ econInfo = makeEconInfo(econ) }))
+			check(st.dataset.rowsByKey[k10504].depositUnknown == true, "G11E-show: Re-seeded unknown row")
+			app.setTab("dashboard")
+			vendor10504 = 1800
+			buildCalls = 0
+			local cursorReads = 0
+			local prevCursorFn = ArmoryDB.GetRawPriceCursor
+			ArmoryDB.GetRawPriceCursor = function(...)
+				cursorReads = cursorReads + 1
+				return prevCursorFn(...)
+			end
+			app.setTab("equip_flipper")
+			ArmoryDB.GetRawPriceCursor = prevCursorFn
+			eq(st.dataset.rowsByKey[k10504].depositUnknown, false, "G11E-show: OnShow auto-patches previously hidden depositUnknown row")
+			eq(st.dataset.rowsByKey[k10504].vendorSell, 1800, "G11E-show: OnShow hydrated vendorSell == 1800")
+			eq(cursorReads, 0, "G11E-show: OnShow hidden-hydration patch needed 0 Pass 1-5 cursor rebuilds")
+
+			-- 11F. syncScanControls dirty-guard skips redundant pill/button updates on identical scan ticks & resets on applyTheme
+			local scanPill = EFUI._test.scanAgePill
+			local scanBtn = EFUI._test.scanBtn
+			local origSetVariant = scanPill.SetVariant
+			local origSetText = scanBtn.SetText
+			local pillCalls, btnTextCalls = 0, 0
+			scanPill.SetVariant = function(self, ...)
+				pillCalls = pillCalls + 1
+				return origSetVariant(self, ...)
+			end
+			scanBtn.SetText = function(self, ...)
+				btnTextCalls = btnTextCalls + 1
+				return origSetText(self, ...)
+			end
+
+			scanActive = true
+			scanPct = 42
+			EFUI.OnScanStateChanged({ active = true, progressPct = 42 })
+			local p1, b1 = pillCalls, btnTextCalls
+			check(b1 >= 1, "G11F: First scan state tick updated scan button text")
+			EFUI.OnScanStateChanged({ active = true, progressPct = 42 })
+			EFUI.OnScanStateChanged({ active = true, progressPct = 42 })
+			eq(pillCalls, p1, "G11F: Identical scan ticks skipped scanAgePill:SetVariant (dirty guard)")
+			eq(btnTextCalls, b1, "G11F: Identical scan ticks skipped scanBtn:SetText (dirty guard)")
+
+			EFUI._test.applyTheme()
+			local pAfterTheme = pillCalls
+			local bAfterTheme = btnTextCalls
+			EFUI.OnScanStateChanged({ active = true, progressPct = 42 })
+			eq(pillCalls, pAfterTheme, "G11F: applyTheme itself repainted once; repeat tick skips again cleanly")
+			eq(btnTextCalls, bAfterTheme, "G11F: post-applyTheme identical tick keeps cache warm cleanly")
+			EFUI.OnScanStateChanged({ active = true, progressPct = 43 })
+			check(btnTextCalls > bAfterTheme, "G11F: Changed scan progress triggers scanBtn update")
+
+			scanPill.SetVariant = origSetVariant
+			scanBtn.SetText = origSetText
+		end)
+
+		_G.C_Timer = prevTimer
+		if ns.MarketScan then ns.MarketScan.GetState = prevGetState end
+		ArmoryDB.IsAsyncCommitActive = prevIsAsync
+		EFE.BuildDataset = prevBuild
+		EFE.BuildDatasetAsync = prevBuildAsync
+		EFE.PatchHydratedVendorSell = prevPatch
+		if not ok11UI then error(err11UI, 0) end
+	end)
 end
 
 print(string.format("PASS: test_equip_flipper (%d assertions)", assertions))

@@ -745,6 +745,7 @@ local function rollbackActiveCommit()
 end
 
 local function cancelAsyncWork()
+	local abortedEcon = activeAsyncCommit and activeAsyncCommit.econ or nil
 	drainToken = drainToken + 1
 	drainActive = false
 	activeReplicateEcon = nil
@@ -755,6 +756,9 @@ local function cancelAsyncWork()
 	rollbackActiveCommit()
 	pruneToken = pruneToken + 1
 	pruneActive = {}
+	if abortedEcon then
+		fireOnChange(abortedEcon)
+	end
 end
 
 bumpPricesEpoch = function(econKey)
@@ -1287,19 +1291,16 @@ local function commitMinMapAsync(econ, minByKey, isPartial, sig, unresolvedCount
 	commitToken = commitToken + 1
 	local myCommitToken = commitToken
 	rollbackActiveCommit()
-	local commitRec = nil
-	if not partial then
-		commitRec = {
-			econ = econ,
-			prices = prices,
-			hist = hist,
-			nextSeq = nextSeq,
-			partial = false,
-			prevEntries = {},
-			prevHistEntries = {},
-		}
-		activeAsyncCommit = commitRec
-	end
+	local commitRec = {
+		econ = econ,
+		prices = prices,
+		hist = hist,
+		nextSeq = nextSeq,
+		partial = partial,
+		prevEntries = (not partial) and {} or nil,
+		prevHistEntries = (not partial) and {} or nil,
+	}
+	activeAsyncCommit = commitRec
 	local cursor = nil
 
 	local function stepCommit()
@@ -1373,13 +1374,31 @@ local function commitMinMapAsync(econ, minByKey, isPartial, sig, unresolvedCount
 	timer.After(0, stepCommit)
 end
 
-function ArmoryDB.FinishBrowseScan(econKey, isPartial)
+function ArmoryDB.IsAsyncCommitActive()
+	return activeAsyncCommit ~= nil
+end
+
+function ArmoryDB.FinishBrowseScan(econKey, isPartial, opts)
 	local econ = resolveEconKey(econKey)
 	if not econ then return 0 end
 	local session = activeSessions[econ]
 	activeSessions[econ] = nil
 	local minByKey = session and session.minByKey or nil
 	local statsByKey = session and session.statsByKey or nil
+	if type(opts) == "table" and opts.async == true and type(minByKey) == "table" then
+		local timer = tableValue(_G.C_Timer)
+		if timer and type(timer.After) == "function" then
+			local n = 0
+			for _ in pairs(minByKey) do
+				n = n + 1
+				if n > 250 then break end
+			end
+			if n > 250 then
+				commitMinMapAsync(econ, minByKey, isPartial, nil, nil, statsByKey)
+				return 0
+			end
+		end
+	end
 	return commitMinMap(econ, minByKey, isPartial, nil, statsByKey)
 end
 

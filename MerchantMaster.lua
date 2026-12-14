@@ -336,7 +336,10 @@ function app.bindRecipeStatsInvalidation()
 			if app.activeTab == "armory" then
 				wantsRefresh = (app.panel and app.panel:IsShown() and isArmoryInvalidationReason(reason, itemIDs)) and true or false
 			elseif app.activeTab == "equip_flipper" then
-				wantsRefresh = (app.panel and app.panel:IsShown() and app.isEquipFlipperInvalidationReason(reason, itemIDs)) and true or false
+				local ms = ns.MarketScan and type(ns.MarketScan.GetState) == "function" and ns.MarketScan.GetState() or nil
+				local scanBusy = (type(ms) == "table" and ms.active == true)
+					or (ns.ArmoryDB and type(ns.ArmoryDB.IsAsyncCommitActive) == "function" and ns.ArmoryDB.IsAsyncCommitActive() == true)
+				wantsRefresh = (not scanBusy and app.panel and app.panel:IsShown() and app.isEquipFlipperInvalidationReason(reason, itemIDs)) and true or false
 			elseif reason == "items" then
 				wantsRefresh = (app.activeTab == "recipes" or app.activeTab == "vendor_crafter" or app.activeTab == "disenchant_crafter" or app.activeTab == "all_items")
 			else
@@ -22669,6 +22672,7 @@ function app.buildEquipFlipperContext(opts)
 	local ctx = app.buildSuperListContext(o)
 	ctx.econInfo = opts.econInfo or (ns.CurrentEconomyInfo and ns.CurrentEconomyInfo()) or ctx.econInfo
 	ctx.search = opts.search ~= nil and opts.search or ctx.search
+	ctx.reason = opts.reason or app._lastRefreshReason
 	ctx.priceBank = app.getUIPriceBank and app.getUIPriceBank() or app.uiPriceBank
 	ctx.charKey = app.charKey
 	ctx.startArmoryScan = function()
@@ -28925,7 +28929,7 @@ function app._computeViewStamp(tab)
 	local currencyRev = (T and T.GetCurrencyRevision and T.GetCurrencyRevision()) or 0
 	local wlVer = (ns.Watchlist and ns.Watchlist.GetVersion and ns.Watchlist.GetVersion()) or 0
 	local stockMutRev = (ns.StockPortfolioModel and ns.StockPortfolioModel._mutationRev) or 0
-	local armoryVer = (ns.ArmoryDB and ns.ArmoryDB.GetVersion and ns.ArmoryDB.GetVersion()) or 0
+	local armoryVer = (ns.ArmoryDB and ((ns.ArmoryDB.GetVersion and ns.ArmoryDB.GetVersion()) or (ns.ArmoryDB.GetPricesEpoch and ns.ArmoryDB.GetPricesEpoch(econKey)))) or 0
 	local search = (app.ui and app.ui.searchBox and app.ui.searchBox.GetText and app.ui.searchBox:GetText()) or ""
 	local profFilter = db.profFilter or "all"
 	local knownRecipesOnly = (db.knownRecipesOnly == true) or (db.unlockFilter == "known")
@@ -29029,6 +29033,9 @@ function app._isActiveTabDirty(tab)
 	elseif t == "disenchant_crafter" then
 		local p = app.disenchantCrafterProvider
 		if p and ((p.NeedsRefresh and p.NeedsRefresh()) or (p.HasWarmData and not p.HasWarmData())) then return true end
+	elseif t == "equip_flipper" then
+		local p = app.equipFlipperProvider
+		if p and p.NeedsRefresh and p.NeedsRefresh() then return true end
 	end
 	return false
 end
@@ -30139,6 +30146,7 @@ local function refreshPanelImpl()
 			app.equipFlipperProvider.Refresh(app.buildEquipFlipperContext({
 				counts = counts, profMap = profMap, repState = repState,
 				econInfo = econInfo, scanBanner = scanBanner, search = search,
+				reason = app._lastRefreshReason,
 			}))
 		end
 		if app.ui and app.ui.statusText then
@@ -32051,7 +32059,10 @@ if ns.RegisterPriceChangeListener then
 					if app.activeTab == "armory" and isArmoryInvalidationReason(effReason, itemIDs) then
 						scheduleRefresh(effReason)
 					elseif app.activeTab == "equip_flipper" then
-						if app.isEquipFlipperInvalidationReason(effReason, itemIDs) then
+						if app.isEquipFlipperInvalidationReason(effReason, itemIDs)
+							and not (app.isBusyDeferringRefresh and app.isBusyDeferringRefresh())
+							and not (ns.MarketScan and type(ns.MarketScan.GetState) == "function" and (ns.MarketScan.GetState() or {}).active == true)
+							and not (ns.ArmoryDB and type(ns.ArmoryDB.IsAsyncCommitActive) == "function" and ns.ArmoryDB.IsAsyncCommitActive() == true) then
 							scheduleRefresh(effReason)
 						end
 					elseif app.activeTab == "deep_analysis" and ns.DeepAnalysis and app.ui and app.ui.deepAnalysisView
@@ -32167,7 +32178,9 @@ if ns.RegisterPriceChangeListener then
 					app.ui.goblinFinanceView:Refresh(true)
 				elseif (app.activeTab ~= "armory" and app.activeTab ~= "equip_flipper" and app.tabAllowsRefresh(app.activeTab, effReason))
 					or (app.activeTab == "armory" and isArmoryInvalidationReason(effReason, itemIDs))
-					or (app.activeTab == "equip_flipper" and app.isEquipFlipperInvalidationReason(effReason, itemIDs)) then
+					or (app.activeTab == "equip_flipper" and app.isEquipFlipperInvalidationReason(effReason, itemIDs)
+						and not (ns.MarketScan and type(ns.MarketScan.GetState) == "function" and (ns.MarketScan.GetState() or {}).active == true)
+						and not (ns.ArmoryDB and type(ns.ArmoryDB.IsAsyncCommitActive) == "function" and ns.ArmoryDB.IsAsyncCommitActive() == true)) then
 					scheduleRefresh(effReason)
 				elseif shopShown then
 					app.scheduleShoppingModalRefresh()
@@ -33647,8 +33660,15 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 						app.equipFlipperProvider.Invalidate("armory_db")
 					end
 					if app._inArmoryBrowseFinish then return end
-					if panel and panel:IsShown() and (app.activeTab == "armory" or app.activeTab == "equip_flipper") then
-						scheduleRefresh("armory_db")
+					if panel and panel:IsShown() then
+						if app.activeTab == "armory" then
+							scheduleRefresh("armory_db")
+						elseif app.activeTab == "equip_flipper"
+							and not (app.isBusyDeferringRefresh and app.isBusyDeferringRefresh())
+							and not (ns.MarketScan and type(ns.MarketScan.GetState) == "function" and (ns.MarketScan.GetState() or {}).active == true)
+							and not (ns.ArmoryDB and type(ns.ArmoryDB.IsAsyncCommitActive) == "function" and ns.ArmoryDB.IsAsyncCommitActive() == true) then
+							scheduleRefresh("armory_db")
+						end
 					end
 				end)
 			end
