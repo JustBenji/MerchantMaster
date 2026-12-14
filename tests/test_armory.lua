@@ -5100,6 +5100,8 @@ do
 
 				local simClock = 100.0
 				_G.GetTime = function() return simClock end
+				local wasPanelShown20 = app.panel and app.panel:IsShown()
+				if wasPanelShown20 then app.panel:Hide() end
 				ns.DetectActiveEconomy = function() return "P20-Rep" end
 				ns.CurrentEconomyInfo = nil
 				local q20 = {}
@@ -5168,6 +5170,7 @@ do
 				_G.C_Timer = prevT
 				ns.CurrentEconomyInfo = prevCur
 				ns.DetectActiveEconomy = prevDet
+				if wasPanelShown20 then app.panel:Show() end
 				_G.C_AuctionHouse = prevCah
 				ArmoryDB.Init(testDB)
 			end
@@ -6353,6 +6356,46 @@ do
 			and rdLadDirect.isComplete == true and #rdLadDirect.prices == 3
 			and rdLadDirect.prices[1] == 15000 and rdLadDirect.prices[2] == 35000 and rdLadDirect.prices[3] == 50000,
 			"F17: Replicate drain populates sorted sessionLadders for direct base item 18407")
+
+		-- 4D3. AUCTION_HOUSE_CLOSED mid-commit does not roll back a finished Browse FinishBrowseScan(..., false, { async = true })
+		local brEcon = "EF-BrowseCloseSafe"
+		local brDB = {}
+		freshNS.DetectActiveEconomy = function() return brEcon end
+		_G.MerchantMasterDB = brDB
+		efDBMod.Init(brDB)
+		local brQueue = {}
+		_G.C_Timer = { After = function(_, fn) brQueue[#brQueue + 1] = fn end }
+		local brBatch = {}
+		for i = 1, #eqIDs do
+			brBatch[#brBatch + 1] = {
+				itemID = eqIDs[i],
+				itemKey = { itemID = eqIDs[i], itemLevel = 30, itemSuffix = 0 },
+				minPrice = 20000 + i,
+				totalQuantity = 1,
+			}
+		end
+		listenerFrame._scripts.OnEvent(listenerFrame, "AUCTION_HOUSE_SHOW")
+		efDBMod.BeginScanSession(brEcon)
+		local brIngested = efDBMod.IngestBrowseBatch(brBatch, brEcon)
+		check(brIngested > 250,
+			"EF-P1: Browse batch ingests >250 trackable items (" .. tostring(brIngested) .. ")")
+		efDBMod.FinishBrowseScan(brEcon, false, { async = true })
+		check(efDBMod.IsAsyncCommitActive() == true and #brQueue >= 1,
+			"EF-P1: FinishBrowseScan(>250, async=true) starts active async commit")
+		table.remove(brQueue, 1)()
+		listenerFrame._scripts.OnEvent(listenerFrame, "AUCTION_HOUSE_CLOSED")
+		check(efDBMod.IsAsyncCommitActive() == true,
+			"EF-P1: AUCTION_HOUSE_CLOSED preserves in-progress async browse commit")
+		local brGuard = 0
+		while #brQueue > 0 and brGuard < 50 do
+			brGuard = brGuard + 1
+			table.remove(brQueue, 1)()
+		end
+		check(efDBMod.IsAsyncCommitActive() == false,
+			"EF-P1: Async browse commit finishes cleanly after AUCTION_HOUSE_CLOSED")
+		local brCur = efDBMod.GetRawPriceCursor(brEcon)
+		check(brCur and brCur.count == brIngested and (brCur.completeSeq or 0) >= 1,
+			"EF-P1: Async browse commit preserves full count (" .. tostring(brCur and brCur.count) .. ") and completeSeq after AH close")
 
 		-- 4E. Multi-day cap at 21 segments, PruneStale 14d vs 21d split + 10k O(N) 22-bucket eviction (chunked & sync)
 		local prEcon = "EF-Prune21"

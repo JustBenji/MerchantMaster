@@ -31783,7 +31783,7 @@ local function isRecentlyCrafting()
 	if isPlayerCasting() then return true end
 	local now = GetTime and GetTime() or 0
 	local last = app._lastCraftEventTime or 0
-	return last > 0 and now > 0 and (now - last) < 2.2
+	return last > 0 and now > 0 and now >= last and (now - last) < 2.2
 end
 
 function app.noteAuctionCancelActivity()
@@ -31978,7 +31978,7 @@ function scheduleRefresh(reason)
 		or reason == "prices" or reason == "item_prices" or reason == "items" or reason == "ah_buy"
 		or reason == "skills" or reason == "professor" or reason == "cooldown"
 		or reason == "currency" or reason == "rep" or reason == "subcraft_override"
-		or reason == "de_obs" or reason == "snapshot")
+		or reason == "de_obs" or reason == "snapshot" or reason == "armory_db")
 	if busyDeferReasons and (app.isCraftingBusy() or app.isAHSellBusy() or app.isAuctionCancelBusy())
 		and C_Timer and type(C_Timer.After) == "function" then
 		deferAfterBusy(reason)
@@ -32060,7 +32060,6 @@ if ns.RegisterPriceChangeListener then
 						scheduleRefresh(effReason)
 					elseif app.activeTab == "equip_flipper" then
 						if app.isEquipFlipperInvalidationReason(effReason, itemIDs)
-							and not (app.isBusyDeferringRefresh and app.isBusyDeferringRefresh())
 							and not (ns.MarketScan and type(ns.MarketScan.GetState) == "function" and (ns.MarketScan.GetState() or {}).active == true)
 							and not (ns.ArmoryDB and type(ns.ArmoryDB.IsAsyncCommitActive) == "function" and ns.ArmoryDB.IsAsyncCommitActive() == true) then
 							scheduleRefresh(effReason)
@@ -33664,7 +33663,6 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 						if app.activeTab == "armory" then
 							scheduleRefresh("armory_db")
 						elseif app.activeTab == "equip_flipper"
-							and not (app.isBusyDeferringRefresh and app.isBusyDeferringRefresh())
 							and not (ns.MarketScan and type(ns.MarketScan.GetState) == "function" and (ns.MarketScan.GetState() or {}).active == true)
 							and not (ns.ArmoryDB and type(ns.ArmoryDB.IsAsyncCommitActive) == "function" and ns.ArmoryDB.IsAsyncCommitActive() == true) then
 							scheduleRefresh("armory_db")

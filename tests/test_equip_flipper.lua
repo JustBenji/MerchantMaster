@@ -2484,6 +2484,29 @@ do
 			eq(ArmoryDB.IsAsyncCommitActive(), false, "G11C: Combat abort clears IsAsyncCommitActive == false")
 			check(combatCalls >= 1, "G11C: Aborted async commit fires fireOnChange so deferred UI unsticks")
 
+			-- Partial FinishBrowseScan({ async = true }) >250 items draining all qAsync callbacks completes cleanly without nil prevEntries crash
+			qAsync = {}
+			local econP2 = "EF-G11C-PartialDrain"
+			local partialDrainCalls = 0
+			ns.DetectActiveEconomy = function() return econP2 end
+			ns.CurrentEconomyInfo = function() return makeEconInfo(econP2) end
+			ArmoryDB.RegisterOnChange(function(evEcon)
+				if evEcon == econP2 then partialDrainCalls = partialDrainCalls + 1 end
+			end)
+			ArmoryDB.BeginScanSession(econP2)
+			ArmoryDB.IngestBrowseBatch(bigBatch, econP2)
+			ArmoryDB.FinishBrowseScan(econP2, true, { async = true })
+			eq(ArmoryDB.IsAsyncCommitActive(), true, "G11C: Partial FinishBrowseScan({ async = true }) >250 sets IsAsyncCommitActive == true before drain")
+			local idxP2 = 0
+			while idxP2 < #qAsync do
+				idxP2 = idxP2 + 1
+				qAsync[idxP2]()
+			end
+			eq(ArmoryDB.IsAsyncCommitActive(), false, "G11C: Partial async commit clears IsAsyncCommitActive == false after drain")
+			local curP2 = ArmoryDB.GetRawPriceCursor(econP2)
+			eq(curP2 and curP2.count or 0, #bigBatch, "G11C: Partial async commit writes all entries")
+			check(partialDrainCalls >= 1, "G11C: Partial async commit fires RegisterOnChange after completion")
+
 			-- Default FinishBrowseScan without { async = true } remains synchronous (preserves R2.2a)
 			qAsync = {}
 			local econS = "EF-G11C-Sync"
@@ -2637,6 +2660,40 @@ do
 			EFE.CancelAsyncBuild = origCancel
 			scanActive = false
 			EFUI.OnScanStateChanged({ active = false })
+
+			-- 11D-ext4: overviewTable.emptyFs shows pending status while ArmoryDB.IsAsyncCommitActive() == true, then clears & populates when commit finishes
+			local view11D = EFUI.GetView()
+			local ovTbl = EFUI._test.overviewTable
+			check(view11D and ovTbl and ovTbl.emptyFs, "G11D-ext4: overviewTable exposes emptyFs")
+			EFE.Invalidate()
+			EFUI.Invalidate()
+			commitActive = true
+			EFUI.SetSubView("overview")
+			EFUI.Refresh(app.buildEquipFlipperContext({ econInfo = makeEconInfo(econ), reason = "manual" }))
+			eq(ovTbl.emptyFs:GetText(), "Updating after AH scan completes...", "G11D-ext4: overview emptyFs displays busy commit message while dataset is nil")
+			eq(ovTbl.emptyFs:IsShown(), true, "G11D-ext4: overview emptyFs is shown while waiting for commit")
+			commitActive = false
+			EFUI.OnScanStateChanged({ active = false })
+			check(st.dataset ~= nil and st.dirty == false, "G11D-ext4: Dataset populates once async commit completes")
+			check((ovTbl._cachedRows and #ovTbl._cachedRows or 0) > 0, "G11D-ext4: Overview table populates after commit finishes")
+			eq(ovTbl.emptyFs:GetText(), ovTbl._defaultEmptyText, "G11D-ext4: Overview emptyFs restores default empty text")
+			eq(ovTbl.emptyFs:IsShown(), false, "G11D-ext4: Overview emptyFs hides after rows populate")
+
+			-- 11D-ext5: BuildDatasetAsync error keeps S.dirty == true and shows load error status
+			EFE.Invalidate()
+			EFUI.Invalidate()
+			local origAsync11D = EFE.BuildDatasetAsync
+			EFE.BuildDatasetAsync = function(_, onDone, _)
+				onDone(nil, "boom")
+				return nil, true
+			end
+			EFUI.Refresh(app.buildEquipFlipperContext({ econInfo = makeEconInfo(econ), reason = "manual" }))
+			eq(st.isBuilding, false, "G11D-ext5: Build error clears S.isBuilding")
+			eq(st.dirty, true, "G11D-ext5: Build error preserves S.dirty == true")
+			eq(ovTbl.emptyFs:GetText(), "Equipment Flipper load error: boom", "G11D-ext5: Overview emptyFs displays load error text")
+			EFE.BuildDatasetAsync = origAsync11D
+			EFUI.Refresh(app.buildEquipFlipperContext({ econInfo = makeEconInfo(econ), reason = "manual" }))
+			eq(st.dirty, false, "G11D-ext5: Subsequent clean rebuild clears S.dirty and restores data")
 
 			-- 11E. In-place GET_ITEM_INFO_RECEIVED hydration ("db2" -> "live" with 0 BuildDataset calls) + Tier 3 "est" & depositUnknown
 			local view = EFUI.GetView()

@@ -2273,6 +2273,7 @@ function B.createTable(parent, topOffset, subKey, tabKey, rawCols, bindFn, empty
 	tbl.proportional = true
 	tbl._efSubKey = subKey
 	tbl._efTabKey = tabKey
+	tbl._defaultEmptyText = emptyText
 	tbl.colByKey = {}
 	for i = 1, #(tbl.columns or {}) do
 		local c = tbl.columns[i]
@@ -3827,6 +3828,14 @@ function H.maybeAutoReconcile(econ)
 	end
 end
 
+function H.syncSubViewContainers(v)
+	if not v then return end
+	if v.overviewPane then v.overviewPane:SetShown(S.subView == "overview") end
+	if v.oppPane then v.oppPane:SetShown(S.subView == "opportunities") end
+	if v.testsPane then v.testsPane:SetShown(S.subView == "tests") end
+	v.table = S.tables[S.subView]
+end
+
 function H.renderActiveSubView()
 	local v = S.view
 	if not v then return end
@@ -3834,10 +3843,7 @@ function H.renderActiveSubView()
 	local ds = S.dataset
 	local econ = (ds and ds.econKey) or H.resolveEconKey()
 
-	if v.overviewPane then v.overviewPane:SetShown(S.subView == "overview") end
-	if v.oppPane then v.oppPane:SetShown(S.subView == "opportunities") end
-	if v.testsPane then v.testsPane:SetShown(S.subView == "tests") end
-	v.table = S.tables[S.subView]
+	H.syncSubViewContainers(v)
 
 	if S.subView == "overview" then
 		local groups = {}
@@ -3921,10 +3927,36 @@ function H.renderActiveSubView()
 	H.layoutOneTable(S.tables[S.subView], S.lastWidth, true)
 end
 
+function H.restoreTableEmptyTexts()
+	for _, k in ipairs({ "overview", "opportunities", "tests" }) do
+		local tbl = S.tables[k]
+		if tbl and tbl.emptyFs and tbl.emptyFs.SetText and tbl._defaultEmptyText ~= nil then
+			tbl.emptyFs:SetText(tbl._defaultEmptyText)
+		end
+	end
+end
+
+function H.setPendingStatus(msg)
+	local v = S.view
+	if not v then return end
+	local text = tostring(msg or "")
+	if v.oppCountFs and v.oppCountFs.SetText then
+		v.oppCountFs:SetText(text)
+	end
+	if S.dataset == nil and S.subView ~= "tests" then
+		local tbl = S.tables[S.subView]
+		if tbl and tbl.emptyFs and tbl.emptyFs.SetText then
+			tbl.emptyFs:SetText(text)
+			if tbl.emptyFs.Show then tbl.emptyFs:Show() end
+		end
+	end
+end
+
 function H.applyBuiltDataset(ds)
 	S.isBuilding = false
 	S.dataset = ds
 	S.dirty = false
+	H.restoreTableEmptyTexts()
 	if ds ~= nil and next(S.pendingPostBuildPatchIDs) ~= nil then
 		local ids = S.pendingPostBuildPatchIDs
 		S.pendingPostBuildPatchIDs = {}
@@ -3967,8 +3999,8 @@ function H.refreshDataAndRender(opts)
 	if not forceSync and H.isScanOrCommitBusy() then
 		S.dirty = true
 		H.syncScanControls()
-		if S.dataset == nil and S.view and S.view.oppCountFs and S.view.oppCountFs.SetText then
-			S.view.oppCountFs:SetText("Updating after AH scan completes...")
+		if S.dataset == nil then
+			H.setPendingStatus("Updating after AH scan completes...")
 		end
 		return
 	end
@@ -3998,31 +4030,52 @@ function H.refreshDataAndRender(opts)
 		local doneSync = false
 		local inSyncCall = true
 		local syncDs = nil
-		local function onDone(ds)
+		local syncErr = nil
+		local sawProgress = false
+		local function handleAsyncError(err)
+			S.isBuilding = false
+			S.dirty = true
+			H.syncScanControls()
+			local msg = "Equipment Flipper load error: " .. tostring(err)
+			H.setPendingStatus(msg)
+			H.showToast(msg, "warning")
+		end
+		local function onDone(ds, err)
 			if myToken ~= S.buildToken then return end
 			if inSyncCall then
 				doneSync = true
 				syncDs = ds
+				syncErr = err
+				return
+			end
+			if ds == nil and err ~= nil then
+				handleAsyncError(err)
 				return
 			end
 			H.applyBuiltDataset(ds)
 		end
 		local function onProgress(pct)
 			if myToken ~= S.buildToken then return end
-			local v = S.view
-			if v and v.oppCountFs and v.oppCountFs.SetText then
-				v.oppCountFs:SetText(format("Indexing Equipment Flipper... %d%%", floor((pct or 0) * 100 + 0.5)))
-			end
+			sawProgress = true
+			H.setPendingStatus(format("Indexing Equipment Flipper... %d%%", floor((pct or 0) * 100 + 0.5)))
 		end
 		local resDs, finished = eng.BuildDatasetAsync(buildCtx, onDone, onProgress)
 		inSyncCall = false
 		if doneSync or (finished and resDs ~= nil) then
 			if myToken == S.buildToken then
-				H.applyBuiltDataset(doneSync and syncDs or resDs)
+				local finalDs = doneSync and syncDs or resDs
+				if finalDs == nil and syncErr ~= nil then
+					handleAsyncError(syncErr)
+				else
+					H.applyBuiltDataset(finalDs)
+				end
 			end
 		elseif myToken == S.buildToken then
 			S.isBuilding = true
 			H.syncScanControls()
+			if S.dataset == nil and not sawProgress then
+				H.setPendingStatus("Indexing Equipment Flipper... 0%")
+			end
 		end
 		return
 	end
@@ -4129,7 +4182,13 @@ function EFUI.SetSubView(subViewKey)
 			H.maybeAutoReconcile(H.resolveEconKey())
 		end
 		if not S.dataset then
-			H.refreshDataAndRender()
+			if S.isBuilding then
+				H.syncSubViewContainers(S.view)
+				H.syncFilterControls()
+				H.setPendingStatus("Indexing Equipment Flipper...")
+			else
+				H.refreshDataAndRender()
+			end
 		else
 			H.updateKPIs()
 			H.renderActiveSubView()
@@ -4434,7 +4493,7 @@ function EFUI.Refresh(ctx)
 			return
 		end
 		local afterFn = _G.C_Timer and _G.C_Timer.After
-		if S.dataset ~= nil and type(afterFn) == "function" then
+		if (S.dataset ~= nil or S.isBuilding) and type(afterFn) == "function" then
 			S.debounceToken = S.debounceToken + 1
 			local myDeb = S.debounceToken
 			S.debouncePending = true

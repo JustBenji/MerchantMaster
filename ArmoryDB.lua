@@ -1608,7 +1608,7 @@ local function commitMinMapAsync(econ, minByKey, isPartial, sig, unresolvedCount
 				if activeAsyncCommit == commitRec then
 					activeAsyncCommit = nil
 				end
-				if not partial and sig then
+				if not partial and sig and ahOpen then
 					lastReplicateSig = sig
 				end
 				if laddersByKey then
@@ -1618,11 +1618,11 @@ local function commitMinMapAsync(econ, minByKey, isPartial, sig, unresolvedCount
 				finalizeCommit(econ, meta, nowTs, partial, nextSeq, unresolvedCount)
 				return
 			end
-			if commitRec and commitRec.prevEntries[vKey] == nil then
+			if commitRec and commitRec.prevEntries and commitRec.prevEntries[vKey] == nil then
 				local oldRaw = prices[vKey]
 				commitRec.prevEntries[vKey] = (oldRaw ~= nil) and oldRaw or false
 			end
-			if commitRec and hist and commitRec.prevHistEntries[vKey] == nil then
+			if commitRec and hist and commitRec.prevHistEntries and commitRec.prevHistEntries[vKey] == nil then
 				local oldHistRaw = hist[vKey]
 				commitRec.prevHistEntries[vKey] = (oldHistRaw ~= nil) and oldHistRaw or false
 			end
@@ -1647,7 +1647,7 @@ local function commitMinMapAsync(econ, minByKey, isPartial, sig, unresolvedCount
 			if activeAsyncCommit == commitRec then
 				activeAsyncCommit = nil
 			end
-			if not partial and sig then
+			if not partial and sig and ahOpen then
 				lastReplicateSig = sig
 			end
 			finalizeCommit(econ, meta, nowTs, partial, nextSeq, unresolvedCount)
@@ -2173,7 +2173,7 @@ function ArmoryDB.InstallPassiveReplicateListener()
 			ensureLadderEcon(resolveEconKey(nil))
 		elseif event == "AUCTION_HOUSE_CLOSED" then
 			ahOpen = false
-			cancelAsyncWork()
+			cancelReplicateDrain()
 			ahSessionCounter = ahSessionCounter + 1
 			lastReplicateSig = nil
 		elseif event == "PLAYER_REGEN_DISABLED" then
