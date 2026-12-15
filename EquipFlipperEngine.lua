@@ -2048,7 +2048,7 @@ function EFE.ComputeSuffixPeerMultipliers(peerRows)
 					if cnt >= 2 then
 						local hasD = (r.hasDepth == true)
 						local medC = H.safeNum(r.liveMedC) or H.safeNum(r.medC) or 0
-						local minC = H.safeNum(r.liveMinC) or H.safeNum(r.buyCopper) or H.safeNum(r.minC) or 0
+						local minC = H.safeNum(r.buyCopper) or H.safeNum(r.liveMinC) or H.safeNum(r.minC) or 0
 						local candidate = (hasD and medC > 0) and medC or minC
 						if candidate > 0 then
 							peerPrice = candidate
@@ -3166,7 +3166,193 @@ function H.rowPassesReadyGate(row, opts)
 	return true
 end
 
-function H.buildCompBuckets(candidates)
+function H.buildOwnedActiveCounts(econKey)
+	local econ = H.resolveEconKey(econKey)
+	if not econ or econ == "" then return nil end
+
+	local byPersonalKey = {}
+	local byItemIDUnattributed = {}
+	local seenAID = {}
+	local anyFound = false
+
+	local function resolveSufName(row)
+		if type(row) ~= "table" then return nil end
+		local cs = H.safeStr(row.canonicalSuffixName)
+		if cs ~= nil then return cs end
+		local sid = H.safeNum(row.suffixID, true)
+		if sid ~= nil then
+			if sid == 0 then return "" end
+			local cFromId = EFE.GetCanonicalSuffixName(sid)
+			if cFromId then return cFromId end
+		end
+		local nm = H.safeStr(row.name)
+		local lnk = H.safeStr(row.itemLink)
+		if (nm and nm ~= "") or (lnk and lnk ~= "") then
+			local extracted, okSuf = H.extractLedgerSuffix({
+				extra = { name = nm, itemLink = lnk },
+			})
+			if okSuf then
+				return extracted or ""
+			end
+		end
+		return nil
+	end
+
+	local function addCount(itemID, sufName, qty)
+		local id = H.safeNum(itemID)
+		if not id or id <= 0 then return end
+		id = math_floor(id)
+		local q = math_max(1, math_floor(H.safeNum(qty) or 1))
+		if sufName ~= nil then
+			local pk = EFE.MakePersonalKey(id, sufName)
+			if pk then
+				byPersonalKey[pk] = (byPersonalKey[pk] or 0) + q
+				anyFound = true
+				return
+			end
+		end
+		byItemIDUnattributed[id] = (byItemIDUnattributed[id] or 0) + q
+		anyFound = true
+	end
+
+	-- Source 1: live AHCancelEngine snapshot (if loaded for this economy)
+	local ce = H.safeTbl(ns.AHCancelEngine)
+	if ce and type(ce.GetState) == "function" then
+		local ok, ceSt = pcall(ce.GetState)
+		ceSt = ok and H.safeTbl(ceSt) or nil
+		if ceSt and (not ceSt.econKey or ceSt.econKey == econ) then
+			local rows = H.safeTbl(ceSt.ownedRows)
+			if rows then
+				for i = 1, #rows do
+					local row = rows[i]
+					if row and (row.status == nil or row.status == 0) then
+						local aid = H.safeNum(row.auctionID) or H.safeStr(row.auctionID)
+						if aid then seenAID[aid] = true end
+						addCount(row.itemID, resolveSufName(row), H.safeNum(row.qty) or H.safeNum(row.quantity) or 1)
+					end
+				end
+			end
+		end
+	end
+
+	-- Source 2: persisted MerchantMasterLedgerDB (ownedAuctions + active <52h lots)
+	local ldb = H.safeTbl(_G.MerchantMasterLedgerDB)
+	if ldb then
+		local invRoot = H.safeTbl(ldb.inventory)
+		local ownedRoot = H.safeTbl(ldb.ownedAuctions)
+		local lotsRoot = H.safeTbl(ldb.lots)
+		local econPrefix = econ .. "-"
+		local prefixLen = #econPrefix
+
+		local function charMatchesEcon(cKey)
+			if type(cKey) ~= "string" or cKey == "" then return false end
+			local invC = invRoot and H.safeTbl(invRoot[cKey]) or nil
+			if invC and H.safeStr(invC.econ) then
+				return invC.econ == econ
+			end
+			return string_sub(cKey, 1, prefixLen) == econPrefix
+		end
+
+		local chars = {}
+		if ownedRoot then
+			for cKey in pairs(ownedRoot) do
+				if charMatchesEcon(cKey) then chars[cKey] = true end
+			end
+		end
+		if lotsRoot then
+			for cKey in pairs(lotsRoot) do
+				if charMatchesEcon(cKey) then chars[cKey] = true end
+			end
+		end
+
+		local nowTs = H.nowTimestamp()
+		local lotCutoff = (nowTs > 0) and (nowTs - 52 * 3600) or 0
+
+		for cKey in pairs(chars) do
+			local cLots = lotsRoot and H.safeTbl(lotsRoot[cKey]) or nil
+			local lotNameByAID = {}
+			if cLots then
+				for _, itemLots in pairs(cLots) do
+					if type(itemLots) == "table" then
+						for li = 1, #itemLots do
+							local lot = itemLots[li]
+							local lotAid = (type(lot) == "table") and (lot.auctionID or lot.aid) or nil
+							if lotAid ~= nil and H.safeStr(lot.name) then
+								local pAt = H.safeNum(lot.postedAt) or 0
+								if pAt == 0 or lotCutoff == 0 or pAt >= lotCutoff then
+									lotNameByAID[lotAid] = lot.name
+								end
+							end
+						end
+					end
+				end
+			end
+
+			local oa = ownedRoot and H.safeTbl(ownedRoot[cKey]) or nil
+			if oa and type(oa.byAuctionID) == "table" then
+				for aid, e in pairs(oa.byAuctionID) do
+					if type(e) == "table" and (e.status == nil or e.status == 0) and not seenAID[aid] then
+						seenAID[aid] = true
+						local lName = lotNameByAID[aid] or H.safeStr(e.name)
+						local sufName = nil
+						local sid = H.safeNum(e.suffixID, true)
+						if sid ~= nil then
+							if sid == 0 then
+								sufName = ""
+							else
+								sufName = EFE.GetCanonicalSuffixName(sid)
+							end
+						end
+						if sufName == nil and lName and lName ~= "" then
+							local extracted, okSuf = H.extractLedgerSuffix({ extra = { name = lName } })
+							if okSuf then sufName = extracted or "" end
+						end
+						addCount(e.itemID, sufName, H.safeNum(e.qty) or 1)
+					end
+				end
+			elseif oa and type(oa.active) == "table" then
+				for id, cnt in pairs(oa.active) do
+					local c = H.safeNum(cnt) or 0
+					if c > 0 then
+						addCount(id, nil, c)
+					end
+				end
+			elseif cLots then
+				for itemID, itemLots in pairs(cLots) do
+					if type(itemLots) == "table" then
+						for li = 1, #itemLots do
+							local lot = itemLots[li]
+							if type(lot) == "table" then
+								local pAt = H.safeNum(lot.postedAt) or 0
+								if pAt == 0 or lotCutoff == 0 or pAt >= lotCutoff then
+									local aid = lot.auctionID or lot.aid
+									if not (aid and seenAID[aid]) then
+										if aid then seenAID[aid] = true end
+										local lName = H.safeStr(lot.name)
+										local sufName = nil
+										if lName and lName ~= "" then
+											local extracted, okSuf = H.extractLedgerSuffix({ extra = { name = lName } })
+											if okSuf then sufName = extracted or "" end
+										end
+										addCount(itemID, sufName, H.safeNum(lot.qty) or 1)
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	if not anyFound then return nil end
+	return {
+		byPersonalKey = byPersonalKey,
+		byItemIDUnattributed = byItemIDUnattributed,
+	}
+end
+
+function H.buildCompBuckets(candidates, ownCounts)
 	local buckets = {}
 	for i = 1, #candidates do
 		local sub = candidates[i]
@@ -3176,27 +3362,41 @@ function H.buildCompBuckets(candidates)
 			and sd and (sd.classMask or 0) > 0 then
 			local minValid = math_max(100, (sub.vendorSell or 0) * 1.15)
 			if (sub.buyCopper or 0) > minValid then
-				local hasDepthCred = ((sub.hasDepth == true) or (sub.hasLadder == true))
-					and (sub.liveCount or 0) >= 2 and (sub.liveSecondC or 0) > 0
-				local effAsk, units
-				if hasDepthCred then
-					effAsk = (sub.buyCopper < sub.liveSecondC * 0.50) and sub.liveSecondC or sub.buyCopper
-					units = 2
-				else
-					effAsk = sub.buyCopper
-					units = 1
+				local ownQty = 0
+				if ownCounts then
+					local pk = sub.personalKey or (EFE.MakePersonalKey and EFE.MakePersonalKey(sub.itemID, sub.canonicalSuffixName))
+					if pk and ownCounts.byPersonalKey then
+						ownQty = ownQty + (ownCounts.byPersonalKey[pk] or 0)
+					end
+					if ownCounts.byItemIDUnattributed and sub.itemID then
+						ownQty = ownQty + (ownCounts.byItemIDUnattributed[sub.itemID] or 0)
+					end
 				end
-				local bKey = sub.compSlot .. "|" .. sub.levelBracket
-				local list = buckets[bKey]
-				if not list then
-					list = {}
-					buckets[bKey] = list
+				local rawLive = sub.liveCount or 0
+				local compLiveCount = (ownQty > 0) and (rawLive - ownQty) or rawLive
+				if not (ownQty > 0 and compLiveCount <= 0) then
+					local hasDepthCred = ((sub.hasDepth == true) or (sub.hasLadder == true))
+						and compLiveCount >= 2 and (sub.liveSecondC or 0) > 0
+					local effAsk, units
+					if hasDepthCred then
+						effAsk = (sub.buyCopper < sub.liveSecondC * 0.50) and sub.liveSecondC or sub.buyCopper
+						units = 2
+					else
+						effAsk = sub.buyCopper
+						units = 1
+					end
+					local bKey = sub.compSlot .. "|" .. sub.levelBracket
+					local list = buckets[bKey]
+					if not list then
+						list = {}
+						buckets[bKey] = list
+					end
+					list[#list + 1] = {
+						cand = sub,
+						effAsk = effAsk,
+						units = units,
+					}
 				end
-				list[#list + 1] = {
-					cand = sub,
-					effAsk = effAsk,
-					units = units,
-				}
 			end
 		end
 	end
@@ -3277,26 +3477,73 @@ end
 function H.applyCompCeilingToCand(cand, compBuckets)
 	if not cand or (cand.priceTier or 4) < 2 then return end
 	if not cand.compSlot or not cand.levelBracket then return end
-	local bucket = compBuckets[cand.compSlot .. "|" .. cand.levelBracket]
-	if not bucket or #bucket == 0 then return end
+	local bucketA = compBuckets[cand.compSlot .. "|" .. cand.levelBracket]
+	local effLv = H.safeNum(cand.effLv, true)
+	local bucketB = nil
+	if effLv and effLv > 0 then
+		local bLo = EFE.GetLevelBracket(math_max(1, effLv - 4))
+		local bHi = EFE.GetLevelBracket(effLv + 4)
+		local adjBracket = (bLo ~= cand.levelBracket and bLo) or (bHi ~= cand.levelBracket and bHi) or nil
+		if adjBracket then
+			bucketB = compBuckets[cand.compSlot .. "|" .. adjBracket]
+		end
+	end
+	local nA = bucketA and #bucketA or 0
+	local nB = bucketB and #bucketB or 0
+	if nA == 0 and nB == 0 then return end
 
 	local cumUnits = 0
 	local anchorAsk = nil
 	local anchorName = nil
 	local capTarget = cand.targetEvalPrice or 0
 	local canEarlyBreak = ((cand.priceTier or 4) < 4) and capTarget > 0
-	for i = 1, #bucket do
-		local entry = bucket[i]
+
+	local function stepEntry(entry)
 		if canEarlyBreak and math_floor(entry.effAsk * C.COMP_CEILING_MULT) >= capTarget then
-			break
+			return true
 		end
 		if H.isCompSubstitute(cand, entry.cand) then
 			cumUnits = cumUnits + entry.units
 			if cumUnits >= 2 then
 				anchorAsk = entry.effAsk
 				anchorName = entry.cand.name
-				break
+				return true
 			end
+		end
+		return false
+	end
+
+	if nB == 0 then
+		for i = 1, nA do
+			if stepEntry(bucketA[i]) then break end
+		end
+	elseif nA == 0 then
+		for i = 1, nB do
+			if stepEntry(bucketB[i]) then break end
+		end
+	else
+		local ia, ib = 1, 1
+		while ia <= nA or ib <= nB do
+			local pickA
+			if ia <= nA and ib <= nB then
+				local ea, eb = bucketA[ia], bucketB[ib]
+				if ea.effAsk ~= eb.effAsk then
+					pickA = (ea.effAsk < eb.effAsk)
+				else
+					pickA = (tostring(ea.cand.variantKey or "") < tostring(eb.cand.variantKey or ""))
+				end
+			else
+				pickA = (ia <= nA)
+			end
+			local entry
+			if pickA then
+				entry = bucketA[ia]
+				ia = ia + 1
+			else
+				entry = bucketB[ib]
+				ib = ib + 1
+			end
+			if stepEntry(entry) then break end
 		end
 	end
 	if not anchorAsk or anchorAsk <= 0 then return end
@@ -3530,13 +3777,19 @@ function H.createBuildState(ctx)
 	local ledgerVer = (store and (H.safeNum(store.ahLedgerVersion) or H.safeNum(store.ahSalesVersion))) or 0
 	local isNeutral, ahCutRate = H.resolveNeutralAndCut(econKey)
 
-	local cacheKey = string_format("%s|%s|%s|%s|%d|%d",
+	local adMod = H.safeTbl(ns.ArmoryData)
+	local bcMod = H.getBoECatalog()
+	local adLoadedFlag = (adMod and type(adMod.IsLoaded) == "function" and adMod.IsLoaded() == true) and 1 or 0
+	local bcLoadedFlag = (bcMod and type(bcMod.IsLoaded) == "function" and bcMod.IsLoaded() == true) and 1 or 0
+	local cacheKey = string_format("%s|%s|%s|%s|%d|%d|%d|%d",
 		tostring(econKey or ""),
 		tostring(pricesEpoch),
 		tostring(priceDataRev),
 		tostring(ledgerVer),
 		durationHours,
-		isNeutral and 1 or 0)
+		isNeutral and 1 or 0,
+		adLoadedFlag,
+		bcLoadedFlag)
 
 	return {
 		ctx = c,
@@ -3754,7 +4007,7 @@ function H.processOneCursorEntry(st, i)
 	elseif type(adb.GetVariantLiveStats) == "function" then
 		liveStats = adb.GetVariantLiveStats(canonKey, econKey)
 	end
-	local liveMinC = (liveStats and H.safeNum(liveStats.minC)) or copper
+	local liveMinC = (copper and copper > 0) and copper or (liveStats and H.safeNum(liveStats.minC)) or 0
 	local liveMedC = (liveStats and H.safeNum(liveStats.medC)) or 0
 	local liveSecondC = (liveStats and H.safeNum(liveStats.secondC)) or 0
 	local liveCount = math_max(1, math_floor((liveStats and H.safeNum(liveStats.count)) or 1))
@@ -4464,7 +4717,7 @@ function H.runDatasetSlice(st, allowYield, onProgress)
 
 	if st.stage == "pass4b" then
 		if not st.compBuckets then
-			st.compBuckets = H.buildCompBuckets(candidates)
+			st.compBuckets = H.buildCompBuckets(candidates, H.buildOwnedActiveCounts(econKey))
 		end
 		while st.p4bIdx <= nCand do
 			H.applyCompCeilingToCand(candidates[st.p4bIdx], st.compBuckets)

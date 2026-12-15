@@ -5531,10 +5531,27 @@ do
     end
 end
 local handlers={}
+local function recordAHBuyInTransit(buyRow, itemID, qty)
+    local iid = tonumber(itemID) or 0
+    local q = tonumber(qty) or 0
+    if iid <= 0 or q <= 0 or not (ns.Inventory and type(ns.Inventory.RecordInTransitMail) == "function") then return end
+    local c, ek
+    if type(buyRow) == "table" and type(buyRow.char) == "string" and buyRow.char ~= "" then
+        c, ek = buyRow.char, buyRow.econ
+    elseif Store and type(Store.CurrentCharAndEcon) == "function" then
+        c, ek = Store.CurrentCharAndEcon()
+    end
+    if type(c) == "string" and c ~= "" then
+        pcall(ns.Inventory.RecordInTransitMail, c, { { itemID = iid, qty = q } }, 0, (type(buyRow) == "table" and tonumber(buyRow.time)) or nowSec(), "Auction House", ek, { dedupWindowSec = 5, ahSource = "capture" })
+    end
+end
 handlers.COMMODITY_PRICE_UPDATED=function(unit,total) if ws3.pendingCommodity then ws3.pendingCommodity.unit=tonumber(unit) or 0; ws3.pendingCommodity.total=tonumber(total) or 0 end end
 handlers.COMMODITY_PURCHASE_SUCCEEDED=function()
     local p=ws3.pendingCommodity; ws3.pendingCommodity=nil
-    if p then append("AH_BUY",p.itemID,p.qty,p.unit,-p.total,"Auction House") end
+    if p then
+        local buyRow = append("AH_BUY",p.itemID,p.qty,p.unit,-p.total,"Auction House")
+        recordAHBuyInTransit(buyRow, p.itemID, p.qty)
+    end
 end
 handlers.COMMODITY_PURCHASE_FAILED=function() ws3.pendingCommodity=nil end
 local function isBankOpen()
@@ -5710,7 +5727,8 @@ handlers.AUCTION_HOUSE_PURCHASE_COMPLETED=function(id)
         ws3.pendingBid=nil
         local buyLink,buyName,buyVar=Capture._h.resolveVariant(p.itemID,p.itemLink,p.itemName,p.itemKey)
         local extra=(buyLink or buyName or buyVar) and {itemLink=buyLink,itemName=buyName,name=buyName,variant=buyVar} or nil
-        append("AH_BUY",p.itemID,p.qty,math.floor(p.amount/math.max(1,p.qty)+0.5),-p.amount,"Auction House",extra)
+        local buyRow = append("AH_BUY",p.itemID,p.qty,math.floor(p.amount/math.max(1,p.qty)+0.5),-p.amount,"Auction House",extra)
+        recordAHBuyInTransit(buyRow, p.itemID, p.qty)
     end
 end
 handlers.AUCTION_HOUSE_AUCTION_CREATED=function(id) confirmPost(false,not hasSecret(id) and tonumber(id) or nil) end
@@ -5808,12 +5826,11 @@ function Capture.SyncOwnedAuctions(preList,preCount)
     if #ws3.pendingPostQueue>0 or (ws3.lastConfirmedPost and nowSec()-ws3.lastConfirmedPost.at<=30) then return 0 end
     local hasNewMail=_G.HasNewMail and _G.HasNewMail()
     if hasSecret(hasNewMail) then return 0 end
-    if (not Capture.visitedMailboxThisSession and hasNewMail~=false) or hasNewMail==true or hasCollectableAHMail() then return 0 end
     local char=Store.CurrentCharAndEcon()
     local root=db()
     local invChar=type(root)=="table" and type(root.inventory)=="table" and root.inventory[char] or nil
     if type(invChar)=="table" and invChar.mailPaginated==true then return 0 end
-    if ws3.hasRecentUnsettledSaleNotice(char,3900) then return 0 end
+    local deadOnly=(not Capture.visitedMailboxThisSession and hasNewMail~=false) or hasNewMail==true or hasCollectableAHMail() or ws3.hasRecentUnsettledSaleNotice(char,3900)
     local n=preCount
     if n==nil then n=ah and ah.GetNumOwnedAuctions and ah.GetNumOwnedAuctions() end
     if n==nil or hasSecret(n) then return 0 end
@@ -5831,7 +5848,8 @@ function Capture.SyncOwnedAuctions(preList,preCount)
             end
         end
     end
-    return Store.PruneMissingLots and Store.PruneMissingLots(char,activeIDs,counts,nowSec()-60) or 0
+    local cutoff = deadOnly and (nowSec() - 52 * 3600) or (nowSec() - 60)
+    return Store.PruneMissingLots and Store.PruneMissingLots(char,activeIDs,counts,cutoff) or 0
 end
 local function indexOwnedAuctionNames(preList,preCount)
     local ah=_G.C_AuctionHouse

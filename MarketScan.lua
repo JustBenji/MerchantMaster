@@ -5334,6 +5334,7 @@ local orderFlow = {
 			items = {},
 			activeIndex = 1,
 			duration = 2,
+			equipDuration = 2,
 			undercutMode = "match",
 			undercutPct = 1,
 			notice = nil,
@@ -5616,6 +5617,7 @@ do
 				},
 				sell = {
 					duration = (sl.duration == 1 or sl.duration == 2 or sl.duration == 3) and sl.duration or 2,
+					equipDuration = (sl.equipDuration == 1 or sl.equipDuration == 2 or sl.equipDuration == 3) and sl.equipDuration or 2,
 					undercutMode = (sl.undercutMode == "match" or sl.undercutMode == "1c" or sl.undercutMode == "1s" or sl.undercutMode == "pct") and sl.undercutMode or "match",
 					undercutPct = tonumber(sl.undercutPct) or 1,
 					items = clonePersistArray(sl.items),
@@ -6885,6 +6887,7 @@ do
 			items = {},
 			activeIndex = 1,
 			duration = 2,
+			equipDuration = 2,
 			undercutMode = "match",
 			undercutPct = 1,
 			notice = nil,
@@ -7212,6 +7215,7 @@ do
 
 		local sl = orderFlow.stages.sell
 		sl.duration = (sSl.duration == 1 or sSl.duration == 2 or sSl.duration == 3) and sSl.duration or 2
+		sl.equipDuration = (sSl.equipDuration == 1 or sSl.equipDuration == 2 or sSl.equipDuration == 3) and sSl.equipDuration or 2
 		sl.undercutMode = (sSl.undercutMode == "match" or sSl.undercutMode == "1c" or sSl.undercutMode == "1s" or sSl.undercutMode == "pct") and sSl.undercutMode or "match"
 		sl.undercutPct = math.max(0, math.min(50, tonumber(sSl.undercutPct) or 1))
 		sl.totalEarnedCopper = math.max(0, tonumber(sSl.totalEarnedCopper) or 0)
@@ -7669,6 +7673,7 @@ do
 				sell = {},
 				sellMeta = st.sell and {
 					duration = st.sell.duration,
+					equipDuration = st.sell.equipDuration,
 					undercutMode = st.sell.undercutMode,
 					undercutPct = st.sell.undercutPct,
 					totalEarnedCopper = st.sell.totalEarnedCopper,
@@ -8820,6 +8825,7 @@ do
 			if prevSnap.sellMeta then
 				local sl = orderFlow.stages.sell
 				sl.duration = (prevSnap.sellMeta.duration == 1 or prevSnap.sellMeta.duration == 2 or prevSnap.sellMeta.duration == 3) and prevSnap.sellMeta.duration or 2
+				sl.equipDuration = (prevSnap.sellMeta.equipDuration == 1 or prevSnap.sellMeta.equipDuration == 2 or prevSnap.sellMeta.equipDuration == 3) and prevSnap.sellMeta.equipDuration or 2
 				sl.undercutMode = (prevSnap.sellMeta.undercutMode == "match" or prevSnap.sellMeta.undercutMode == "1c" or prevSnap.sellMeta.undercutMode == "1s" or prevSnap.sellMeta.undercutMode == "pct") and prevSnap.sellMeta.undercutMode or "match"
 				sl.undercutPct = tonumber(prevSnap.sellMeta.undercutPct) or 1
 				sl.totalEarnedCopper = tonumber(prevSnap.sellMeta.totalEarnedCopper) or 0
@@ -14351,11 +14357,80 @@ do
 		return false
 	end
 
-	function OrderFlow.SetSellDuration(durIdx)
+	function OrderFlow.IsSellItemEquipment(it)
+		if not tableValue(it) then return false end
+		if it.isEquipment ~= nil then return it.isEquipment == true end
+		if it.isCommodity == true then return false end
+		local cid = safeNumber(it.classID)
+		if cid ~= nil then return isSellEquipmentClass(cid) end
+		local itemID = math.floor(safeNumber(it.itemID) or 0)
+		if itemID > 0 then
+			local ci = _G.C_Item
+			local instFn = (ci and readable(ci.GetItemInfoInstant) and ci.GetItemInfoInstant)
+				or (readable(_G.GetItemInfoInstant) and _G.GetItemInfoInstant)
+				or nil
+			if type(instFn) == "function" then
+				local okI, _, _, _, _, _, instCid = pcall(instFn, it.itemLink or itemID)
+				local nc = okI and safeNumber(instCid) or nil
+				if nc ~= nil then
+					return isSellEquipmentClass(nc)
+				end
+			end
+			local meta = resolveSellItemInfoSafe(itemID, it.itemLink)
+			if meta and meta.classID ~= nil then
+				return isSellEquipmentClass(meta.classID)
+			end
+			local bc = tableValue(ns.BoECatalog)
+			if bc and type(bc.IsLoaded) == "function" and bc.IsLoaded() == true then
+				if type(bc.GetItemIfLoaded) == "function" then
+					local okB, bRec = pcall(bc.GetItemIfLoaded, itemID)
+					if okB and tableValue(bRec) then
+						local bcid = safeNumber(bRec.classID)
+						return (bcid == nil) or isSellEquipmentClass(bcid)
+					end
+				end
+				if type(bc.GetBaseItemLevel) == "function" then
+					local okBL, bIlvl = pcall(bc.GetBaseItemLevel, itemID)
+					if okBL and safeNumber(bIlvl) and bIlvl > 0 then
+						return true
+					end
+				end
+			end
+			local ad = tableValue(ns.ArmoryData)
+			if ad and type(ad.IsLoaded) == "function" and ad.IsLoaded() == true
+				and type(ad.GetItem) == "function" then
+				local okA, aRec = pcall(ad.GetItem, itemID)
+				if okA and tableValue(aRec) then
+					return true
+				end
+			end
+		end
+		return false
+	end
+
+	function OrderFlow.GetEffectiveSellDuration(it)
+		local sl = orderFlow.stages.sell
+		local rawDur
+		if it and OrderFlow.IsSellItemEquipment(it) then
+			rawDur = sl and safeNumber(sl.equipDuration)
+		else
+			rawDur = sl and safeNumber(sl.duration)
+		end
+		local d = math.floor(rawDur or 2)
+		if d ~= 1 and d ~= 2 and d ~= 3 then d = 2 end
+		return d
+	end
+
+	function OrderFlow.SetSellDuration(durIdx, targetItem)
 		local sl = orderFlow.stages.sell
 		local d = math.floor(safeNumber(durIdx) or 2)
 		if d ~= 1 and d ~= 2 and d ~= 3 then d = 2 end
-		sl.duration = d
+		local it = targetItem or (sl.items and sl.items[sl.activeIndex])
+		if it and OrderFlow.IsSellItemEquipment(it) then
+			sl.equipDuration = d
+		else
+			sl.duration = d
+		end
 		sl.warningConfirm = nil
 		notifyOrderFlow()
 		return d
@@ -14725,8 +14800,7 @@ do
 
 		function OrderFlow.ComputeSellDeposit(item, durIdx, qty, econKey)
 			if not tableValue(item) then return 0, false end
-			local sl = orderFlow.stages.sell
-			local d = math.floor(safeNumber(durIdx) or (sl and sl.duration) or 2)
+			local d = math.floor(safeNumber(durIdx) or OrderFlow.GetEffectiveSellDuration(item) or 2)
 			if d ~= 1 and d ~= 2 and d ~= 3 then d = 2 end
 			local count = math.max(0, math.floor(safeNumber(qty) or 0))
 			if count <= 0 then return 0, false end
@@ -14804,8 +14878,7 @@ do
 				it.postQty = hintQty
 			end
 			local postQty = math.max(1, math.floor((livePostQty > 0 and livePostQty) or (hintQty and hintQty > 0 and hintQty) or 1))
-			local durIdx = (sl and safeNumber(sl.duration)) or 2
-			if durIdx ~= 1 and durIdx ~= 2 and durIdx ~= 3 then durIdx = 2 end
+			local durIdx = OrderFlow.GetEffectiveSellDuration(it)
 			local rawDep = OrderFlow.ComputeSellDeposit(it, durIdx, postQty, effEcon or econKey)
 			local stackDeposit = math.max(0, math.floor(safeNumber(rawDep) or 0))
 			local unitDeposit = math.ceil(stackDeposit / postQty)
@@ -14823,21 +14896,7 @@ do
 				isComm = OrderFlow.IsSellItemCommodity(it)
 			end
 			local ad = tableValue(ns.ArmoryData)
-			local isEquip = (it.isEquipment == true)
-			if it.isEquipment == nil and not isComm then
-				local cid = safeNumber(it.classID)
-				if cid == nil and itemID > 0 then
-					local meta = resolveSellItemInfoSafe(itemID, it.itemLink)
-					if meta and meta.classID ~= nil then cid = meta.classID end
-				end
-				isEquip = isSellEquipmentClass(cid)
-				if (not isEquip) and cid == nil and itemID > 0 and ad
-					and type(ad.IsLoaded) == "function" and ad.IsLoaded()
-					and type(ad.GetItem) == "function" then
-					local okA, aRec = pcall(ad.GetItem, itemID)
-					if okA and tableValue(aRec) then isEquip = true end
-				end
-			end
+			local isEquip = OrderFlow.IsSellItemEquipment(it)
 
 			local suffixID = math.floor(safeNumber(it.suffixID, true) or 0)
 			if suffixID == 0 and readable(it.itemLink) and type(it.itemLink) == "string" and it.itemLink ~= "" then
@@ -15175,6 +15234,27 @@ do
 			return "low_price", string.format("Price %s is far below market. Click Confirm Low Price to post anyway.",
 				ns.FormatMoneyCompact(effectiveUnitPrice))
 		end
+		local dur = safeNumber(opts.duration) or OrderFlow.GetEffectiveSellDuration(it)
+		dur = (dur == 1 or dur == 2 or dur == 3) and dur or 2
+		if dur == 3 and OrderFlow.IsSellItemEquipment(it) then
+			local rawDep = OrderFlow.ComputeSellDeposit(it, dur, qty, opts.econKey)
+			local dep = math.max(0, math.floor(safeNumber(rawDep) or 0))
+			local unitDep = (qty > 0) and math.ceil(dep / qty) or 0
+			local costPerUnit = (type(opts.costRef) == "table" and (safeNumber(opts.costRef.unitCost) or safeNumber(opts.costRef.costPerUnit))) or nil
+			if costPerUnit == nil and it.itemID and type(ns.GetItemCostBasis) == "function" then
+				local okC, c = pcall(ns.GetItemCostBasis, it.itemID)
+				if okC and safeNumber(c) then costPerUnit = c end
+			end
+			if costPerUnit == nil then costPerUnit = safeNumber(it.costBasis) or 0 end
+			costPerUnit = math.max(0, math.floor(costPerUnit))
+			local estProfit = netUnit - costPerUnit
+			if unitDep > 0 and estProfit > 0 and unitDep > 0.35 * estProfit then
+				return "high_deposit_24h", string.format(
+					"High 24h equipment deposit (%s, >35%% of est. profit). Consider 8h, or click Confirm 24h Post.",
+					ns.FormatMoneyCompact(dep)
+				)
+			end
+		end
 		return nil, nil
 	end
 
@@ -15235,7 +15315,7 @@ do
 			return false, "invalid_price"
 		end
 
-		local dur = safeNumber(opts.duration) or sl.duration or 2
+		local dur = safeNumber(opts.duration) or OrderFlow.GetEffectiveSellDuration(it)
 		dur = (dur == 1 or dur == 2 or dur == 3) and dur or 2
 		local dep = OrderFlow.ComputeSellDeposit(it, dur, qty)
 		if type(_G.GetMoney) == "function" then
@@ -15478,6 +15558,7 @@ do
 		local effLink = reqLink or (bagInfoAdd and bagInfoAdd.itemLink) or meta.itemLink
 		local isSingleDefault = (classID == 2 or classID == 4 or classID == 17 or classID == 19)
 			or (type(effLink) == "string" and effLink:find("battlepet:", 1, true) ~= nil)
+			or OrderFlow.IsSellItemEquipment({ itemID = itemID, itemLink = effLink, classID = classID, isCommodity = isCommAdd })
 
 		-- If already present, select & refresh/reactivate (keep non-commodity random-suffix variants separate by canonical link)
 		for idx, it in ipairs(sl.items or {}) do
@@ -16512,7 +16593,7 @@ do
 		if opts.bidPrice ~= nil then bid = OrderFlow.NormalizeSellPrice(opts.bidPrice) end
 		if bagInfo.isCommodity then bid = 0 end
 
-		local dur = safeNumber(opts.duration) or sl.duration or 2
+		local dur = safeNumber(opts.duration) or OrderFlow.GetEffectiveSellDuration(it)
 		dur = (dur == 1 or dur == 2 or dur == 3) and dur or 2
 
 		-- Low-price & below-vendor confirmation gate (Auctionator SaleItem.lua:635-703)
@@ -16521,6 +16602,7 @@ do
 				qty = qty,
 				unitPrice = buyout,
 				bidPrice = bid,
+				duration = dur,
 			})
 			if warnReason then
 				sl.warningConfirm = {
@@ -16835,8 +16917,9 @@ do
 		end
 		if sl.warningConfirm then
 			local canPost = OrderFlow.GetSellPostButtonState(sl.warningConfirm.itemIndex)
+			local warnLbl = (sl.warningConfirm.reason == "high_deposit_24h") and "Confirm 24h Post" or "Confirm Low Price"
 			return {
-				label = "Confirm Low Price",
+				label = warnLbl,
 				enabled = canPost,
 				wideConfirm = true,
 				state = "confirm_warning",
@@ -17292,7 +17375,7 @@ do
 				or (store and type(store.DeriveEcon) == "function" and store.DeriveEcon(toChar))
 				or nil
 			local nowT = (type(_G.time) == "function" and _G.time()) or (os and os.time and os.time()) or 0
-			pcall(inv.RecordInTransitMail, toChar, { { itemID = itemID, qty = qty } }, 0, nowT, "Auction House", econ)
+			pcall(inv.RecordInTransitMail, toChar, { { itemID = itemID, qty = qty } }, 0, nowT, "Auction House", econ, { dedupWindowSec = 5, ahSource = "cart_buyer" })
 		end
 	end
 

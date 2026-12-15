@@ -1012,10 +1012,18 @@ local function updateSellSummaryReadouts(of, cur, qty, effUnit, curDur, isLight,
 	end
 	if AHSellTab.sellDepLbl then
 		local durTag = SELL_DUR_LABELS[dur] or "8h"
-		local lblHex = lowMoney and palHex("hexDanger", "ff453a") or palHex("hexMuted", "98989d")
-		C.setText(AHSellTab.sellDepLbl, lblHex .. "Deposit (" .. durTag .. ")|r")
-	end
-	if AHSellTab.sellDepValFs then
+		local sref = (AHSellTab.sellSuggestRow and AHSellTab.sellSuggestRow._lastCur == cur) and AHSellTab.sellSuggestRow._suggestRef or nil
+		local highDepWarn = (not lowMoney) and (sref ~= nil and sref.depositCaution == true)
+		local lblHex = lowMoney and palHex("hexDanger", "ff453a")
+			or (highDepWarn and palHex("hexWarning", "ff9230") or palHex("hexMuted", "98989d"))
+		local depSuffix = highDepWarn and "!" or ""
+		C.setText(AHSellTab.sellDepLbl, lblHex .. "Deposit (" .. durTag .. ")" .. depSuffix .. "|r")
+		if AHSellTab.sellDepValFs then
+			local valHex = lowMoney and palHex("hexDanger", "ff453a")
+				or (highDepWarn and palHex("hexWarning", "ff9230") or nil)
+			C.setText(AHSellTab.sellDepValFs, formatSellCoinMoney(dep > 0 and dep or 0, valHex))
+		end
+	elseif AHSellTab.sellDepValFs then
 		C.setText(AHSellTab.sellDepValFs, formatSellCoinMoney(dep > 0 and dep or 0, lowMoney and palHex("hexDanger", "ff453a") or nil))
 	end
 	if AHSellTab.sellNetLbl then
@@ -1483,7 +1491,8 @@ AHSellTab._h = {
 			return
 		end
 		local lightMode = (isLight ~= nil) and (isLight == true) or isLightTheme()
-		local stateKind = (sref.belowFloor == true) and "warn" or "normal"
+		local isDepWarn = (sref.depositCaution == true)
+		local stateKind = (sref.belowFloor == true or isDepWarn) and "warn" or "normal"
 		row._suggestRef = sref
 		row._lastCur = cur
 		row._lastLight = lightMode
@@ -1513,8 +1522,11 @@ AHSellTab._h = {
 				else
 					txt = infoHex .. "Sug: |r" .. priceStr .. mutedHex .. " (" .. tagStr .. ")|r"
 				end
+				if isDepWarn then
+					txt = txt .. " " .. warnHex .. "| High Dep|r"
+				end
 			else
-				txt = infoHex .. "Sug: |r" .. priceStr
+				txt = infoHex .. "Sug: |r" .. priceStr .. (isDepWarn and (" " .. warnHex .. "(!)|r") or "")
 			end
 		end
 		C.setText(fs, txt)
@@ -2065,7 +2077,7 @@ local function buildUI()
 		local buyout = parseEditCopper(priceGBox, priceSBox, priceCBox)
 		local bid = isComm and 0 or parseEditCopper(bidGBox, bidSBox, bidCBox)
 		local effUnit = (buyout > 0) and buyout or bid
-		local curDur = sl.duration or 2
+		local curDur = (of and of.GetEffectiveSellDuration) and of.GetEffectiveSellDuration(cur) or (sl.duration or 2)
 		local lightMode = isLightTheme()
 		updateSellCostReadout(cur, qty, effUnit, bid, isComm, lightMode)
 		local depOverride = nil
@@ -5555,7 +5567,7 @@ function AHSellTab.Render()
 	C.setShown(AHSellTab.sellDurLbl, true)
 	C.setShown(AHSellTab.sellRuleLbl, true)
 
-	local curDur = sl.duration or 2
+	local curDur = (of and of.GetEffectiveSellDuration) and of.GetEffectiveSellDuration(cur) or (sl.duration or 2)
 	for dIdx = 1, 3 do
 		local db = AHSellTab.sellDurBtns[dIdx]
 		local activeD = (dIdx == curDur)

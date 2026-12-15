@@ -6477,6 +6477,7 @@ local function runSellSuggestSpecATests()
 		of.ClearSavedState()
 		local sl = of.GetState().stages.sell
 		sl.duration = 3 -- 24h
+		sl.equipDuration = 3
 		sl.undercutMode = "match"
 		sl.undercutPct = 1
 
@@ -6898,6 +6899,7 @@ local function runSellSuggestSpecATests()
 		tab.MarkBagsDirty()
 		local sl = of.GetState().stages.sell
 		sl.duration = 3
+		sl.equipDuration = 3
 		sl.undercutMode = "match"
 
 		of.AddBagItemToSell(97820, 1, { itemLink = boeLink, name = "Eagle Lens", classID = 4, itemLevel = 45, quality = 2 })
@@ -12660,5 +12662,197 @@ end)()
 	tab.SetSubTab("prices")
 	tab.HideTab()
 end)()
+
+-- Section 38: Cluster 4 Separate Equipment 8h Sell Duration, BoECatalog/Instant Detection & 24h High-Deposit Guard
+do
+	local of = ns.OrderFlow
+	local tab = ns.UI and ns.UI.AHSellTab
+	if not (of and tab) then return end
+
+	local function stripC38(s)
+		return (tostring(s or "")):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T[^|]+|t", "")
+	end
+
+	local origADIsLoaded = ns.ArmoryData and ns.ArmoryData.IsLoaded
+	local origBC = ns.BoECatalog
+	local origInst = _G.GetItemInfoInstant
+	local origCItem = _G.C_Item
+	local origCCont = _G.C_Container
+	local origItemLoc = _G.ItemLocation
+	local origCAH = _G.C_AuctionHouse
+	local origAHF = _G.AuctionHouseFrame
+	local origCostBasis = ns.GetItemCostBasis
+	local origDynCut = ns.GetDynamicAHCut
+	local origThemeMode = ns.Theme and ns.Theme.GetMode and ns.Theme.GetMode() or "dark"
+	local origTime = _G.time
+	local origMoney = _G.GetMoney
+
+	_G.time = function() return 1798300000 end
+	_G.GetMoney = function() return 50000000 end
+	ns.GetDynamicAHCut = function() return 0.05 end
+
+	if ns.ArmoryData then
+		ns.ArmoryData.IsLoaded = function() return false end
+	end
+	ns.BoECatalog = {
+		IsLoaded = function() return true end,
+		GetItemIfLoaded = function(id)
+			if id == 98382 then return { id = 98382, q = 2, ilvl = 45 } end
+			return nil
+		end,
+		GetBaseItemLevel = function(id)
+			if id == 98382 then return 45 end
+			return nil
+		end,
+	}
+	_G.GetItemInfoInstant = function(idOrLink)
+		local id = tonumber(idOrLink) or (type(idOrLink) == "string" and tonumber(idOrLink:match("item:(%d+)")))
+		if id == 98383 or id == 98381 then
+			return id, "Armor", "Plate", "INVTYPE_CHEST", 132624, 4, 4
+		elseif id == 98384 then
+			return id, "Tradeskill", "Herb", "", 134400, 7, 9
+		end
+		if origInst then return origInst(idOrLink) end
+		return nil
+	end
+
+	-- 38a. Cold IsSellItemEquipment detection via BoECatalog and GetItemInfoInstant
+	check(of.IsSellItemEquipment({ itemID = 98382 }) == true,
+		"38a: IsSellItemEquipment detects BoECatalog equipment even when ArmoryData is unloaded")
+	check(of.IsSellItemEquipment({ itemID = 98383 }) == true,
+		"38a: IsSellItemEquipment detects classID==4 equipment via GetItemInfoInstant when unloaded")
+	check(of.IsSellItemEquipment({ itemID = 98384, isCommodity = true }) == false,
+		"38a: IsSellItemEquipment returns false for commodity item")
+
+	-- 38b. Separate sl.equipDuration (8h default) independent of commodity sl.duration across Save/Load
+	of.ClearSavedState()
+	local sl = of.GetState().stages.sell
+	local commIt = { itemID = 98384, name = "Herb Stack", isCommodity = true, isEquipment = false, vendorSell = 50, postQty = 5, remaining = 5, channel = "ah", status = "pending" }
+	local eqIt = {
+		itemID = 98381, name = "Plate Guard", itemLink = "|cffffffff|Hitem:98381::::::::60:::::::|h[Plate Guard]|h|r",
+		isCommodity = false, isEquipment = true, classID = 4, vendorSell = 20000,
+		postQty = 1, remaining = 1, needed = 1, totalQty = 1, channel = "ah", status = "pending",
+		currentListings = { { price = 40000, bidPrice = 0, quantity = 1, containsOwnerItem = false } },
+		listingsScanned = true,
+	}
+	sl.items = { commIt, eqIt }
+	sl.activeIndex = 1
+	of.SetSellDuration(3)
+	check(sl.duration == 3 and of.GetEffectiveSellDuration(commIt) == 3 and of.GetEffectiveSellDuration(eqIt) == 2,
+		"38b: Commodity duration=24h leaves equipment effective duration at 8h (equipDuration=2)")
+	sl.activeIndex = 2
+	of.SetSellDuration(1)
+	check(sl.equipDuration == 1 and sl.duration == 3 and of.GetEffectiveSellDuration(eqIt) == 1 and of.GetEffectiveSellDuration(commIt) == 3,
+		"38b: Equipment SetSellDuration(2h) updates equipDuration=1 without changing commodity duration=3")
+	of.SetSellDuration(3) -- eqIt = 24h too for persistence check
+	of.SaveState()
+	of.ClearSavedState()
+	of.LoadState()
+	local slLoaded = of.GetState().stages.sell
+	check(slLoaded.duration == 3 and slLoaded.equipDuration == 3,
+		"38b: SaveState/LoadState persists both duration and equipDuration independently")
+
+	-- 38c. 24h High-Deposit confirmation gate & Confirm 24h Post label vs safe 8h
+	_G.AuctionHouseFrame = { IsShown = function() return true end }
+	local eqSlot = {
+		itemID = 98381, stackCount = 1, isLocked = false, isBound = false,
+		hyperlink = "|cffffffff|Hitem:98381::::::::60:::::::|h[Plate Guard]|h|r",
+	}
+	_G.ItemLocation = { CreateFromBagAndSlot = function(_, bag, slot) return { bagID = bag, slotIndex = slot } end }
+	_G.C_Container = {
+		GetContainerNumSlots = function(b) return (b == 0) and 1 or 0 end,
+		GetContainerItemInfo = function(b, s) return (b == 0 and s == 1) and eqSlot or nil end,
+	}
+	_G.C_Item = {
+		GetItemInfo = function()
+			return "Plate Guard", eqSlot.hyperlink, 2, 50, 45, "Armor", "Plate", 1, "INVTYPE_CHEST", 132624, 20000, 4, 1, 0, 0, nil, false
+		end,
+		GetItemInfoInstant = _G.GetItemInfoInstant,
+		DoesItemExist = function() return true end,
+		IsBound = function() return false end,
+	}
+	_G.C_AuctionHouse = {
+		IsThrottledMessageSystemReady = function() return true end,
+		IsSellItemValid = function() return true end,
+		GetItemKeyFromItem = function() return { itemID = 98381, itemLevel = 50, itemSuffix = 0 } end,
+		GetItemKeyInfo = function() return { itemName = "Plate Guard", isCommodity = false } end,
+		CalculateCommodityDeposit = function() return 100 end,
+		CalculateItemDeposit = function(_, d, qty)
+			local mult = (d == 1 and 0.05) or (d == 2 and 0.20) or 0.60
+			return math.floor(20000 * mult * (qty or 1) + 0.5)
+		end,
+	}
+	ns.GetItemCostBasis = function(id)
+		if id == 98381 then return 30000 end
+		return nil
+	end
+	sl = of.GetState().stages.sell
+	sl.items = { eqIt }
+	sl.activeIndex = 1
+	sl.duration = 2
+	sl.equipDuration = 3
+	sl.warningConfirm = nil
+	of.OnBagUpdateDelayed()
+
+	local wr8, wm8 = of.GetSellConfirmationWarning(eqIt, { qty = 1, unitPrice = 40000, duration = 2 })
+	check(wr8 == nil and wm8 == nil, "38c: 8h equipment duration does NOT trigger high_deposit_24h warning")
+	local wr24, wm24 = of.GetSellConfirmationWarning(eqIt, { qty = 1, unitPrice = 40000, duration = 3 })
+	check(wr24 == "high_deposit_24h" and type(wm24) == "string" and wm24:find("High 24h equipment deposit", 1, true) ~= nil,
+		"38c: 24h equipment with >35% deposit/profit triggers high_deposit_24h warning")
+
+	local okPost, errPost, whyPost = of.PostSellItem(nil, { unitPrice = 40000, qty = 1, duration = 3 })
+	local paWarn = of.GetSellPrimaryAction()
+	check(okPost == false and errPost == "confirm_low_price" and whyPost == "high_deposit_24h"
+		and sl.warningConfirm and sl.warningConfirm.reason == "high_deposit_24h"
+		and paWarn and paWarn.label == "Confirm 24h Post",
+		"38c: PostSellItem intercepts high 24h equipment deposit and sets primary CTA to 'Confirm 24h Post'")
+	sl.warningConfirm = nil
+
+	-- 38d. UI_AHSellTab shows inline amber Deposit (24h)! & High Dep cues when depositCaution == true
+	tab.EnsureAttached()
+	tab.SelectTab()
+	if ns.Theme and ns.Theme.SetMode then ns.Theme.SetMode("dark") end
+	local origTopBarW = tab.topBar:GetWidth()
+	local szHook38 = tab.topBar:GetScript("OnSizeChanged")
+	tab.topBar:SetWidth(1016)
+	if szHook38 then szHook38(tab.topBar) end
+	tab._costRefCache = nil
+	tab.Render()
+	local depLblWide = stripC38(tab.sellDepLbl and tab.sellDepLbl:GetText() or "")
+	local sugWide = stripC38(tab.sellSuggestFs and tab.sellSuggestFs:GetText() or "")
+	check(tab.sellSuggestRow._stateKind == "warn"
+		and sugWide:find("| High Dep", 1, true) ~= nil
+		and depLblWide == "Deposit (24h)!",
+		"38d: Wide Sell panel highlights 'Deposit (24h)!' and '| High Dep' when depositCaution==true (got lbl='" .. depLblWide .. "', sug='" .. sugWide .. "')")
+
+	tab.topBar:SetWidth(736)
+	if szHook38 then szHook38(tab.topBar) end
+	tab.Render()
+	local sugNarrow = stripC38(tab.sellSuggestFs and tab.sellSuggestFs:GetText() or "")
+	check(tab.sellSuggestRow._stateKind == "warn" and sugNarrow:find("(!)", 1, true) ~= nil,
+		"38d: Narrow Sell panel appends amber '(!)' for depositCaution (got '" .. sugNarrow .. "')")
+
+	-- Clean restore
+	if origTopBarW and origTopBarW > 0 then
+		tab.topBar:SetWidth(origTopBarW)
+		if szHook38 then szHook38(tab.topBar) end
+	end
+	if ns.Theme and ns.Theme.SetMode then ns.Theme.SetMode(origThemeMode) end
+	if ns.ArmoryData then ns.ArmoryData.IsLoaded = origADIsLoaded end
+	ns.BoECatalog = origBC
+	_G.GetItemInfoInstant = origInst
+	_G.C_Item = origCItem
+	_G.C_Container = origCCont
+	_G.ItemLocation = origItemLoc
+	_G.C_AuctionHouse = origCAH
+	_G.AuctionHouseFrame = origAHF
+	ns.GetItemCostBasis = origCostBasis
+	ns.GetDynamicAHCut = origDynCut
+	_G.time = origTime
+	_G.GetMoney = origMoney
+	of.ClearSavedState()
+	tab._costRefCache = nil
+	tab.HideTab()
+end
 
 print("PASS: test_cart_buyer (" .. n .. " assertions)")

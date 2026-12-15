@@ -6723,6 +6723,72 @@ do
 	end
 end
 
+do
+	-- Cluster 2: Cold/Warm base-ilvl key unification, byBaseLoadSig invalidation & variant history coalescing
+	local c2Econ = "C2-KeyUnify"
+	local c2DB = { ahPrices = {}, armoryMinPrices = {}, armoryMeta = {}, armoryVariantHist = {}, armoryWishlist = {} }
+	_G.MerchantMasterDB = c2DB
+	local origADIsLoaded = ArmoryData.IsLoaded
+	local origADGetBase = ArmoryData.GetBaseItemLevel
+	local origBC = ns.BoECatalog
+	local coldFlag = false
+	local bcLoaded = false
+	local c2Day = 19700
+	_G.time = function() return c2Day * 86400 end
+	ArmoryData.IsLoaded = function() return coldFlag end
+	ArmoryData.GetBaseItemLevel = function(id)
+		if coldFlag and id == 99601 then return 55 end
+		return nil
+	end
+	ns.BoECatalog = {
+		IsLoaded = function() return bcLoaded end,
+		GetBaseItemLevel = function(id)
+			if bcLoaded and id == 99601 then return 55 end
+			return nil
+		end,
+	}
+	ArmoryDB.Init(c2DB)
+	c2DB.armoryMeta[c2Econ] = { lastScanAt = c2Day * 86400, isPartial = false, completeSeq = 10 }
+	c2DB.armoryMinPrices[c2Econ] = {
+		["99601:0:0"] = "90000:5:100",
+		["99601:55:0"] = "45000:7:105",
+	}
+	c2DB.armoryVariantHist[c2Econ] = {
+		["99601:0:0"] = "v1:100,90000,0,0,2,2",
+		["99601:55:0"] = "v1:105,45000,0,0,3,2",
+	}
+
+	-- Prime index with neither loaded (keys remain split -> 99601:0:0 returns 90000)
+	local pPre = ArmoryDB.GetPrice("99601:0:0", c2Econ)
+	check(pPre == 90000, "C2: Pre-load split index returns uncoalesced :0: price 90000 (got " .. tostring(pPre) .. ")")
+
+	-- Load BoECatalog only (ArmoryData still Cold): byBaseLoadSig invalidates cache automatically!
+	bcLoaded = true
+	check(ArmoryDB.MakeKey(99601, 55, 0) == "99601" and ArmoryDB.MakeKey(99601, 55, -5) == "99601:0:-5",
+		"C2: Cold BoECatalog.GetBaseItemLevel normalizes baseIlvl 55 to canonical base key")
+	local pCold, liveCold, _, dayCold = ArmoryDB.GetPrice("99601:55:0", c2Econ)
+	check(pCold == 45000, "C2: Cold ensureBaseIndex picks newer stale dayNum (105 @ 45000) over older :0: stale row (100 @ 90000) (got " .. tostring(pCold) .. ")")
+	check(dayCold == 105, "C2: Cold ensureBaseIndex preserves newer dayNum 105 (got " .. tostring(dayCold) .. ")")
+	check(liveCold == false, "C2: Cold ensureBaseIndex marks stale seq as not live")
+
+	local hCold = ArmoryDB.GetVariantHistory("99601:55:0", c2Econ)
+	check(hCold and hCold.days and #hCold.days == 2 and hCold.latest and hCold.latest.day == 105 and hCold.latest.minC == 45000,
+		"C2: Cold GetVariantHistory coalesces :0: (day 100) and :55: (day 105) with latest = newest day")
+
+	-- Flip ArmoryData loaded -> cache invalidates automatically via byBaseLoadSig and Warm parity matches Cold
+	coldFlag = true
+	local pWarm, _, _, dayWarm = ArmoryDB.GetPrice("99601:0:0", c2Econ)
+	check(pWarm == 45000, "C2: Warm GetPrice matches Cold GetPrice after byBaseLoadSig invalidation (got " .. tostring(pWarm) .. ")")
+	check(dayWarm == 105, "C2: Warm dayNum matches Cold dayNum (got " .. tostring(dayWarm) .. ")")
+	local hWarm = ArmoryDB.GetVariantHistory("99601:0:0", c2Econ)
+	check(hWarm and hWarm.days and #hWarm.days == 2 and hWarm.latest and hWarm.latest.day == 105 and hWarm.latest.minC == 45000,
+		"C2: Warm GetVariantHistory matches Cold coalesced result")
+
+	ArmoryData.IsLoaded = origADIsLoaded
+	ArmoryData.GetBaseItemLevel = origADGetBase
+	ns.BoECatalog = origBC
+end
+
 _G.time = savedTime
 _G.MerchantMasterDB = savedDB
 if savedDB then ArmoryDB.Init(savedDB) end

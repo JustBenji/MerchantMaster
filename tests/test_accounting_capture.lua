@@ -4126,6 +4126,53 @@ do
     -- Main items at t09: pouch 284583 (1x in bags at tNow) deducted by rewinding WRIT_TURNIN at t10 -> 0 pouch value!
     eq(pt09p3.chars[CHAR].items, 0, "AN-045: rewindEvent WRIT_TURNIN deducts granted Apprentice coin pouch (284583) at t09")
 
+    -- 7. Cluster 1: AH_BUY transit recording (COMMODITY_PURCHASE_SUCCEEDED + AUCTION_HOUSE_PURCHASE_COMPLETED) & >52h dead-lot pruning
+    local origHasNewMailC1 = _G.HasNewMail
+    local origAHFrameC1 = _G.AuctionHouseFrame
+    ns.Store.db.inTransitMail = {}
+    _G.C_AuctionHouse.GetItemKeyInfo = function() return { itemName = "Silk Cloth" } end
+    _G.C_AuctionHouse.StartCommoditiesPurchase = function() end
+    _G.C_AuctionHouse.ConfirmCommoditiesPurchase = function() end
+    ns.Capture.InstallHooks()
+    ns.Capture.OnEvent(nil, "AUCTION_HOUSE_SHOW")
+    _G.C_AuctionHouse.StartCommoditiesPurchase(4306, 4)
+    _G.C_AuctionHouse.ConfirmCommoditiesPurchase(4306, 4)
+    curGold = curGold - 2000
+    ns.Capture.OnEvent(nil, "COMMODITY_PURCHASE_SUCCEEDED")
+    local trComm = ns.Store.db.inTransitMail and ns.Store.db.inTransitMail[1]
+    check(trComm and trComm.items and trComm.items[4306] == 4,
+        "Cluster1: COMMODITY_PURCHASE_SUCCEEDED records AH inTransitMail entry (qty=4)")
+
+    _G.C_AuctionHouse.PlaceBid(8802, 2000)
+    curGold = curGold - 2000
+    ns.Capture.OnEvent(nil, "AUCTION_HOUSE_PURCHASE_COMPLETED", 8802)
+    ns.Capture.OnEvent(nil, "PLAYER_MONEY")
+    check(#(ns.Store.db.inTransitMail or {}) >= 2,
+        "Cluster1: AUCTION_HOUSE_PURCHASE_COMPLETED records AH inTransitMail entry")
+
+    _G.time = function() return tNow + 120 end
+    _G.HasNewMail = function() return true end
+    _G.AuctionHouseFrame = { IsShown = function() return true end }
+    _G.C_AuctionHouse.GetNumOwnedAuctions = function() return 0 end
+    _G.C_AuctionHouse.GetOwnedAuctionInfo = function() return nil end
+    ns.Store.db.lots[CHAR] = {
+        [2447] = { { qty = 2, unit = 100, postedAt = (tNow + 120) - 53 * 3600, auctionID = 7001 } },
+        [2589] = { { qty = 3, unit = 200, postedAt = (tNow + 120) - 10 * 3600, auctionID = 7002 } },
+    }
+    ns.Capture.SyncOwnedAuctions({}, 0)
+    check(#(ns.Store.db.lots[CHAR][2447] or {}) == 0 and #(ns.Store.db.lots[CHAR][2589] or {}) == 1,
+        "Cluster1: SyncOwnedAuctions prunes >52h dead lots even when HasNewMail() is true while keeping <=52h lots")
+
+    ns.Store.db.lots[CHAR][2447] = { { qty = 1, unit = 100, postedAt = (tNow + 120) - 55 * 3600, auctionID = 7003 } }
+    ns.Store.db.inventory[CHAR].mailPaginated = true
+    ns.Capture.SyncOwnedAuctions({}, 0)
+    check(#(ns.Store.db.lots[CHAR][2447] or {}) == 1,
+        "Cluster1: SyncOwnedAuctions aborts lot pruning when mailPaginated == true")
+    ns.Store.db.inventory[CHAR].mailPaginated = nil
+    _G.HasNewMail = origHasNewMailC1
+    _G.AuctionHouseFrame = origAHFrameC1
+    _G.time = function() return tNow end
+
     _G.MerchantMasterLedgerDB = origLedger
     _G.MerchantMasterDB = origHostDB
     host.app = origApp

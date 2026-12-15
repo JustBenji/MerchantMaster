@@ -4774,6 +4774,161 @@ do
 			and hOut.days[1].day == 19680 and hOut.days[2].day == 19681 and hOut.days[3].day == 19682,
 			"G20-D: Out-of-order day falls back to sorted merge preserving strict ascending day order")
 	end)
+
+	-- 20E: Cluster 2 Cold/Warm Parity (ArmoryDB :0: vs :ilvl:, liveMinC=buyCopper, cacheKey load flags)
+	--      + Cluster 3 Comp Ceiling cross-bracket +-4 pooling & self-auction subtraction
+	withSyntheticEnv(function()
+		local econ = "EF-C23-Parity"
+		local dayNum = 19710
+		local tsNow = dayNum * 86400
+		local prevLDB = _G.MerchantMasterLedgerDB
+		local prevADIsLoaded = ArmoryData.IsLoaded
+		local prevADEnsure = ArmoryData.EnsureLoaded
+		local prevADGetItem = ArmoryData.GetItem
+		local prevBC = ns.BoECatalog
+
+		local adLoaded = false
+		local ensureCalls = 0
+		local synItems = {
+			-- Stale :0: vs fresh :55: target @ lv 49 ("40_49")
+			[99301] = { id = 99301, name = "Councillor's Sash of Healing", reqLv = 49, ilvl = 55, q = 2, cid = 4, sub = 1, equipLoc = "INVTYPE_WAIST", stats = { heal = 22 } },
+			-- Cross-bracket lv 51 ("50_59") cheap substitutes within effLv + 2 <= 4 -> MUST cap 99301!
+			[99302] = { id = 99302, name = "Lv51 Healing Sash A", reqLv = 51, ilvl = 56, q = 2, cid = 4, sub = 1, equipLoc = "INVTYPE_WAIST", stats = { heal = 24 } },
+			[99303] = { id = 99303, name = "Lv51 Healing Sash B", reqLv = 51, ilvl = 56, q = 2, cid = 4, sub = 1, equipLoc = "INVTYPE_WAIST", stats = { heal = 24 } },
+			-- Lv 55 ("50_59") too far (|55 - 49| = 6 > 4) -> MUST NOT cap 99301 even if ultra cheap
+			[99304] = { id = 99304, name = "Lv55 Healing Sash Far", reqLv = 55, ilvl = 60, q = 2, cid = 4, sub = 1, equipLoc = "INVTYPE_WAIST", stats = { heal = 30 } },
+			-- Self-auction test item in lv 45 shoulder ("40_49")
+			[99310] = { id = 99310, name = "Dervish Spaulders of Nature's Wrath", reqLv = 45, ilvl = 50, q = 2, cid = 4, sub = 2, equipLoc = "INVTYPE_SHOULDER", stats = { nature = 20 } },
+			-- Own duplicate substitute item: 2 copies on AH owned by self -> MUST NOT self-cap 99310
+			[99311] = { id = 99311, name = "Own Cheap Shoulder", reqLv = 45, ilvl = 50, q = 2, cid = 4, sub = 2, equipLoc = "INVTYPE_SHOULDER", stats = { nature = 22 } },
+			-- Competitor item (1 own + 2 competitors = 3 total -> 2 competitor left -> STILL caps!)
+			[99312] = { id = 99312, name = "Comp Shoulder Mix", reqLv = 45, ilvl = 50, q = 2, cid = 4, sub = 2, equipLoc = "INVTYPE_SHOULDER", stats = { nature = 22 } },
+		}
+
+		_G.time = function() return tsNow end
+		ArmoryData.IsLoaded = function() return adLoaded end
+		ArmoryData.EnsureLoaded = function()
+			ensureCalls = ensureCalls + 1
+			adLoaded = true
+			return true
+		end
+		ArmoryData.GetItem = function(id)
+			if synItems[id] then return synItems[id] end
+			return prevADGetItem(id)
+		end
+		ns.BoECatalog = {
+			IsLoaded = function() return true end,
+			GetBaseItemLevel = function(id) return synItems[id] and synItems[id].ilvl or nil end,
+			GetItem = function(id) return synItems[id] end,
+			GetItemIfLoaded = function(id) return synItems[id] end,
+		}
+
+		local charKey = econ .. "-Forever-TestFlip"
+		_G.MerchantMasterDB = {
+			ahPrices = {},
+			armoryMinPrices = {
+				[econ] = {
+					["99301:0:0"] = "990000:1:" .. tostring(dayNum - 5),
+					["99301:55:0"] = "30000:9:" .. tostring(dayNum),
+					["99302:0:0"] = "80000:10:" .. tostring(dayNum),
+					["99303:56:0"] = "90000:10:" .. tostring(dayNum),
+					["99304:60:0"] = "10000:10:" .. tostring(dayNum),
+					["99310:50:0"] = "25000:10:" .. tostring(dayNum),
+					["99311:50:0"] = "40000:10:" .. tostring(dayNum),
+					["99312:50:0"] = "60000:10:" .. tostring(dayNum),
+				},
+			},
+			armoryMeta = { [econ] = { lastScanAt = tsNow, isPartial = false, completeSeq = 10 } },
+			armoryVariantHist = {
+				[econ] = {
+					["99301:0:0"] = string.format("v1:%d,990000,0,0,2,2", dayNum - 5),
+					["99301:55:0"] = string.format("v1:%d,400000,0,0,2,2;%d,400000,0,0,2,2", dayNum - 2, dayNum - 1),
+					["99310:50:0"] = string.format("v1:%d,300000,0,0,2,2;%d,300000,0,0,2,2", dayNum - 1, dayNum),
+				},
+			},
+			armoryWishlist = {},
+		}
+		_G.MerchantMasterLedgerDB = {
+			inventory = { [charKey] = { econ = econ } },
+			ownedAuctions = {
+				[charKey] = {
+					byAuctionID = {
+						[601] = { itemID = 99311, suffixID = 0, qty = 2, status = 0 }, -- all 2 of 99311 are own!
+						[602] = { itemID = 99312, suffixID = 0, qty = 1, status = 0 }, -- only 1 of 3 is own (need 2+ live)
+					},
+				},
+			},
+		}
+		-- Seed live counts >=2 on 99304 (far lv55), 99311 (all 2 owned by self), 99312 (3 total, 1 own + 2 comp -> still caps!)
+		ArmoryDB.Init(_G.MerchantMasterDB)
+		Store.Init()
+		ns.DetectActiveEconomy = function() return econ end
+
+		-- Phase 1: Seed Browse (99301..99311) without 99312 -> 2 own copies of 99311 must NOT self-cap 99310!
+		ArmoryDB.BeginScanSession(econ)
+		ArmoryDB.IngestBrowseBatch({
+			{ itemID = 99301, itemKey = { itemID = 99301, itemLevel = 55, itemSuffix = 0 }, minPrice = 30000, totalQuantity = 1 },
+			{ itemID = 99302, itemKey = { itemID = 99302, itemLevel = 56, itemSuffix = 0 }, minPrice = 80000, totalQuantity = 1 },
+			{ itemID = 99303, itemKey = { itemID = 99303, itemLevel = 56, itemSuffix = 0 }, minPrice = 90000, totalQuantity = 1 },
+			{ itemID = 99304, itemKey = { itemID = 99304, itemLevel = 60, itemSuffix = 0 }, minPrice = 10000, totalQuantity = 2 },
+			{ itemID = 99310, itemKey = { itemID = 99310, itemLevel = 50, itemSuffix = 0 }, minPrice = 25000, totalQuantity = 1 },
+			{ itemID = 99311, itemKey = { itemID = 99311, itemLevel = 50, itemSuffix = 0 }, minPrice = 40000, totalQuantity = 2 },
+		}, econ)
+		ArmoryDB.FinishBrowseScan(econ, false)
+		_G.MerchantMasterDB.armoryVariantHist[econ]["99311"] = string.format("v1:%d,40000,45000,45000,2,3", dayNum)
+
+		EFE.Invalidate()
+		local dsCold = EFE.BuildDataset({ econKey = econ, forceRebuild = false })
+		eq(ensureCalls, 0, "C2-20E: Cold BuildDataset calls ArmoryData.EnsureLoaded 0 times")
+		local rSashCold = dsCold.rowsByKey[ArmoryDB.MakeKey(99301, 55, 0)]
+		local rDervCold = dsCold.rowsByKey[ArmoryDB.MakeKey(99310, 50, 0)]
+		check(rSashCold and rSashCold.priceTier == 2 and rSashCold.liveMinC == rSashCold.buyCopper and rSashCold.buyCopper == 30000,
+			"C2-20E: Cold Councillor's Sash resolves coalesced T2 history and keeps liveMinC == buyCopper")
+		local r9302 = dsCold.rowsByKey[ArmoryDB.MakeKey(99302, 56, 0)]
+		local r9303 = dsCold.rowsByKey[ArmoryDB.MakeKey(99303, 56, 0)]
+		check(rSashCold.isCompCapped == true, string.format(
+			"C3-20E: Lv49 Councillor's Sash sees cross-bracket Lv51 Comp Ceiling (got cap=%s cc=%s tgt=%s lv=%s brk=%s slot=%s r2=%s/%s/%s r3=%s/%s/%s)",
+			tostring(rSashCold.isCompCapped), tostring(rSashCold.compCeilingCopper), tostring(rSashCold.targetEvalPrice),
+			tostring(rSashCold.effLv), tostring(rSashCold.levelBracket), tostring(rSashCold.compSlot),
+			tostring(r9302 and r9302.effLv), tostring(r9302 and r9302.levelBracket), tostring(r9302 and r9302.compSlot),
+			tostring(r9303 and r9303.effLv), tostring(r9303 and r9303.levelBracket), tostring(r9303 and r9303.compSlot)))
+		eq(rSashCold.compCeilingCopper, math.floor(90000 * 0.95), "C3-20E: Lv49 cross-bracket Comp Ceiling equals floor(90000 * 0.95)")
+		check(rDervCold ~= nil and rDervCold.isCompCapped ~= true,
+			"C3-20E: 2 own active auctions for substitute 99311 do NOT self-cap 99310")
+
+		-- Phase 2: Add live 99312 (3 total, 1 own + 2 competitors -> 2 competitor units remaining -> STILL caps!)
+		local curSeq = (_G.MerchantMasterDB.armoryMeta[econ] and _G.MerchantMasterDB.armoryMeta[econ].completeSeq) or 11
+		_G.MerchantMasterDB.armoryMinPrices[econ]["99312"] = string.format("60000:%d:%d", curSeq, dayNum)
+		_G.MerchantMasterDB.armoryVariantHist[econ]["99312"] = string.format("v1:%d,60000,65000,65000,3,3", dayNum)
+		ArmoryDB.Init(_G.MerchantMasterDB)
+		EFE.Invalidate()
+		local dsCold2 = EFE.BuildDataset({ econKey = econ, forceRebuild = true })
+		local rDervWithComp = dsCold2.rowsByKey[ArmoryDB.MakeKey(99310, 50, 0)]
+		check(rDervWithComp and rDervWithComp.isCompCapped == true and rDervWithComp.compCeilingCopper == math.floor(60000 * 0.95),
+			"C3-20E: 1 own + 2 competitor copies still retain 2 competitor depth and apply Comp Ceiling")
+
+		-- Phase 3: Same-state BuildDataset hits cache (rowsByKey preserved); switching ArmoryData.IsLoaded false -> true invalidates cacheKey & rebuilds
+		local dsColdHit = EFE.BuildDataset({ econKey = econ, forceRebuild = false })
+		check(dsColdHit.rowsByKey == dsCold2.rowsByKey,
+			"C2-20E: Same-state BuildDataset reuses cached dataset")
+		local rSashCold2 = dsCold2.rowsByKey[ArmoryDB.MakeKey(99301, 55, 0)]
+		adLoaded = true
+		local dsWarm = EFE.BuildDataset({ econKey = econ, forceRebuild = false })
+		check(dsWarm.rowsByKey ~= dsCold2.rowsByKey,
+			"C2-20E: cacheKey invalidates and rebuilds when ArmoryData.IsLoaded transitions false -> true")
+		local rSashWarm = dsWarm.rowsByKey[ArmoryDB.MakeKey(99301, 55, 0)]
+		eq(rSashWarm.priceTier, rSashCold2.priceTier, "C2-20E: Warm vs Cold priceTier parity exact")
+		eq(rSashWarm.buyCopper, rSashCold2.buyCopper, "C2-20E: Warm vs Cold buyCopper parity exact")
+		eq(rSashWarm.avgSellCopper, rSashCold2.avgSellCopper, "C2-20E: Warm vs Cold avgSellCopper parity exact")
+		eq(rSashWarm.compCeilingCopper, rSashCold2.compCeilingCopper, "C2-20E: Warm vs Cold compCeilingCopper parity exact")
+
+		_G.MerchantMasterLedgerDB = prevLDB
+		Store.Init()
+		ArmoryData.IsLoaded = prevADIsLoaded
+		ArmoryData.EnsureLoaded = prevADEnsure
+		ArmoryData.GetItem = prevADGetItem
+		ns.BoECatalog = prevBC
+	end)
 end
 
 print(string.format("PASS: test_equip_flipper (%d assertions)", assertions))

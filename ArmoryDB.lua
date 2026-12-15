@@ -33,6 +33,7 @@ local activeDB = nil
 local activeSessions = {}     -- [econKey] = { minByKey = {}, statsByKey = {}, startedAt = ts }
 local byBaseCache = {}        -- [econKey] = { [itemID] = { variantRow, ... } }
 local byBasePricesRef = {}    -- [econKey] = prices table ref used to build byBaseCache
+local byBaseLoadSig = {}      -- [econKey] = ArmoryData/BoECatalog loaded bitmask
 local byBaseCounts = {}       -- [econKey] = { uniqueItems = n, totalVariants = m }
 local pricesEpochByEcon = {}  -- [econKey] = monotonic integer epoch
 local pricesEpochCounter = 1
@@ -954,15 +955,30 @@ local function isTrackableEquipment(itemID, qualityHint)
 	return false
 end
 
-local function normalizeItemLevel(itemID, itemLevel)
-	local ilvl = math.floor(safeNumber(itemLevel) or 0)
-	if ilvl <= 0 then return 0 end
+local function getBaseItemLevelFast(itemID)
 	local armoryData = ns.ArmoryData
 	if armoryData and type(armoryData.GetBaseItemLevel) == "function" then
 		local baseIlvl = armoryData.GetBaseItemLevel(itemID)
-		if baseIlvl and baseIlvl > 0 and ilvl == baseIlvl then
-			return 0
+		if baseIlvl and baseIlvl > 0 then
+			return baseIlvl
 		end
+	end
+	local boeCat = ns.BoECatalog
+	if boeCat and type(boeCat.GetBaseItemLevel) == "function" then
+		local baseIlvl = boeCat.GetBaseItemLevel(itemID)
+		if baseIlvl and baseIlvl > 0 then
+			return baseIlvl
+		end
+	end
+	return nil
+end
+
+local function normalizeItemLevel(itemID, itemLevel)
+	local ilvl = math.floor(safeNumber(itemLevel) or 0)
+	if ilvl <= 0 then return 0 end
+	local baseIlvl = getBaseItemLevelFast(itemID)
+	if baseIlvl and baseIlvl > 0 and ilvl == baseIlvl then
+		return 0
 	end
 	return ilvl
 end
@@ -1125,6 +1141,7 @@ function ArmoryDB.Init(db)
 	local store = getDB()
 	byBaseCache = {}
 	byBasePricesRef = {}
+	byBaseLoadSig = {}
 	byBaseCounts = {}
 	activeSessions = {}
 	sessionPruned = {}
@@ -1158,6 +1175,7 @@ invalidateEconCache = function(econKey)
 	if econKey then
 		byBaseCache[econKey] = nil
 		byBasePricesRef[econKey] = nil
+		byBaseLoadSig[econKey] = nil
 		byBaseCounts[econKey] = nil
 	end
 end
@@ -2328,8 +2346,12 @@ end
 ensureBaseIndex = function(econ)
 	local db = getDB()
 	local prices = db and tableValue(db.armoryMinPrices[econ]) or nil
+	local ad = ns.ArmoryData
+	local bc = ns.BoECatalog
+	local loadSig = ((ad and type(ad.IsLoaded) == "function" and ad.IsLoaded() == true) and 1 or 0)
+		+ ((bc and type(bc.IsLoaded) == "function" and bc.IsLoaded() == true) and 2 or 0)
 	local cached = byBaseCache[econ]
-	if cached and byBasePricesRef[econ] == prices then return cached end
+	if cached and byBasePricesRef[econ] == prices and byBaseLoadSig[econ] == loadSig then return cached end
 	local idx = {}
 	local meta = db and tableValue(db.armoryMeta[econ]) or nil
 	local completeSeq = (meta and safeNumber(meta.completeSeq)) or 0
@@ -2356,10 +2378,12 @@ ensureBaseIndex = function(econ)
 				if not prev then
 					byCanon[canonKey] = row
 				else
-					-- Merge duplicates: prefer live over stale, then lowest price
+					-- Merge duplicates: prefer live over stale, newest stale dayNum, then lowest price
 					local takeNew = false
 					if row.isLive and not prev.isLive then
 						takeNew = true
+					elseif (not row.isLive) and (not prev.isLive) and ((row.dayNum or 0) ~= (prev.dayNum or 0)) then
+						takeNew = (row.dayNum or 0) > (prev.dayNum or 0)
 					elseif row.isLive == prev.isLive and row.price < prev.price then
 						takeNew = true
 					end
@@ -2394,6 +2418,7 @@ ensureBaseIndex = function(econ)
 	end
 	byBaseCache[econ] = idx
 	byBasePricesRef[econ] = prices
+	byBaseLoadSig[econ] = loadSig
 	return idx
 end
 
@@ -2521,14 +2546,11 @@ local function lookupHistRaw(hist, vKey)
 			return hist[vKey]
 		end
 		if canonIlvl == 0 then
-			local armoryData = ns.ArmoryData
-			if armoryData and type(armoryData.GetBaseItemLevel) == "function" then
-				local baseIlvl = armoryData.GetBaseItemLevel(id)
-				if baseIlvl and baseIlvl > 0 then
-					local rawBaseKey = string.format("%d:%d:%d", id, baseIlvl, suf or 0)
-					if hist[rawBaseKey] ~= nil then
-						return hist[rawBaseKey]
-					end
+			local baseIlvl = getBaseItemLevelFast(id)
+			if baseIlvl and baseIlvl > 0 then
+				local rawBaseKey = string.format("%d:%d:%d", id, baseIlvl, suf or 0)
+				if hist[rawBaseKey] ~= nil then
+					return hist[rawBaseKey]
 				end
 			end
 			if (suf or 0) == 0 then
@@ -2543,6 +2565,99 @@ local function lookupHistRaw(hist, vKey)
 	return hist[vKey]
 end
 
+local function lookupMergedHistDays(hist, vKey)
+	local id, ilvl, suf = ArmoryDB.ParseKey(vKey)
+	if not id then
+		return unpackVariantHistory(hist[vKey])
+	end
+	local wantSuf = suf or 0
+	local canonIlvl = normalizeItemLevel(id, ilvl or 0)
+	local canonKey = ArmoryDB.MakeKey(id, canonIlvl, wantSuf)
+
+	local seenKeys = {}
+	local rawList = {}
+	local rawCount = 0
+	local function addCandidate(k)
+		if k and not seenKeys[k] then
+			seenKeys[k] = true
+			local raw = hist[k]
+			if raw ~= nil then
+				rawCount = rawCount + 1
+				rawList[rawCount] = raw
+			end
+		end
+	end
+
+	addCandidate(canonKey)
+	addCandidate(vKey)
+	if canonIlvl == 0 then
+		local baseIlvl = getBaseItemLevelFast(id)
+		if baseIlvl and baseIlvl > 0 then
+			addCandidate(string.format("%d:%d:%d", id, baseIlvl, wantSuf))
+		end
+		if wantSuf == 0 then
+			addCandidate(string.format("%d:0:0", id))
+		end
+	end
+
+	if rawCount == 0 then return nil end
+	if rawCount == 1 then
+		return unpackVariantHistory(rawList[1])
+	end
+
+	local byDay = {}
+	for i = 1, rawCount do
+		local dList = unpackVariantHistory(rawList[i])
+		if dList then
+			for j = 1, #dList do
+				local d = dList[j]
+				if d and d.day then
+					local e = byDay[d.day]
+					if not e then
+						byDay[d.day] = {
+							day = d.day,
+							minC = d.minC,
+							medC = d.medC,
+							secondC = d.secondC,
+							count = d.count,
+							flags = d.flags,
+							hasDepth = d.hasDepth,
+						}
+					else
+						e.minC, e.medC, e.secondC, e.count, e.flags = computeMergedDayFields(
+							e.minC, e.medC, e.secondC, e.count, e.flags,
+							d.minC, d.medC, d.secondC, d.count, d.flags
+						)
+						e.hasDepth = (e.flags % 2 == 1)
+					end
+				end
+			end
+		end
+	end
+
+	local merged = {}
+	local n = 0
+	for _, entry in pairs(byDay) do
+		n = n + 1
+		merged[n] = entry
+	end
+	if n == 0 then return nil end
+	if n > 1 then
+		table.sort(merged, function(a, b) return a.day < b.day end)
+	end
+	if n > VARIANT_HIST_PRUNE_DAYS then
+		local sliced = {}
+		local startIdx = n - VARIANT_HIST_PRUNE_DAYS + 1
+		local k = 0
+		for i = startIdx, n do
+			k = k + 1
+			sliced[k] = merged[i]
+		end
+		return sliced
+	end
+	return merged
+end
+
 function ArmoryDB.GetVariantHistory(variantKey, econKey)
 	local vKey = safeString(variantKey)
 	local econ = resolveEconKey(econKey)
@@ -2551,9 +2666,7 @@ function ArmoryDB.GetVariantHistory(variantKey, econKey)
 	if not db then return nil end
 	local hist = tableValue(db.armoryVariantHist[econ])
 	if not hist then return nil end
-	local raw = lookupHistRaw(hist, vKey)
-	if not raw then return nil end
-	local days = unpackVariantHistory(raw)
+	local days = lookupMergedHistDays(hist, vKey)
 	if not days or #days == 0 then return nil end
 	return {
 		days = days,

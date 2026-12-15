@@ -2172,9 +2172,61 @@ do
             end
         end
 
+        local function testCluster1BuyAndSellerMailGuards()
+            -- (1) AH_BUY after mailAt > 0 pauses ReconcileBasisSafe (lb > mailAt) and releases when mailAt >= lb
+            resetWave1(1798200000)
+            local buyAt = clock - 100
+            S.db.inventory[mainChar].mailAt = clock - 300
+            S.Append({ char = mainChar, econ = econ, type = "AH_BUY", itemID = itemHerb, qty = 5, unit = 2000, total = -10000, time = buyAt })
+            local resBuyPause = Inv.ReconcileBasisSafe({ char = mainChar, econ = econ, now = clock, force = true })
+            w1Check(resBuyPause and resBuyPause.adjusted == 0 and resBuyPause.paused == 1 and S.Basis(econ, itemHerb) == 5,
+                "Cluster1: AH_BUY newer than mailAt pauses ReconcileBasisSafe and preserves basis")
+            S.db.inventory[mainChar].mailAt = clock
+            local resBuyRelease = Inv.ReconcileBasisSafe({ char = mainChar, econ = econ, now = clock + 10, force = true })
+            w1Check(resBuyRelease and resBuyRelease.adjusted == 1 and S.Basis(econ, itemHerb) == 0,
+                "Cluster1: opening mailbox (mailAt >= lastItemBuyAt) unblocks basis reset")
+
+            -- (2) AH_BUY RecordInTransitMail 5s cross-source dedup + unrelated AcceptMailboxSnapshot within 3600s preserves basis
+            resetWave1(1798210000)
+            S.db.inventory[mainChar].mailAt = clock - 1000
+            S.Append({ char = mainChar, econ = econ, type = "AH_BUY", itemID = itemHerb, qty = 5, unit = 2000, total = -10000, time = clock - 10 })
+            Inv.RecordInTransitMail(mainChar, { { itemID = itemHerb, qty = 5 } }, 0, clock - 10, "Auction House", econ, { ahSource = "cart_buyer", dedupWindowSec = 5 })
+            Inv.RecordInTransitMail(mainChar, { { itemID = itemHerb, qty = 5 } }, 0, clock - 8, "Auction House", econ, { ahSource = "capture", dedupWindowSec = 5 })
+            local trCount = #(S.db.inTransitMail or {})
+            local bdBeforeSnap = Inv.GetItemBreakdown(itemHerb, econ)
+            w1Check(trCount == 1 and bdBeforeSnap and (bdBeforeSnap.inTransit or 0) == 5,
+                "Cluster1: 5s cross-source dedup merges cart_buyer and capture AH in-transit records (count=" .. tostring(trCount) .. ")")
+            Inv.AcceptMailboxSnapshot(mainChar, {}, { fullScan = true, snapshotAt = clock + 1200 })
+            local bdAfterSnap = Inv.GetItemBreakdown(itemHerb, econ)
+            local resSnapKeep = Inv.ReconcileBasisSafe({ char = mainChar, econ = econ, now = clock + 1210, force = true })
+            w1Check(#(S.db.inTransitMail or {}) == 1 and (bdAfterSnap.inTransit or 0) == 5
+                and resSnapKeep and resSnapKeep.adjusted == 0 and S.Basis(econ, itemHerb) == 5,
+                "Cluster1: empty mailbox snapshot within 3600s does not clear AH inTransitMail or wipe basis")
+
+            -- (3) Open mailbox unlooted AH seller gold (item-specific & unresolved) pauses ReconcileBasisSafe before AH_SELL
+            resetWave1(1798220000)
+            local itemOther = 4306
+            S.AddBasis(econ, itemHerb, 5, 10000, nil, "buy")
+            S.AddBasis(econ, itemOther, 5, 10000, nil, "buy")
+            S.db.inventory[mainChar].mailAt = clock - 10
+            S.db.inventory[mainChar].ahSellerGoldByItem = { [itemHerb] = 5000 }
+            local resSellerItem = Inv.ReconcileBasisSafe({ char = mainChar, econ = econ, now = clock, force = true })
+            w1Check(resSellerItem and resSellerItem.paused == 1 and S.Basis(econ, itemHerb) == 5 and S.Basis(econ, itemOther) == 0,
+                "Cluster1: ahSellerGoldByItem pauses only the pending AH-sale item and preserves basis before AH_SELL")
+            w1Check((Inv.GetBasisAutoResetPauseReason(econ, itemHerb) or ""):find("collect AH sale mail", 1, true) ~= nil,
+                "Cluster1: pause reason reports 'collect AH sale mail'")
+
+            S.AddBasis(econ, itemOther, 5, 10000, nil, "buy")
+            S.db.inventory[mainChar].ahSellerUnresolvedGold = 12000
+            local resSellerGlobal = Inv.ReconcileBasisSafe({ char = mainChar, econ = econ, now = clock + 10, force = true })
+            w1Check(resSellerGlobal and resSellerGlobal.adjusted == 0 and S.Basis(econ, itemOther) == 5,
+                "Cluster1: ahSellerUnresolvedGold globally pauses basis reset across economy")
+        end
+
         testLifoAndCogs()
         testAllSixGuardsAndDebounce()
         testCaptureVariantAndG10()
+        testCluster1BuyAndSellerMailGuards()
 
         -- Restore globals cleanly
         host.ItemName = saved.itemNameFn

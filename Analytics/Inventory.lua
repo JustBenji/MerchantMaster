@@ -125,10 +125,11 @@ local function notifyOwnershipChange(reason)
     end
 end
 Inventory.NotifyOwnershipChange = notifyOwnershipChange
-function Inventory.RecordInTransitMail(toChar, items, money, at, fromChar, econ)
+function Inventory.RecordInTransitMail(toChar, items, money, at, fromChar, econ, opts)
     if not writable() or type(toChar) ~= "string" or toChar == "" then return nil end
     local root = db(); root.inTransitMail = type(root.inTransitMail) == "table" and root.inTransitMail or {}
     local packed = {}
+    local packedKeyParts = nil
     for _, item in pairs(type(items) == "table" and items or {}) do
         if type(item) == "table" then
             local id, qty = tonumber(item.itemID or item.id), tonumber(item.qty or item.count)
@@ -136,10 +137,37 @@ function Inventory.RecordInTransitMail(toChar, items, money, at, fromChar, econ)
         end
     end
     at = tonumber(at) or now()
+    local ahSource = type(opts) == "table" and type(opts.ahSource) == "string" and opts.ahSource or nil
+    local dedupSec = type(opts) == "table" and tonumber(opts.dedupWindowSec) or nil
+    if fromChar == "Auction House" and ahSource and dedupSec and dedupSec > 0 then
+        local keys = {}
+        for itemID in pairs(packed) do keys[#keys + 1] = itemID end
+        table.sort(keys)
+        if #keys > 0 then
+            local p = { toChar }
+            for _, itemID in ipairs(keys) do
+                p[#p + 1] = tostring(itemID) .. "=" .. tostring(packed[itemID])
+            end
+            local dKey = table.concat(p, "|")
+            local cache = Inventory._recentAHTransit
+            if type(cache) ~= "table" or cache._root ~= root then
+                cache = { _root = root }
+                Inventory._recentAHTransit = cache
+            end
+            local prev = cache[dKey]
+            if prev and prev.src ~= ahSource and math.abs(at - (prev.at or 0)) <= dedupSec and prev.entry then
+                return prev.entry
+            end
+            packedKeyParts = { cache = cache, key = dKey }
+        end
+    end
     root.inventorySeq = (tonumber(root.inventorySeq) or 0) + 1
     local id = tostring(fromChar or "") .. ":" .. toChar .. ":" .. tostring(at) .. ":" .. tostring(root.inventorySeq)
     local entry = { id=id, fromChar=fromChar, toChar=toChar, econ=econ, sentAt=at, expiresAt=at+30*86400, items=packed, money=tonumber(money) or 0 }
     root.inTransitMail[#root.inTransitMail+1] = entry
+    if packedKeyParts then
+        packedKeyParts.cache[packedKeyParts.key] = { at = at, src = ahSource, entry = entry }
+    end
     Inventory.version=Inventory.version+1
     notifyOwnershipChange("ownership")
     return entry
@@ -2777,6 +2805,7 @@ do
     local RECONCILE_DEBOUNCE_SEC = 2.5
     local LIFO_LOOKBACK_SEC = 60 * 86400
     local MAIL_POST_SAFETY_SEC = 32 * 86400
+    local MAIL_BUY_SAFETY_SEC = 3900
     local BUY_TYPES = { AH_BUY = true, VENDOR_BUY = true, COD_BUY = true, TRADE_BUY = true, VENDOR_BUYBACK = true }
     local SELL_TYPES = { AH_SELL = true, VENDOR_SELL = true, COD_SELL = true, TRADE_SELL = true }
     local reconcileTimerGen = 0
@@ -3028,6 +3057,61 @@ do
                 sigParts[#sigParts + 1] = "g:" .. tostring(gv.guild or "") .. ":" .. tostring(tonumber(gv.updatedAt) or 0)
             end
         end
+
+        local lastBuyRoot = type(root.lastItemBuyAt) == "table" and root.lastItemBuyAt or nil
+        if lastBuyRoot then
+            local maxBuyTs = 0
+            for rawC, byItem in pairs(lastBuyRoot) do
+                if type(byItem) == "table" then
+                    local canon = (aliasMap and aliasMap[rawC]) or rawC
+                    local cEcon = (type(inventories[canon]) == "table" and inventories[canon].econ) or charEconomy(canon)
+                    if econSame(cEcon, econ) then
+                        for _, lb in pairs(byItem) do
+                            local lbn = tonumber(lb) or 0
+                            if lbn > maxBuyTs then maxBuyTs = lbn end
+                        end
+                    end
+                end
+            end
+            sigParts[#sigParts + 1] = "lb:" .. tostring(maxBuyTs)
+        end
+
+        local hasUnresolvedSellerGold = false
+        local sellerMailItems = {}
+        local sellerGoldSig = {}
+        for cKey in pairs(seenCharKey) do
+            local invC = type(inventories[cKey]) == "table" and inventories[cKey] or nil
+            if invC then
+                local unres = tonumber(invC.ahSellerUnresolvedGold) or 0
+                if unres > 0 then
+                    hasUnresolvedSellerGold = true
+                    sellerGoldSig[#sellerGoldSig + 1] = cKey .. ":u=" .. tostring(unres)
+                end
+                if type(invC.ahSellerQty) == "table" then
+                    for iid, sq in pairs(invC.ahSellerQty) do
+                        local nid, nq = tonumber(iid), tonumber(sq) or 0
+                        if nid and nid > 0 and nq > 0 then
+                            sellerMailItems[nid] = true
+                            sellerGoldSig[#sellerGoldSig + 1] = cKey .. ":sq=" .. tostring(nid) .. ":" .. tostring(nq)
+                        end
+                    end
+                end
+                if type(invC.ahSellerGoldByItem) == "table" then
+                    for iid, sg in pairs(invC.ahSellerGoldByItem) do
+                        local nid, ng = tonumber(iid), tonumber(sg) or 0
+                        if nid and nid > 0 and ng > 0 then
+                            sellerMailItems[nid] = true
+                            sellerGoldSig[#sellerGoldSig + 1] = cKey .. ":sg=" .. tostring(nid) .. ":" .. tostring(ng)
+                        end
+                    end
+                end
+            end
+        end
+        if #sellerGoldSig > 0 then
+            table.sort(sellerGoldSig)
+            sigParts[#sigParts + 1] = table.concat(sellerGoldSig, ",")
+        end
+
         g.guardSig = table.concat(sigParts, "|")
 
         local touchedByChar = nil
@@ -3188,6 +3272,30 @@ do
                         return "Auto-reset paused: open Guild Bank to refresh snapshot"
                     end
                 end
+            end
+            if lastBuyRoot then
+                for rawC, byItem in pairs(lastBuyRoot) do
+                    if type(byItem) == "table" then
+                        local canon = (aliasMap and aliasMap[rawC]) or rawC
+                        local cEcon = (type(inventories[canon]) == "table" and inventories[canon].econ) or charEconomy(canon)
+                        if econSame(cEcon, econ) then
+                            local lb = tonumber(byItem[id]) or 0
+                            if lb > 0 and (ts - lb) <= MAIL_BUY_SAFETY_SEC then
+                                local invC = type(inventories[canon]) == "table" and inventories[canon] or nil
+                                local mailAt = (invC and tonumber(invC.mailAt)) or 0
+                                if lb > mailAt and not (canon == char and opts.ignoreUnscannedMailAt == true and mailAt <= 0) then
+                                    if canon == char then
+                                        return "Auto-reset paused: open Mail once"
+                                    end
+                                    return string.format("Auto-reset paused: open Mail on %s", shortPlayerName(canon, hostCharsMap))
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            if hasUnresolvedSellerGold or sellerMailItems[id] == true then
+                return "Auto-reset paused: collect AH sale mail"
             end
             return nil
         end

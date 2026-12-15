@@ -348,7 +348,7 @@ function Store.Init()
     if (tonumber(DB.schema) or 0)>1 then Store.readOnly = true; return DB end
     DB.schema = 1
     DB.subSchema=2
-    for _, k in ipairs({ "days", "roll", "loot", "basis", "basisResetAt", "lastItemPostAt", "deOriginPool", "lots", "ownedAuctions", "ret", "pouches", "snaps", "intradaySnaps", "wealth", "wealthBackfill", "seenMail", "stats", "seed", "probe", "dayStats", "itemStats", "craftYieldStats", "archivedRoll", "archivedLoot", "archivedDays", "basisEvents" }) do ensure(DB, k) end
+    for _, k in ipairs({ "days", "roll", "loot", "basis", "basisResetAt", "lastItemPostAt", "lastItemBuyAt", "deOriginPool", "lots", "ownedAuctions", "ret", "pouches", "snaps", "intradaySnaps", "wealth", "wealthBackfill", "seenMail", "stats", "seed", "probe", "dayStats", "itemStats", "craftYieldStats", "archivedRoll", "archivedLoot", "archivedDays", "basisEvents" }) do ensure(DB, k) end
     if type(DB.itemMeta) == "table" and DB.itemMeta ~= DB.itemStats then
         for econKey, items in pairs(DB.itemMeta) do
             if type(items) == "table" then
@@ -475,7 +475,7 @@ function Store.Init()
         DB.rollupSchema=4
     end
     if not DB.replayBase and next(DB.days)==nil then
-        DB.replayBase={basis=copy(DB.basis),basisResetAt=copy(DB.basisResetAt),lastItemPostAt=copy(DB.lastItemPostAt),deOriginPool=copy(DB.deOriginPool),lots=copy(DB.lots),ret=copy(DB.ret),pouches=copy(DB.pouches),itemStats=copy(DB.itemStats),favorCostSum=DB.stats.favorCostSum,favorGainSum=DB.stats.favorGainSum}
+        DB.replayBase={basis=copy(DB.basis),basisResetAt=copy(DB.basisResetAt),lastItemPostAt=copy(DB.lastItemPostAt),lastItemBuyAt=copy(DB.lastItemBuyAt),deOriginPool=copy(DB.deOriginPool),lots=copy(DB.lots),ret=copy(DB.ret),pouches=copy(DB.pouches),itemStats=copy(DB.itemStats),favorCostSum=DB.stats.favorCostSum,favorGainSum=DB.stats.favorGainSum}
     elseif not DB.replayBase and Store.EnsureReplayBase then
         Store.EnsureReplayBase()
     end
@@ -1413,7 +1413,14 @@ function Store.Append(row)
         elseif typ=="MAIL_ITEM" then
             row.cogs=nil; e.autoCost=nil; e.recomputeCost=nil; e.est=nil; e.estUnits=nil
         elseif buyTypes[typ] then
-            if id > 0 and qty > 0 then Store.AddBasis(econ,id,qty,math.abs(total),nil,"buy") end
+            if id > 0 and qty > 0 then
+                Store.AddBasis(econ,id,qty,math.abs(total),nil,"buy")
+                if typ == "AH_BUY" and type(char) == "string" and char ~= "" then
+                    local lbChar = ensure(ensure(DB, "lastItemBuyAt"), char)
+                    local bt = tonumber(row.time) or 0
+                    if bt > (tonumber(lbChar[id]) or 0) then lbChar[id] = bt end
+                end
+            end
             if r then r.bought=r.bought+qty; r.spent=r.spent+math.abs(total) end
         elseif typ == "AH_POST" then
             if id > 0 and qty > 0 then
@@ -2451,6 +2458,7 @@ function Store.EstimateBytes()
     countNested(DB.basis, 64)
     countNested(DB.basisResetAt, 24)
     countNested(DB.lastItemPostAt, 24)
+    countNested(DB.lastItemBuyAt, 24)
     countNestedLists(DB.deOriginPool, 72)
     countItemStats(DB.itemStats)
     if type(DB.archivedRoll)=="table" and (type(DB.roll)~="table" or DB.roll[Store.ARCHIVE_DAY]~=DB.archivedRoll) then
@@ -2484,6 +2492,7 @@ function Store.EstimateBytes()
         countNested(rb.basis, 64)
         countNested(rb.basisResetAt, 24)
         countNested(rb.lastItemPostAt, 24)
+        countNested(rb.lastItemBuyAt, 24)
         countNestedLists(rb.deOriginPool, 72)
         countNestedLists(rb.lots, 88)
         countNestedLists(rb.ret, 48)
@@ -2683,7 +2692,7 @@ function Store.CoalesceRows(rows,windowSec)
 end
 
 local function stateSnapshot(source)
-    return {basis=copy(source.basis),basisResetAt=copy(source.basisResetAt or {}),lastItemPostAt=copy(source.lastItemPostAt or {}),deOriginPool=copy(source.deOriginPool or {}),lots=copy(source.lots),ret=copy(source.ret),pouches=copy(source.pouches),itemStats=copy(source.itemStats),
+    return {basis=copy(source.basis),basisResetAt=copy(source.basisResetAt or {}),lastItemPostAt=copy(source.lastItemPostAt or {}),lastItemBuyAt=copy(source.lastItemBuyAt or {}),deOriginPool=copy(source.deOriginPool or {}),lots=copy(source.lots),ret=copy(source.ret),pouches=copy(source.pouches),itemStats=copy(source.itemStats),
         recon=copy(source.stats.recon),historicalBasis=copy(source.historicalBasis),favorCostSum=source.stats.favorCostSum,favorGainSum=source.stats.favorGainSum}
 end
 local function allRows()
@@ -2837,7 +2846,7 @@ function Store.EnsureReplayBase()
         end
         end
     end
-    base.itemStats={}; base.pouches={}; base.ret={}; base.recon={}; base.deOriginPool={}; base.lastItemPostAt={}
+    base.itemStats={}; base.pouches={}; base.ret={}; base.recon={}; base.deOriginPool={}; base.lastItemPostAt={}; base.lastItemBuyAt={}
     -- Preserve lots created before raw coverage, while replay owns the recorded posts.
     for c,items in pairs(base.lots) do for id,lots in pairs(items) do
         for i=#lots,1,-1 do for _,r in ipairs(rows) do
@@ -2889,7 +2898,7 @@ local function replay(source,rows,events,base)
     if type(source.dayStats) == "table" and type(source.dayStats[Store.ARCHIVE_DAY]) == "table" then
         work.dayStats[Store.ARCHIVE_DAY] = copy(source.dayStats[Store.ARCHIVE_DAY])
     end
-    work.basis=copy(b.basis or {}); work.basisResetAt=copy(b.basisResetAt or {}); work.lastItemPostAt=copy(b.lastItemPostAt or {}); work.deOriginPool=copy(b.deOriginPool or {}); work.lots=copy(b.lots or {}); work.ret=copy(b.ret or {}); work.pouches=copy(b.pouches or {})
+    work.basis=copy(b.basis or {}); work.basisResetAt=copy(b.basisResetAt or {}); work.lastItemPostAt=copy(b.lastItemPostAt or {}); work.lastItemBuyAt=copy(b.lastItemBuyAt or {}); work.deOriginPool=copy(b.deOriginPool or {}); work.lots=copy(b.lots or {}); work.ret=copy(b.ret or {}); work.pouches=copy(b.pouches or {})
     work.itemStats=copy(b.itemStats or {}); work.itemMeta=nil
     work.stats.favorCostSum=b.favorCostSum or 0; work.stats.favorGainSum=b.favorGainSum or 0
     for c,r in pairs(work.stats.recon) do
@@ -3086,7 +3095,7 @@ local function publishReplay(work)
     liveCustody=work._liveCustody or {}; liveServiceGroups=work._liveServiceGroups or {}
     work._liveCustody=nil; work._liveServiceGroups=nil
     for day,d in pairs(DB.days) do if d.s and work.days[day] then work.days[day]={s=Store.PackRows(work.days[day].r)} end end
-    for _,k in ipairs({"days","roll","dayStats","basis","basisResetAt","lastItemPostAt","deOriginPool","lots","ret","pouches","itemStats"}) do DB[k]=work[k] end
+    for _,k in ipairs({"days","roll","dayStats","basis","basisResetAt","lastItemPostAt","lastItemBuyAt","deOriginPool","lots","ret","pouches","itemStats"}) do DB[k]=work[k] end
     if type(DB.archivedRoll)=="table" and next(DB.archivedRoll)~=nil then DB.roll[Store.ARCHIVE_DAY]=DB.archivedRoll end
     clearUnpackedCache()
     charRowCountCache=nil
@@ -3887,6 +3896,14 @@ local function applyCharKeyMigration(migrationMap, oldKeyList, hostChars, opts)
             DB.lastItemPostAt[oldKey] = nil
             changedAny = true
         end
+        if type(DB.lastItemBuyAt) == "table" and type(DB.lastItemBuyAt[oldKey]) == "table" then
+            local dstLB = ensure(DB.lastItemBuyAt, newKey)
+            for itemID, ts in pairs(DB.lastItemBuyAt[oldKey]) do
+                if (tonumber(ts) or 0) > (tonumber(dstLB[itemID]) or 0) then dstLB[itemID] = tonumber(ts) end
+            end
+            DB.lastItemBuyAt[oldKey] = nil
+            changedAny = true
+        end
 
         -- 2. Historical snaps & intradaySnaps: copy missing days/chars and let real snaps overwrite backfilled == true
         local replacedBackfilled = false
@@ -4053,6 +4070,13 @@ local function applyCharKeyMigration(migrationMap, oldKeyList, hostChars, opts)
                     if (tonumber(ts) or 0) > (tonumber(dstLP[itemID]) or 0) then dstLP[itemID] = tonumber(ts) end
                 end
                 DB.replayBase.lastItemPostAt[oldKey] = nil
+            end
+            if type(DB.replayBase.lastItemBuyAt) == "table" and type(DB.replayBase.lastItemBuyAt[oldKey]) == "table" then
+                local dstLB = ensure(DB.replayBase.lastItemBuyAt, newKey)
+                for itemID, ts in pairs(DB.replayBase.lastItemBuyAt[oldKey]) do
+                    if (tonumber(ts) or 0) > (tonumber(dstLB[itemID]) or 0) then dstLB[itemID] = tonumber(ts) end
+                end
+                DB.replayBase.lastItemBuyAt[oldKey] = nil
             end
         end
 
@@ -4299,6 +4323,7 @@ local function collectAllCharKeys(hostChars, activeKey)
     addKeysFrom(DB.ret)
     addKeysFrom(DB.pouches)
     addKeysFrom(DB.lastItemPostAt)
+    addKeysFrom(DB.lastItemBuyAt)
     if type(DB.basis) == "table" then
         for k in pairs(DB.basis) do
             if type(k) == "string" then
