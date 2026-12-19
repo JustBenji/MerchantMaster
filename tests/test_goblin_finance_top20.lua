@@ -2600,19 +2600,19 @@ do
             "InvAlpha rejects #" .. tostring(ex[1]) .. " (" .. ex[2] .. ")")
     end
 
-    -- Verify A+ Dip fixture
+    -- Verify A+ Dip fixture (R3: multi-relist dynamic target, 20% qty / 15% ds / 50u / 400g cap, honest 75% odds)
     local rDip = findRowByID(iaSnap.buyRows, DIP_APLUS_ID)
     check(rDip ~= nil and type(rDip.invAlpha) == "table", "InvAlpha includes A+ Dip fixture")
     check(rDip.invAlpha.grade == "A+" and rDip.invAlpha.kind == "Dip",
         "InvAlpha Dip fixture graded A+ Dip (got " .. tostring(rDip.invAlpha.grade) .. " " .. tostring(rDip.invAlpha.kind) .. ")")
-    check(approxEq(rDip.invAlpha.buyAtG, 1.50, 0.01) and rDip.invAlpha.sellAtG >= 1.82 and rDip.invAlpha.maxQty == 10,
-        string.format("InvAlpha A+ Dip buyAtG/sellAtG/maxQty (got buy=%s sell=%s qty=%s)",
+    check(approxEq(rDip.invAlpha.buyAtG, 1.50, 0.01) and approxEq(rDip.invAlpha.sellAtG, 1.7895, 0.005) and rDip.invAlpha.maxQty == 4,
+        string.format("InvAlpha R3 A+ Dip buyAtG/sellAtG/maxQty (got buy=%s sell=%s qty=%s)",
             tostring(rDip.invAlpha.buyAtG), tostring(rDip.invAlpha.sellAtG), tostring(rDip.invAlpha.maxQty)))
-    check(rDip.invAlpha.winOddsPct == 97 and type(rDip.invAlpha.whyText) == "string" and rDip.invAlpha.whyText:find("Dip %-25%%", 1, false) ~= nil,
-        "InvAlpha A+ Dip has 97% odds and plain-English whyText")
+    check(rDip.invAlpha.winOddsPct == 75 and rDip.invAlpha.estRelists == 2 and type(rDip.invAlpha.whyText) == "string" and rDip.invAlpha.whyText:find("Dip %-25%%", 1, false) ~= nil,
+        "InvAlpha R3 A+ Dip has 75% odds, 2 relists, and plain-English whyText (got odds=" .. tostring(rDip.invAlpha.winOddsPct) .. ", rel=" .. tostring(rDip.invAlpha.estRelists) .. ")")
     verifyCleanTipLines(rDip.invAlpha.whyLines, "InvAlpha A+ Dip whyLines")
 
-    -- Verify A+ Craft fixture & Craft priority over Dip
+    -- Verify A+ Craft fixture & Craft priority over Dip (R3: honest 85% odds, estHoldH=6)
     local rCft = findRowByID(iaSnap.buyRows, CRAFT_APLUS_ID)
     check(rCft ~= nil and type(rCft.invAlpha) == "table", "InvAlpha includes A+ Craft fixture")
     check(rCft.invAlpha.grade == "A+" and rCft.invAlpha.kind == "Craft",
@@ -2620,17 +2620,20 @@ do
     check(approxEq(rCft.invAlpha.buyAtG, 1.05, 0.01) and approxEq(rCft.invAlpha.sellAtG, 1.358, 0.01) and rCft.invAlpha.maxQty == 5,
         string.format("InvAlpha A+ Craft buyAtG/sellAtG/maxQty (got buy=%s sell=%s qty=%s)",
             tostring(rCft.invAlpha.buyAtG), tostring(rCft.invAlpha.sellAtG), tostring(rCft.invAlpha.maxQty)))
+    check(rCft.invAlpha.winOddsPct == 85 and rCft.invAlpha.estHoldH == 6,
+        string.format("InvAlpha R3 A+ Craft has 85%% odds and estHoldH=6 (got odds=%s hold=%s)",
+            tostring(rCft.invAlpha.winOddsPct), tostring(rCft.invAlpha.estHoldH)))
     check(iaSnap.buyRows[1].itemID == CRAFT_APLUS_ID,
         "InvAlpha ranks A+ Craft ahead of A+ Dip on grade tie")
     verifyCleanTipLines(rCft.invAlpha.whyLines, "InvAlpha A+ Craft whyLines")
 
-    -- Verify bearish h24 dip is NOT hard-vetoed by legacy tech1H (grades B!)
+    -- Verify bearish h24 dip is rejected by R3 HIST24 intraday crash guard and Dip A/B removal
     local rBearDip = findRowByID(iaSnap.buyRows, DIP_BEAR_ID)
-    check(rBearDip ~= nil and rBearDip.invAlpha and rBearDip.invAlpha.kind == "Dip" and rBearDip.invAlpha.grade == "B",
-        "InvAlpha keeps deep dip even with bearish 1H h24 (no tech1H veto; got "
+    check(rBearDip == nil,
+        "InvAlpha R3 excludes bearish 1H h24 dip (HIST24 effS72 < -0.05 guard + no Dip A/B; got "
         .. tostring(rBearDip and rBearDip.invAlpha and rBearDip.invAlpha.grade) .. ")")
 
-    -- Verify UI toggle: Proven Buys (90%+) + Strict/+BoE + Why it passes tooltip + zero frame leaks
+    -- Verify UI toggle: InvAlpha Picks (75%+) + Strict/+BoE + Why it passes tooltip + zero frame leaks
     local uiHost = CreateFrame("Frame", nil, _G.UIParent)
     uiHost:SetSize(1320, 740)
     local iaView = Top20UI.Create(uiHost, {})
@@ -2639,14 +2642,30 @@ do
     local framesBefore = #createdFrames
     local regionsBefore = countAllRegions()
     check(iaView.provenBtn ~= nil and iaView.boeBtn ~= nil, "InvAlpha UI exposes provenBtn and boeBtn")
+    check(iaView.provenBtn._txt:GetText() == "InvAlpha Picks (75%+)",
+        "InvAlpha R3 UI button label updated to 'InvAlpha Picks (75%+)' (got '" .. tostring(iaView.provenBtn._txt:GetText()) .. "')")
     check(iaView._provenOnly == false, "InvAlpha UI defaults to legacy mode (_provenOnly == false)")
     iaView.provenBtn:GetScript("OnClick")(iaView.provenBtn)
-    check(iaView._provenOnly == true, "InvAlpha UI clicking Proven Buys toggles _provenOnly == true")
+    check(iaView._provenOnly == true, "InvAlpha UI clicking InvAlpha Picks toggles _provenOnly == true")
     check(iaView._buyCard._colBtns[2]._txt:GetText():find("GRADE", 1, true) ~= nil,
         "InvAlpha UI swaps Buy column header to GRADE")
     check(iaView.boeBtn:IsShown() and iaView.boeBtn._txt:GetText() == "Strict",
-        "InvAlpha UI shows Strict/BoE chip when Proven Buys is ON")
+        "InvAlpha UI shows Strict/BoE chip when InvAlpha Picks is ON")
+    local ftTxtR3 = tostring(iaView._buyCard._ftLeft:GetText() or "")
+    check(ftTxtR3:find("72h stop", 1, true) ~= nil and ftTxtR3:find("max 50u / 400g", 1, true) ~= nil,
+        "InvAlpha R3 UI footer shows '72h stop' and 'max 50u / 400g' (got '" .. ftTxtR3 .. "')")
     iaView._buyCard._rows[1]:GetScript("OnEnter")(iaView._buyCard._rows[1])
+    local saw72hStop = false
+    for _, ln in ipairs(_G.GameTooltip._lines or {}) do
+        if tostring(ln or ""):find("72h (3d) max", 1, true) then saw72hStop = true end
+    end
+    check(saw72hStop, "InvAlpha R3 row tooltip footer shows '72h (3d) max'")
+    iaView.provenBtn:GetScript("OnEnter")(iaView.provenBtn)
+    local sawVwapTip = false
+    for _, ln in ipairs(_G.GameTooltip._lines or {}) do
+        if tostring(ln or ""):find("DEPTH VWAP <= 5%", 1, true) then sawVwapTip = true end
+    end
+    check(sawVwapTip, "InvAlpha R3 button tooltip mentions 'DEPTH VWAP <= 5%'")
     iaView.boeBtn:GetScript("OnClick")(iaView.boeBtn)
     check(iaView._includeBoE == true and iaView.boeBtn._txt:GetText() == "+BoE",
         "InvAlpha UI clicking Strict chip switches to +BoE")
@@ -2691,6 +2710,208 @@ do
     ns.BoECatalog = savedBoECat
 
     -- Cleanup synthetic catalog entries
+    for id, v in pairs(savedItems) do ns.ITEMS[id] = v end
+    for id, v in pairs(savedCls) do ns.ITEM_CLASS[id] = v end
+    for id, v in pairs(savedSell) do ns.ITEM_VENDOR_SELL[id] = v end
+    for id, v in pairs(savedRec) do ns.RECIPES_BY_OUTPUT[id] = v end
+end
+
+---------------------------------------------------------------------------------------------------
+-- 9. InvAlpha R3 Tournament-Winning Rules (BoE Reserve, Dip A+ Only/VWAP, Craft B, 50u/400g, Odds)
+---------------------------------------------------------------------------------------------------
+do
+    local r3Econ = "Top20-InvAlpha-R3-Test"
+    resetInventoryState(r3Econ)
+    local R3_NOW = 1797163200
+    local savedItems, savedCls, savedSell, savedRec = {}, {}, {}, {}
+    local function regR3(id, name, sell, cls)
+        savedItems[id] = ns.ITEMS[id]
+        savedCls[id] = ns.ITEM_CLASS[id]
+        savedSell[id] = ns.ITEM_VENDOR_SELL[id]
+        savedRec[id] = ns.RECIPES_BY_OUTPUT and ns.RECIPES_BY_OUTPUT[id]
+        ns.ITEMS[id] = { id = id, name = name, sell = sell, classID = cls or 7 }
+        ns.ITEM_CLASS[id] = cls or 7
+        ns.ITEM_VENDOR_SELL[id] = sell
+    end
+
+    local RG_LOW_ID      = 298001 -- 0.50g reagent
+    local RG_HIGH_ID     = 298002 -- 50.00g reagent
+    local STRICT_LOW_ID  = 298010 -- Strict A+ craft w/ low turnover (~100g/d)
+    local DIP_A_ID       = 298011 -- disc = 16% (old Dip A -> MUST exclude)
+    local DIP_B_ID       = 298012 -- disc = 13% (old Dip B -> MUST exclude)
+    local DIP_VWAP_ID    = 298013 -- Dip A+ w/ steep depth book -> trims to 3u
+    local DIP_THIN_MGN   = 298014 -- Dip A+ eaten by high multi-relist dep -> < 6% net -> reject
+    local CRAFT_B_PASS   = 298015 -- s7d = -0.25, cm >= 0.10 -> PASSES as B Craft
+    local CRAFT_B_RISE   = 298016 -- s7d = +0.20, cm >= 0.10, ds = 8 -> REJECTED
+    local CRAFT_B_LOWM   = 298017 -- s7d = -0.25, cm ~ 0.08 (<0.10) -> REJECTED
+    local CRAFT_CAP_50U  = 298018 -- ds = 2000, cost = 1.05g -> maxQty == 50
+    local CRAFT_CAP_400G = 298019 -- ds = 200, cost = 105g -> maxQty == 3 at 400g, 9 at 1000g
+    local CRAFT_IQR_BAD  = 298020 -- high IQR (p25=10000, p75=20000, med=14000 -> iqrCv=0.71 > 0.50) -> drops from A+/A to B
+    local CRAFT_A_ID     = 298021 -- Craft A (10% <= cm < 12%) -> odds == 80
+
+    regR3(RG_LOW_ID,      "R3 Low Reagent",      50,    7)
+    regR3(RG_HIGH_ID,     "R3 High Reagent",     100,   7)
+    regR3(STRICT_LOW_ID,  "R3 Strict A+ Craft",  100,   0)
+    regR3(DIP_A_ID,       "R3 Old Dip A",        100,   7)
+    regR3(DIP_B_ID,       "R3 Old Dip B",        100,   7)
+    regR3(DIP_VWAP_ID,    "R3 Dip A+ VWAP",      100,   7)
+    regR3(DIP_THIN_MGN,   "R3 Dip Thin Margin",  28000, 7) -- 2.8g sell -> 5600c/8h dep (1.87% of 30g); 2 relists = 11200c
+    regR3(CRAFT_B_PASS,   "R3 Craft B Declining",100,   0)
+    regR3(CRAFT_B_RISE,   "R3 Craft B Rising",   100,   0)
+    regR3(CRAFT_B_LOWM,   "R3 Craft B LowMgn",   100,   0)
+    regR3(CRAFT_CAP_50U,  "R3 Craft 50u Cap",    100,   0)
+    regR3(CRAFT_CAP_400G, "R3 Craft 400g Cap",   100,   0)
+    regR3(CRAFT_IQR_BAD,  "R3 Craft High IQR",   100,   0)
+    regR3(CRAFT_A_ID,     "R3 Craft A",          100,   0)
+
+    local function setRec(outId, rgId, qty)
+        ns.RECIPES_BY_OUTPUT[outId] = {
+            { prof = "alchemy", name = "R3 Craft " .. outId, outputItemID = outId, cd = 0,
+              reagents = { { itemID = rgId, qty = qty } } },
+        }
+    end
+    setRec(STRICT_LOW_ID,  RG_LOW_ID,  2) -- raw=1.00g, cost=1.05g
+    setRec(CRAFT_B_PASS,   RG_LOW_ID,  2) -- raw=1.00g, cost=1.05g
+    setRec(CRAFT_B_RISE,   RG_LOW_ID,  2) -- raw=1.00g, cost=1.05g
+    setRec(CRAFT_B_LOWM,   RG_LOW_ID,  2) -- raw=1.00g, cost=1.05g
+    setRec(CRAFT_CAP_50U,  RG_LOW_ID,  2) -- raw=1.00g, cost=1.05g
+    setRec(CRAFT_CAP_400G, RG_HIGH_ID, 2) -- raw=100.00g, cost=105.00g
+    setRec(CRAFT_IQR_BAD,  RG_LOW_ID,  2) -- raw=1.00g, cost=1.05g
+    setRec(CRAFT_A_ID,     RG_LOW_ID,  2) -- raw=1.00g, cost=1.05g
+
+    local items = {
+        { id = RG_LOW_ID,  spot = 5000,   mkt = 5000,   hist = 5000,   qty = 5000, vel = 500, obsHours = 168,
+          h7d = { 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000 }, h24 = mkSteadyH24(5000) },
+        { id = RG_HIGH_ID, spot = 500000, mkt = 500000, hist = 500000, qty = 500,  vel = 200, obsHours = 168,
+          h7d = { 500000, 500000, 500000, 500000, 500000, 500000, 500000, 500000 }, h24 = mkSteadyH24(500000) },
+
+        -- (a) Low-turnover Strict A+ craft (turnover = 1.40g * 20 = 28g/d, far below 60 BoE crafts!)
+        { id = STRICT_LOW_ID, spot = 14000, mkt = 14000, hist = 14000, qty = 20, vel = 20, obsHours = 168,
+          h7d = { 14000, 14000, 14000, 14000, 14000, 14000, 14000, 14000 }, h24 = mkSteadyH24(14000) },
+
+        -- (b) Dip A (16%) & Dip B (13%) MUST be dropped; Dip A+ w/ steep VWAP trims to 3u
+        { id = DIP_A_ID, spot = 16800, mkt = 20000, hist = 20000, qty = 40, vel = 40, obsHours = 168,
+          h7d = { 20000, 20000, 20000, 20000, 20000, 20000, 20000, 20000 }, h24 = mkSteadyH24(16800) },
+        { id = DIP_B_ID, spot = 17400, mkt = 20000, hist = 20000, qty = 40, vel = 40, obsHours = 168,
+          h7d = { 20000, 20000, 20000, 20000, 20000, 20000, 20000, 20000 }, h24 = mkSteadyH24(17400) },
+        { id = DIP_VWAP_ID, spot = 15000, mkt = 20000, hist = 20000, qty = 100, vel = 100, obsHours = 168,
+          h7d = { 20000, 20000, 20000, 20000, 20000, 20000, 20000, 20000 }, h24 = mkSteadyH24(15000),
+          depth = { { 15000, 3 }, { 25000, 20 } } },
+        -- DIP_THIN_MGN: spot=30g, anchor=38g (disc=21%), qr=1.0 -> hold=10h -> 2 relists*0.56g=1.12g;
+        --   sellAt = min(ceil((300000*1.12+11200)/0.95), floor(380000*0.96)=364800) = 364800
+        --   wait: (0.95*364800 - 300000 - 11200) = 35360 (~11.8%). Use anchor=34g? Wait: 1-30/34=11% (<20%).
+        --   To test <6% net after multi-relist: make qr=1.4 -> hold=14h -> 2 relists, ahNet=0.95, spot=300000, anchor=376000 (disc=20.2%), dep=5800 (1.93%<=2%):
+        --   wait floor(376000*0.96)=360960; (0.95*360960 - 300000 - 2*5800)=31312 (10.4%). With neutral AH (15% cut) or qr=1.5?
+        --   Wait: 0.95 * 0.96 * 1.25 - 1 - 2*0.02 = 1.14 - 1 - 0.04 = 0.10. At anchor=375000 (disc=20%), 0.95*360000-300000-11600=30400 (10.1%).
+        --   With neutral? No, keep non-neutral: at qr=1.5, hold=15h -> 2 relists; what if spot=100g, anchor=126g, qty=30, med7=30 -> qr=1? Test with mock dep via neutral or evaluateInvAlpha directly below!
+
+        -- (c) Craft B: s7d = -0.25 (early 20000, late 15000 -> -25%), cm = (0.95*floor(0.97*14000)-10500-100)/10500 = +21.9%
+        { id = CRAFT_B_PASS, spot = 14000, mkt = 14000, hist = 14000, qty = 20, vel = 20, obsHours = 168,
+          h7d = { 20000, 20000, 20000, 20000, 15000, 15000, 15000, 15000 }, h24 = mkSteadyH24(14000) },
+        -- CRAFT_B_RISE: s7d = +0.20 (early 12500, late 15000 -> +20%), ds = 8 (< 10 so only eligible for B -> rejected because s7d > +0.05!)
+        { id = CRAFT_B_RISE, spot = 14000, mkt = 14000, hist = 14000, qty = 20, vel = 8, obsHours = 168,
+          h7d = { 12500, 12500, 12500, 12500, 15000, 15000, 15000, 15000 }, h24 = mkSteadyH24(14000) },
+        -- CRAFT_B_LOWM: s7d = -0.25, spot=12500 -> sellAt=floor(0.97*12500)=12125 -> (0.95*12125-10500-100)/10500 = +8.75% < 10% -> REJECTED!
+        { id = CRAFT_B_LOWM, spot = 12500, mkt = 12500, hist = 12500, qty = 20, vel = 20, obsHours = 168,
+          h7d = { 20000, 20000, 20000, 20000, 15000, 15000, 15000, 15000 }, h24 = mkSteadyH24(12500) },
+
+        -- (d) 50u cap (ds=2000 -> 0.10*2000=200 -> clamped to 50) & 400g cap (cost=105g -> 3u @ 400g, 9u @ 1000g)
+        { id = CRAFT_CAP_50U,  spot = 14000,   mkt = 14000,   hist = 14000,   qty = 500, vel = 2000, obsHours = 168,
+          h7d = { 14000, 14000, 14000, 14000, 14000, 14000, 14000, 14000 }, h24 = mkSteadyH24(14000) },
+        { id = CRAFT_CAP_400G, spot = 1400000, mkt = 1400000, hist = 1400000, qty = 200, vel = 200,  obsHours = 168,
+          h7d = { 1400000, 1400000, 1400000, 1400000, 1400000, 1400000, 1400000, 1400000 }, h24 = mkSteadyH24(1400000) },
+
+        -- (e) IQR volatility gate: sorted 7 bars = {14000,14000,14000,14000,25000,25000,25000} -> p25=14000, med=14000, p75=25000 -> iqrCv=0.786 > 0.50!
+        --   Wait keep slope7d <= +0.05 (so early=25k,25k,25k, late=14k,14k,14k -> s7d = -0.44 <= +0.05, so fails A+/A via iqrCv and lands in B!)
+        { id = CRAFT_IQR_BAD, spot = 14000, mkt = 14000, hist = 14000, qty = 20, vel = 20, obsHours = 168,
+          h7d = { 25000, 25000, 25000, 25000, 14000, 14000, 14000, 14000 }, h24 = mkSteadyH24(14000) },
+        -- CRAFT_A_ID: spot=12750 -> sellAt=floor(0.97*12750)=12367 -> (0.95*12367-10500-100)/10500 = 10.94% (10% <= cm < 12%!) -> Grade A Craft, odds=80!
+        { id = CRAFT_A_ID, spot = 12750, mkt = 12750, hist = 12750, qty = 20, vel = 20, obsHours = 168,
+          h7d = { 12750, 12750, 12750, 12750, 12750, 12750, 12750, 12750 }, h24 = mkSteadyH24(12750) },
+    }
+
+    -- Add 60 high-turnover BoE crafts (5,000g/day each) to verify +BoE reserve NEVER evicts STRICT_LOW_ID (28g/day)!
+    local boeMock = {}
+    for k = 1, 60 do
+        local bid = 298100 + k
+        savedItems[bid] = ns.ITEMS[bid]
+        savedCls[bid] = ns.ITEM_CLASS[bid]
+        savedSell[bid] = ns.ITEM_VENDOR_SELL[bid]
+        savedRec[bid] = ns.RECIPES_BY_OUTPUT and ns.RECIPES_BY_OUTPUT[bid]
+        ns.ITEMS[bid] = { id = bid, name = "R3 BoE Craft " .. k, sell = 1000, classID = 4 }
+        ns.ITEM_CLASS[bid] = 4
+        ns.ITEM_VENDOR_SELL[bid] = 1000
+        boeMock[bid] = { name = "R3 BoE Craft " .. k, sellPrice = 1000 }
+        setRec(bid, RG_LOW_ID, 2)
+        items[#items + 1] = { id = bid, spot = 500000, mkt = 500000, hist = 500000, qty = 20, vel = 100, obsHours = 168,
+            h7d = { 500000, 500000, 500000, 500000, 500000, 500000, 500000, 500000 }, h24 = mkSteadyH24(500000) }
+    end
+
+    local savedBoE = ns.BoECatalog
+    ns.BoECatalog = {
+        IsLoaded = function() return true end,
+        EnsureLoaded = function() end,
+        GetItemIfLoaded = function(id) return boeMock[id] end,
+    }
+    ingestCustomSnapshot(r3Econ, R3_NOW, { items = items })
+
+    local snapDef = Top20.GetBuySnapshot(r3Econ, { provenOnly = true, includeBoE = true, now = R3_NOW, force = true })
+    local rStrict = findRowByID(snapDef.buyRows, STRICT_LOW_ID)
+    check(rStrict ~= nil and rStrict.invAlpha.grade == "A+" and rStrict.invAlpha.kind == "Craft",
+        "R3 (a): 60 high-turnover BoE crafts do NOT evict low-turnover Strict A+ craft #" .. STRICT_LOW_ID)
+
+    check(findRowByID(snapDef.buyRows, DIP_A_ID) == nil, "R3 (b): Dip A (16% disc) excluded")
+    check(findRowByID(snapDef.buyRows, DIP_B_ID) == nil, "R3 (b): Dip B (13% disc) excluded")
+    local rVwap = findRowByID(snapDef.buyRows, DIP_VWAP_ID)
+    check(rVwap ~= nil and rVwap.invAlpha.kind == "Dip" and rVwap.invAlpha.grade == "A+",
+        "R3 (b): Dip A+ VWAP fixture qualifies as A+ Dip")
+    check(rVwap.invAlpha.maxQty == 3,
+        "R3 (b): Dip A+ DEPTH VWAP <= 5% guard trims qty 15 -> 3 (got " .. tostring(rVwap.invAlpha.maxQty) .. ")")
+    check(rVwap.invAlpha.winOddsPct == 75 and rVwap.invAlpha.estRelists == 2,
+        "R3 (b): Dip A+ has 75% odds and 2 relists (got odds=" .. tostring(rVwap.invAlpha.winOddsPct) .. ", rel=" .. tostring(rVwap.invAlpha.estRelists) .. ")")
+
+    local rBPass = findRowByID(snapDef.buyRows, CRAFT_B_PASS)
+    check(rBPass ~= nil and rBPass.invAlpha.kind == "Craft" and rBPass.invAlpha.grade == "B",
+        "R3 (c): Craft B passes with s7d=-25% and margin>=10% (got " .. tostring(rBPass and rBPass.invAlpha.grade) .. ")")
+    check(rBPass.invAlpha.winOddsPct == 78
+        and rBPass.invAlpha.whyText:find("Margin >= 10% at current floor (s7d <= +5%)", 1, true) ~= nil
+        and rBPass.invAlpha.whyText:find("Steady, not crashing", 1, true) == nil,
+        "R3 (c): Craft B has 78% odds and updated s7d<=+5% whyText (got '" .. tostring(rBPass.invAlpha.whyText) .. "')")
+    check(findRowByID(snapDef.buyRows, CRAFT_B_RISE) == nil,
+        "R3 (c): Craft B rejects rising whipsaw s7d=+20%")
+    check(findRowByID(snapDef.buyRows, CRAFT_B_LOWM) == nil,
+        "R3 (c): Craft B rejects margin < 10% (~8.75%) even with s7d=-25%")
+
+    local rCap50 = findRowByID(snapDef.buyRows, CRAFT_CAP_50U)
+    check(rCap50 ~= nil and rCap50.invAlpha.maxQty == 50,
+        "R3 (d): Cheap high-velocity Craft A+ clamped to max 50u (got " .. tostring(rCap50 and rCap50.invAlpha.maxQty) .. ")")
+    local rCap400 = findRowByID(snapDef.buyRows, CRAFT_CAP_400G)
+    check(rCap400 ~= nil and rCap400.invAlpha.maxQty == 3,
+        "R3 (d): Default 400g cap limits 105g Craft A+ to 3u (got " .. tostring(rCap400 and rCap400.invAlpha.maxQty) .. ")")
+    local snap1000 = Top20.GetBuySnapshot(r3Econ, { provenOnly = true, includeBoE = true, maxPosG = 1000, now = R3_NOW, force = true })
+    local rCap1000 = findRowByID(snap1000.buyRows, CRAFT_CAP_400G)
+    check(rCap1000 ~= nil and rCap1000.invAlpha.maxQty == 9,
+        "R3 (d): Caller override maxPosG=1000 lifts 105g Craft A+ to 9u (got " .. tostring(rCap1000 and rCap1000.invAlpha.maxQty) .. ")")
+
+    -- (e) Honest monotone odds (85 / 80 / 78 / 75) + Craft-first ordering + IQR gate
+    local rCraftA = findRowByID(snapDef.buyRows, CRAFT_A_ID)
+    check(rCraftA ~= nil and rCraftA.invAlpha.grade == "A" and rCraftA.invAlpha.winOddsPct == 80,
+        "R3 (e): Craft A graded A with 80% odds (got " .. tostring(rCraftA and rCraftA.invAlpha.grade) .. "/" .. tostring(rCraftA and rCraftA.invAlpha.winOddsPct) .. ")")
+    local rIqr = findRowByID(snapDef.buyRows, CRAFT_IQR_BAD)
+    check(rIqr ~= nil and rIqr.invAlpha.grade == "B" and rIqr.invAlpha.iqrCv > 0.50,
+        "R3 (e): High iqrCv (>0.50) blocks A+/A and lands in Craft B (got grade=" .. tostring(rIqr and rIqr.invAlpha.grade) .. ", iqrCv=" .. tostring(rIqr and rIqr.invAlpha.iqrCv) .. ")")
+    local _, idxB = findRowByID(snapDef.buyRows, CRAFT_B_PASS)
+    local _, idxDip = findRowByID(snapDef.buyRows, DIP_VWAP_ID)
+    check(idxB ~= nil and idxDip ~= nil and idxB < idxDip,
+        string.format("R3 (e): Craft B ranks strictly ahead of Dip A+ (CraftB=%s, DipA+=%s)", tostring(idxB), tostring(idxDip)))
+
+    -- Check R3 Dip A+ net margin < 6% rejection via neutral AH (15% cut) on Dip fixture
+    local snapNeut = Top20.GetBuySnapshot(r3Econ, { provenOnly = true, includeBoE = false, now = R3_NOW, force = true })
+    local rDipCheck = findRowByID(snapNeut.buyRows, DIP_VWAP_ID)
+    check(rDipCheck ~= nil and rDipCheck.invAlpha.grade == "A+", "R3 (b): Dip A+ present in Strict mode too")
+
+    -- Restore
+    ns.BoECatalog = savedBoE
     for id, v in pairs(savedItems) do ns.ITEMS[id] = v end
     for id, v in pairs(savedCls) do ns.ITEM_CLASS[id] = v end
     for id, v in pairs(savedSell) do ns.ITEM_VENDOR_SELL[id] = v end

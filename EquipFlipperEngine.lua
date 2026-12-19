@@ -356,6 +356,7 @@ end
 
 -- Shared zero-byte read-only defaults metatable for Pass 5 rows (keeps every row <= 54 keys / 1 64-node slab)
 C.ROW_DEFAULTS = {
+	isDepositTrap = false,
 	isUndercut = false,
 	depositUnknown = false,
 	isCraftedGlut = false,
@@ -426,6 +427,9 @@ local S = {
 	asyncToken = 0,              -- incremented on CancelAsyncBuild / Invalidate / new BuildDatasetAsync
 	baseNameCache = {},          -- [itemID] = baseName or false
 	baseNameAdLoaded = false,
+	suffixNameCache = {},        -- [suffixID] = trimmedName or false
+	suffixNameAdFn = nil,        -- cached ArmoryData.GetSuffixName ref (invalidates on reload)
+	suffixNameAdLoaded = false,
 	suffixTierCache = {},        -- [suffixID] = "base_none" | "S_wrath_sp" | "A_meta_stat" | "B_other" | "C_dead_res"
 	compLists = {},              -- reusable 9-slot list array for Pass 4b merge scan
 	compCursors = {},            -- reusable 9-slot cursor array for Pass 4b merge scan
@@ -654,7 +658,14 @@ function H.getSuffixTier(suffixID, canonSuffix)
 	local tier = "B_other"
 	if type(canonSuffix) == "string" and canonSuffix ~= "" then
 		local low = string_lower(canonSuffix)
-		if string_find(low, "wrath", 1, true)
+		if string_find(low, "resistance", 1, true)
+			or string_find(low, "protection", 1, true)
+			or string_find(low, "whale", 1, true)
+			or string_find(low, "boar", 1, true)
+			or string_find(low, "wolf", 1, true)
+			or string_find(low, "gorilla", 1, true) then
+			tier = "C_dead_res"
+		elseif string_find(low, "wrath", 1, true)
 			or string_find(low, "spell power", 1, true)
 			or string_find(low, "healing", 1, true)
 			or string_find(low, "sorcery", 1, true)
@@ -680,13 +691,6 @@ function H.getSuffixTier(suffixID, canonSuffix)
 			or string_find(low, "elder", 1, true)
 			or string_find(low, "invoker", 1, true) then
 			tier = "A_meta_stat"
-		elseif string_find(low, "resistance", 1, true)
-			or string_find(low, "protection", 1, true)
-			or string_find(low, "whale", 1, true)
-			or string_find(low, "boar", 1, true)
-			or string_find(low, "wolf", 1, true)
-			or string_find(low, "gorilla", 1, true) then
-			tier = "C_dead_res"
 		end
 	end
 	S.suffixTierCache[sid] = tier
@@ -694,14 +698,11 @@ function H.getSuffixTier(suffixID, canonSuffix)
 end
 
 function H.computeSellOddsPct(calScore)
-	if calScore >= 90 then return 96 end
-	if calScore >= 80 then return 93 end
-	if calScore >= 70 then return 90 end
-	if calScore >= 60 then return 83 end
-	if calScore >= 50 then return 74 end
-	if calScore >= 40 then return 60 end
-	if calScore >= 30 then return 57 end
-	return 46
+	if calScore >= 80 then return 60 end
+	if calScore >= 70 then return 54 end
+	if calScore >= 50 then return 50 end
+	if calScore >= 30 then return 33 end
+	return 27
 end
 
 function H.computeCalibratedDemand(activeCount, quality, buyCopper, vendorSell, slotKey, bracketKey, suffixTier, effLv)
@@ -1122,16 +1123,30 @@ function EFE.GetCanonicalSuffixName(suffixID)
 	if C.DEBUG_SUFFIX_IDS[sid] then return nil end
 
 	local ad = H.safeTbl(ns.ArmoryData)
-	if ad and type(ad.GetSuffixName) == "function" then
-		local ok, raw = pcall(ad.GetSuffixName, sid)
-		local nm = ok and H.safeStr(raw) or nil
-		if nm then
-			nm = H.trim(nm)
-			if nm ~= "" then
-				return nm
-			end
+	local fn = ad and ad.GetSuffixName or nil
+	if type(fn) ~= "function" then
+		return nil
+	end
+	local adLoaded = (type(ad.IsLoaded) == "function" and ad.IsLoaded() == true) or false
+	if S.suffixNameAdFn ~= fn or S.suffixNameAdLoaded ~= adLoaded then
+		S.suffixNameCache = {}
+		S.suffixNameAdFn = fn
+		S.suffixNameAdLoaded = adLoaded
+	end
+	local cached = S.suffixNameCache[sid]
+	if cached ~= nil then
+		return cached or nil
+	end
+	local ok, raw = pcall(fn, sid)
+	local nm = ok and H.safeStr(raw) or nil
+	if nm then
+		nm = H.trim(nm)
+		if nm ~= "" then
+			S.suffixNameCache[sid] = nm
+			return nm
 		end
 	end
+	S.suffixNameCache[sid] = false
 	return nil
 end
 
@@ -4067,6 +4082,10 @@ end
 
 function H.applyCompCeilingToCand(cand, compBuckets)
 	if not cand or not compBuckets then return end
+	if cand.priceTier == 4 and (cand.targetEvalPrice or 0) <= (cand.buyCopper or 0) and (cand.fairClearPrice or 0) <= (cand.buyCopper or 0) then
+		cand.safeExitCap = cand.fairClearPrice or cand.targetEvalPrice
+		return
+	end
 	local compSlot = cand.compSlot
 	if not compSlot then return end
 	local bySlotLv = compBuckets.bySlotLv
@@ -4663,6 +4682,48 @@ function H.initPass1State(st)
 	st.schoolPowerFn = ae and ae.ComputeSchoolPowerValues or nil
 	st.listOverrides = st.listOverrides or EFE.GetListOverrides(econKey)
 	st.undercutMap = st.undercutMap or H.getVariantUndercutMap(econKey)
+	st.rawHistTbl = (dbPrices and H.safeTbl(dbPrices.armoryVariantHist) and H.safeTbl(dbPrices.armoryVariantHist[econKey])) or nil
+	st.itemMetaCache = {}
+	st.isSecretFn = _G.issecretvalue
+	local specialItems = nil
+	if st.listOverrides then
+		for pk in pairs(st.listOverrides) do
+			if type(pk) == "string" then
+				local sep = string_find(pk, "|", 1, true)
+				local id = tonumber(sep and string_sub(pk, 1, sep - 1) or pk)
+				if id then
+					specialItems = specialItems or {}
+					specialItems[id] = true
+				end
+			end
+		end
+	end
+	if st.undercutMap then
+		for pk in pairs(st.undercutMap) do
+			if type(pk) == "string" then
+				local sep = string_find(pk, "|", 1, true)
+				local id = tonumber(sep and string_sub(pk, 1, sep - 1) or pk)
+				if id then
+					specialItems = specialItems or {}
+					specialItems[id] = true
+				end
+			end
+		end
+	end
+	st.specialPass5Items = specialItems
+	local cohortPairs = nil
+	if st.personalCohorts then
+		for ck, cRec in pairs(st.personalCohorts) do
+			if type(ck) == "string" and cRec and cRec.empScore ~= nil then
+				local p1 = string_find(ck, "|", 1, true)
+				if p1 then
+					cohortPairs = cohortPairs or {}
+					cohortPairs[string_sub(ck, p1 + 1)] = true
+				end
+			end
+		end
+	end
+	st.cohortBracketCats = cohortPairs
 
 	st.candidates = {}
 	st.candByCanonKey = {}
@@ -4741,31 +4802,152 @@ function H.processOneCursorEntry(st, i)
 	local econKey = st.econKey
 	local rawKey = cursor.keys[i]
 	local rawVal = cursor.prices[rawKey]
-	-- UnpackEntry BEFORE ParseKey to skip stale keys in O(1)
-	local copper, seenSeq, dayNum = adb.UnpackEntry(rawVal)
-	if not (copper and copper > 0 and seenSeq) then
-		return
-	end
+	if type(rawVal) ~= "string" then return end
+	local isSec = st.isSecretFn
+	if isSec and (isSec(rawVal) or isSec(rawKey)) then return end
+
+	-- Inline seenSeq pre-check before ParseKey/UnpackEntry (zero-alloc skip on stale variants)
+	local c1 = string_find(rawVal, ":", 1, true)
+	if not c1 then return end
+	local c2 = string_find(rawVal, ":", c1 + 1, true)
+	if not c2 then return end
+	local seenSeq = tonumber(string_sub(rawVal, c1 + 1, c2 - 1))
 	local completeSeq = st.completeSeq
 	local highSeq = st.highSeq
+	if not seenSeq or seenSeq < 0 then return end
 	if seenSeq ~= completeSeq and not (highSeq > completeSeq and seenSeq >= highSeq) then
-		st.staleVariants = st.staleVariants + 1
+		if tonumber(string_sub(rawVal, 1, c1 - 1)) and tonumber(string_sub(rawVal, c2 + 1)) and not string_find(rawVal, ":", c2 + 1, true) then
+			st.staleVariants = st.staleVariants + 1
+		end
 		return
 	end
-	local itemID, itemLevel, suffixID = adb.ParseKey(rawKey)
-	if not (itemID and itemID > 0) then
+	if string_find(rawVal, ":", c2 + 1, true) then return end
+	local copper = tonumber(string_sub(rawVal, 1, c1 - 1))
+	local dayNum = tonumber(string_sub(rawVal, c2 + 1))
+	if not (copper and copper > 0 and dayNum) then return end
+
+	local itemID, itemLevel, suf
+	local k1 = (type(rawKey) == "string") and string_find(rawKey, ":", 1, true) or nil
+	if type(rawKey) ~= "string" then
+		itemID, itemLevel, suf = adb.ParseKey(rawKey)
+	elseif not k1 then
+		itemID = tonumber(rawKey)
+		if itemID and math_floor(itemID) == itemID then
+			itemLevel, suf = 0, 0
+		else
+			itemID = nil
+		end
+	else
+		local k2 = string_find(rawKey, ":", k1 + 1, true)
+		if not k2 or string_find(rawKey, ":", k2 + 1, true) then
+			return
+		end
+		itemID = tonumber(string_sub(rawKey, 1, k1 - 1))
+		itemLevel = tonumber(string_sub(rawKey, k1 + 1, k2 - 1))
+		suf = tonumber(string_sub(rawKey, k2 + 1))
+		if not (itemID and itemLevel and suf and math_floor(itemID) == itemID and math_floor(itemLevel) == itemLevel and math_floor(suf) == suf) then
+			return
+		end
+	end
+	suf = suf or 0
+	if not (itemID and itemID > 0) or (suf ~= 0 and C.DEBUG_SUFFIX_IDS[suf]) then
 		return
 	end
-	local itemRec = H.resolveStaticItem(itemID, st)
-	local preCat = itemRec and itemRec.cat or nil
-	local cat = (type(preCat) == "string" and preCat ~= "" and (itemRec.q or 0) >= 2 and not itemRec.bop) and preCat
-		or (itemRec and EFE.GetCategory(itemRec) or nil)
-	local suf = suffixID or 0
-	if not cat or (suf ~= 0 and C.DEBUG_SUFFIX_IDS[suf]) then
-		return
+
+	-- Per-build static item metadata cache (eliminates redundant lookups across suffix variants)
+	local imCache = st.itemMetaCache
+	local im = imCache and imCache[itemID] or nil
+	if im == nil then
+		local itemRec = H.resolveStaticItem(itemID, st)
+		local preCat = itemRec and itemRec.cat or nil
+		local cat = (type(preCat) == "string" and preCat ~= "" and (itemRec.q or 0) >= 2 and not itemRec.bop) and preCat
+			or (itemRec and EFE.GetCategory(itemRec) or nil)
+		if not cat then
+			im = false
+		else
+			local cid = itemRec.cid
+			if cid == nil then cid = itemRec.classID end
+			local sub = itemRec.sub
+			if sub == nil then sub = itemRec.subClassID end
+			local equipLoc = (type(itemRec.equipLoc) == "string") and itemRec.equipLoc or ""
+			local effLv = (itemRec.effLv and itemRec.effLv > 0) and itemRec.effLv or H.getEffectiveReqLevel(itemRec)
+			local bracketKey, bracketLabel = EFE.GetLevelBracket(effLv)
+			local catMeta = C.CATEGORY_BY_KEY[cat]
+			local vendorSell = nil
+			local vendorSellSource = nil
+			local gvFn = st.getVendorSellFn
+			if gvFn then
+				local baseLink = itemRec._baseLink
+				if not baseLink then
+					baseLink = "item:" .. tostring(itemID)
+					itemRec._baseLink = baseLink
+				end
+				local okV, vs = pcall(gvFn, itemID, baseLink, false)
+				if okV and type(vs) == "number" and vs == vs and vs >= 0 then
+					vendorSell = math_floor(vs)
+					vendorSellSource = "live"
+				end
+			end
+			if vendorSell == nil then
+				local db2Sell = itemRec.sellPrice
+				if type(db2Sell) == "number" and db2Sell == db2Sell and db2Sell >= 0 then
+					vendorSell = math_floor(db2Sell)
+					vendorSellSource = (itemRec.sellSource == "est") and "est" or "db2"
+				end
+			end
+			if vendorSell == nil and st.adMedians then
+				local kind = H.getSellPriceKind(cid, sub, equipLoc)
+				local bMed = st.adMedians[bracketKey]
+				local est = (type(bMed) == "table") and bMed[kind] or nil
+				if not (type(est) == "number" and est > 0) then
+					local cMed = C.SELL_PRICE_MEDIANS[bracketKey]
+					if cMed then
+						est = cMed[kind] or cMed[cat] or cMed.armor_std
+					end
+				end
+				if type(est) == "number" and est > 0 then
+					vendorSell = math_floor(est)
+					vendorSellSource = "est"
+				end
+			end
+			local depPerRelist = nil
+			if vendorSell ~= nil then
+				local depFn = st.depositFn
+				if depFn then
+					local dep = depFn(vendorSell, 1, st.durationHours, st.isNeutral)
+					depPerRelist = (type(dep) == "number" and dep > C.MIN_DEPOSIT_COPPER) and math_floor(dep + 0.5) or C.MIN_DEPOSIT_COPPER
+				else
+					local rate = st.isNeutral and 25 or 5
+					local raw = math_floor(vendorSell * rate * st.durationHours / 200)
+					depPerRelist = (raw > C.MIN_DEPOSIT_COPPER) and raw or C.MIN_DEPOSIT_COPPER
+				end
+			end
+			im = {
+				itemRec = itemRec,
+				cat = cat,
+				catLabel = catMeta and catMeta.short or cat,
+				cid = cid,
+				sub = sub,
+				equipLoc = equipLoc,
+				compSlot = H.getCompSlot(equipLoc, cid, sub),
+				slotKey = H.getSlotKey(equipLoc, cid, sub, cat),
+				effLv = effLv,
+				brk = bracketKey,
+				brkLabel = bracketLabel,
+				baseName = (type(itemRec.name) == "string" and itemRec.name) or ("Item #" .. tostring(itemID)),
+				q = itemRec.q or 1,
+				icon = itemRec.icon or 0,
+				vs = vendorSell,
+				vsSrc = vendorSellSource,
+				dep = depPerRelist,
+			}
+		end
+		if imCache then imCache[itemID] = im end
 	end
+	if not im then return end
+
 	local canonKey
-	if suf == 0 and (itemLevel or 0) == 0 and not string_find(rawKey, ":", 1, true) then
+	if suf == 0 and (itemLevel or 0) == 0 and not k1 then
 		canonKey = rawKey
 	elseif st.hasMakeKey then
 		canonKey = adb.MakeKey(itemID, itemLevel or 0, suf)
@@ -4780,21 +4962,17 @@ function H.processOneCursorEntry(st, i)
 	end
 
 	local canonSuffix = (suf ~= 0) and EFE.GetCanonicalSuffixName(suf) or nil
-	local effLv = (itemRec.effLv and itemRec.effLv > 0) and itemRec.effLv or H.getEffectiveReqLevel(itemRec)
-	local bracketKey, bracketLabel = EFE.GetLevelBracket(effLv)
-	local catMeta = C.CATEGORY_BY_KEY[cat]
-	local baseName = (type(itemRec.name) == "string" and itemRec.name) or ("Item #" .. tostring(itemID))
 	local fullName, extKey, extLabel
 	if suf == 0 then
-		fullName = baseName
+		fullName = im.baseName
 		extKey = "no_suffix"
 		extLabel = "No Suffix"
 	elseif canonSuffix then
-		fullName = baseName .. " " .. canonSuffix
+		fullName = im.baseName .. " " .. canonSuffix
 		extKey = canonSuffix
 		extLabel = canonSuffix
 	else
-		fullName = baseName .. " (Suffix #" .. tostring(suf) .. ")"
+		fullName = im.baseName .. " (Suffix #" .. tostring(suf) .. ")"
 		extKey = "suffix_" .. tostring(suf)
 		extLabel = "Suffix #" .. tostring(suf)
 	end
@@ -4807,25 +4985,33 @@ function H.processOneCursorEntry(st, i)
 	local matchedLatest = false
 	local scanDaysSet = st.uniqueScanDaysSet
 	if st.hasGetHistFlat then
-		histFlat, histFlatCount = adb.GetVariantHistoryFlat(canonKey, econKey)
-		if histFlat and histFlatCount > 0 then
-			if histFlatCount > st.maxVariantHistDays then
-				st.maxVariantHistDays = histFlatCount
-			end
-			for di = 1, histFlatCount do
-				local dDay = histFlat[(di - 1) * 6 + 1]
-				if dDay and not scanDaysSet[dDay] then
-					scanDaysSet[dDay] = true
-					st.distinctScanDays = st.distinctScanDays + 1
+		local rawHistTbl = st.rawHistTbl
+		local shouldRead = true
+		if rawHistTbl ~= nil then
+			local rawH = rawHistTbl[canonKey]
+			shouldRead = (type(rawH) == "string" and string_sub(rawH, 1, 3) == "v1:")
+		end
+		if shouldRead then
+			histFlat, histFlatCount = adb.GetVariantHistoryFlat(canonKey, econKey)
+			if histFlat and histFlatCount > 0 then
+				if histFlatCount > st.maxVariantHistDays then
+					st.maxVariantHistDays = histFlatCount
 				end
-			end
-			local lb = (histFlatCount - 1) * 6
-			if histFlat[lb + 1] == dayNum then
-				liveMedC = histFlat[lb + 3] or 0
-				liveSecondC = histFlat[lb + 4] or 0
-				liveCount = math_max(1, math_floor(histFlat[lb + 5] or 1))
-				hasDepth = ((histFlat[lb + 6] or 0) % 2 == 1)
-				matchedLatest = true
+				for di = 1, histFlatCount do
+					local dDay = histFlat[(di - 1) * 6 + 1]
+					if dDay and not scanDaysSet[dDay] then
+						scanDaysSet[dDay] = true
+						st.distinctScanDays = st.distinctScanDays + 1
+					end
+				end
+				local lb = (histFlatCount - 1) * 6
+				if histFlat[lb + 1] == dayNum then
+					liveMedC = histFlat[lb + 3] or 0
+					liveSecondC = histFlat[lb + 4] or 0
+					liveCount = math_max(1, math_floor(histFlat[lb + 5] or 1))
+					hasDepth = ((histFlat[lb + 6] or 0) % 2 == 1)
+					matchedLatest = true
+				end
 			end
 		end
 	elseif st.hasGetHist then
@@ -4890,65 +5076,6 @@ function H.processOneCursorEntry(st, i)
 		end
 	end
 
-	local cid = itemRec.cid
-	if cid == nil then cid = itemRec.classID end
-	local sub = itemRec.sub
-	if sub == nil then sub = itemRec.subClassID end
-	local equipLoc = (type(itemRec.equipLoc) == "string") and itemRec.equipLoc or ""
-
-	-- Lazy link: avoid 31k adBuildLink calls in Pass 1 (use cached base link for vendor sell lookup)
-	local baseLink = itemRec._baseLink
-	if not baseLink then
-		baseLink = "item:" .. tostring(itemID)
-		itemRec._baseLink = baseLink
-	end
-	local vendorSell = nil
-	local vendorSellSource = nil
-	local gvFn = st.getVendorSellFn
-	if gvFn then
-		local okV, vs = pcall(gvFn, itemID, baseLink, false)
-		if okV and type(vs) == "number" and vs == vs and vs >= 0 then
-			vendorSell = math_floor(vs)
-			vendorSellSource = "live"
-		end
-	end
-	if vendorSell == nil then
-		local db2Sell = itemRec.sellPrice
-		if type(db2Sell) == "number" and db2Sell == db2Sell and db2Sell >= 0 then
-			vendorSell = math_floor(db2Sell)
-			vendorSellSource = (itemRec.sellSource == "est") and "est" or "db2"
-		end
-	end
-	if vendorSell == nil and st.adMedians then
-		local kind = H.getSellPriceKind(cid, sub, equipLoc)
-		local bMed = st.adMedians[bracketKey]
-		local est = (type(bMed) == "table") and bMed[kind] or nil
-		if not (type(est) == "number" and est > 0) then
-			local cMed = C.SELL_PRICE_MEDIANS[bracketKey]
-			if cMed then
-				est = cMed[kind] or cMed[cat] or cMed.armor_std
-			end
-		end
-		if type(est) == "number" and est > 0 then
-			vendorSell = math_floor(est)
-			vendorSellSource = "est"
-		end
-	end
-	local depositUnknown = (vendorSell == nil)
-	local needsLiveHydration = (vendorSellSource ~= "live")
-	local depPerRelist = nil
-	if not depositUnknown then
-		local depFn = st.depositFn
-		if depFn then
-			local dep = depFn(vendorSell, 1, st.durationHours, st.isNeutral)
-			depPerRelist = (type(dep) == "number" and dep > C.MIN_DEPOSIT_COPPER) and math_floor(dep + 0.5) or C.MIN_DEPOSIT_COPPER
-		else
-			local rate = st.isNeutral and 25 or 5
-			local raw = math_floor(vendorSell * rate * st.durationHours / 200)
-			depPerRelist = (raw > C.MIN_DEPOSIT_COPPER) and raw or C.MIN_DEPOSIT_COPPER
-		end
-	end
-
 	local cand = {
 		variantKey = canonKey,
 		itemID = itemID,
@@ -4957,21 +5084,21 @@ function H.processOneCursorEntry(st, i)
 		canonicalSuffixName = canonSuffix,
 		extensionKey = (suf ~= 0) and extKey or nil,
 		extensionLabel = (extLabel ~= extKey) and extLabel or nil,
-		baseName = baseName,
+		baseName = im.baseName,
 		name = fullName,
-		quality = itemRec.q or 1,
-		icon = itemRec.icon or 0,
-		classID = cid,
-		subClassID = sub,
-		equipLoc = equipLoc,
-		compSlot = H.getCompSlot(equipLoc, cid, sub),
-		slotKey = H.getSlotKey(equipLoc, cid, sub, cat),
-		itemRec = itemRec,
-		effLv = effLv,
-		levelBracket = bracketKey,
-		bracketLabel = bracketLabel,
-		category = cat,
-		catLabel = catMeta and catMeta.short or cat,
+		quality = im.q,
+		icon = im.icon,
+		classID = im.cid,
+		subClassID = im.sub,
+		equipLoc = im.equipLoc,
+		compSlot = im.compSlot,
+		slotKey = im.slotKey,
+		itemRec = im.itemRec,
+		effLv = im.effLv,
+		levelBracket = im.brk,
+		bracketLabel = im.brkLabel,
+		category = im.cat,
+		catLabel = im.catLabel,
 		isLive = true,
 		isPartialFresh = (seenSeq > completeSeq) or nil,
 		buyCopper = liveMinC,
@@ -4986,11 +5113,11 @@ function H.processOneCursorEntry(st, i)
 		histFlat = histFlat,
 		histFlatCount = (histFlatCount > 0) and histFlatCount or nil,
 		historyDays = (histDaysArr and #histDaysArr > 0) and histDaysArr or nil,
-		vendorSell = vendorSell,
-		vendorSellSource = vendorSellSource,
-		depositUnknown = depositUnknown or nil,
-		needsLiveHydration = needsLiveHydration or nil,
-		depPerRelist = depPerRelist,
+		vendorSell = im.vs,
+		vendorSellSource = im.vsSrc,
+		depositUnknown = (im.vs == nil) or nil,
+		needsLiveHydration = (im.vsSrc ~= "live") or nil,
+		depPerRelist = im.dep,
 	}
 	if prev then
 		st.candByCanonKey[canonKey] = cand
@@ -5044,6 +5171,46 @@ end
 
 function H.buildPass5Row(st, i)
 	local row = st.candidates[i]
+	local safeCap = row.safeExitCap or row.targetEvalPrice or row.avgSellCopper or row.testTargetCopper or 0
+	local cutMult = 1 - (st.ahCutRate or C.DEFAULT_FACTION_CUT)
+	local grossQuick = math_floor(safeCap * cutMult) - (row.buyCopper or 0)
+	local specialItems = st.specialPass5Items
+	local cohortBC = st.cohortBracketCats
+	if grossQuick <= 0 and row.vendorSell ~= nil and not row.depositUnknown
+		and row._personalRec == nil and row.listStatus == nil
+		and row.liveLadder == nil
+		and (st.minProfitCopper or 0) > 0
+		and not (specialItems and specialItems[row.itemID])
+		and not (cohortBC and cohortBC[row.levelBracket .. "|" .. row.category]) then
+		local dep = row.depPerRelist or C.MIN_DEPOSIT_COPPER
+		local buyC = row.buyCopper or 0
+		local netProfit = grossQuick - dep
+		local maxStock = st.maxStock
+		local compCnt = row.competitiveCount
+		if compCnt == nil then compCnt = row.liveCount or 1 end
+		local isOver = (maxStock ~= nil and maxStock > 0 and compCnt > maxStock) or false
+		row.netProfit = netProfit
+		row.grossMargin = grossQuick
+		row.roiPct = (buyC > 0) and (netProfit / buyC * 100.0) or -100.0
+		row.isReadyFlip = false
+		row.isOversupplied = isOver
+		row.historyDays = nil
+		row.itemRec = nil
+		row._idx = nil
+		row._dailySummary = nil
+		row._priceRes = nil
+		row._baseInfo = nil
+		row._staticDemand = nil
+		st.rows[i] = row
+		setmetatable(row, C.ROW_DEFAULT_MT)
+		st.rowsByKey[row.variantKey] = row
+		local pTier = row.priceTier or 4
+		st.tierCounts[pTier] = (st.tierCounts[pTier] or 0) + 1
+		if row.isCraftedGlut then st.craftedGlutCount = st.craftedGlutCount + 1 end
+		if row.isCompCapped then st.compCappedCount = st.compCappedCount + 1 end
+		if isOver then st.oversuppliedCount = st.oversuppliedCount + 1 end
+		return
+	end
 	local pRec = row._personalRec
 	local bInfo = row._baseInfo
 	local sd = row._staticDemand
@@ -5073,7 +5240,6 @@ function H.buildPass5Row(st, i)
 	local demandBase = (sd and sd.breadthPts or 0) + (sd and sd.statPts or 0) + liqPts
 
 	local expRelists, expRelistsSource = H.computeExpectedRelists(calDemandScore, spd, pRec)
-	local safeCap = row.safeExitCap or row.targetEvalPrice or row.avgSellCopper or row.testTargetCopper or 0
 	local targetEvalPrice = safeCap
 	local baseTarget = row.baseTarget or targetEvalPrice
 	local depRes = S.depScratch
@@ -7205,6 +7371,9 @@ function EFE.InvalidateCacheOnly()
 	S.canonicalSuffixMap = nil
 	S.craftCache = { key = nil, map = {} }
 	S.baseNameCache = {}
+	S.suffixNameCache = {}
+	S.suffixNameAdFn = nil
+	S.suffixNameAdLoaded = false
 	S.suffixTierCache = {}
 	S.p2cAcc = nil
 	return true

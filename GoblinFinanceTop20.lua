@@ -37,6 +37,10 @@ local SCRATCH = {
     invLate = {},
     invEarly = {},
     invSeenDays = {},
+    invStage1Dips = {},
+    invStage1StrictCrafts = {},
+    invStage1BoeCrafts = {},
+    invStage1 = {},
 }
 
 local H = {}
@@ -715,14 +719,11 @@ function H.computeInvAlphaStats(id, econKey, spotC, spotQty, suppressed, velObsH
     end
 
     local take = min(7, nDays)
-    local med7dC, p75_7dC, med72hC, slope7d, cv7d = nil, nil, nil, nil, nil
+    local med7dC, p25_7dC, p75_7dC, med72hC, slope7d, iqrCv = nil, nil, nil, nil, nil, nil
     if take >= 1 then
         local asc = SCRATCH.invAsc
-        local sum = 0.0
         for i = 1, take do
-            local p = daily[i].p
-            asc[i] = p
-            sum = sum + p
+            asc[i] = daily[i].p
         end
         local trimA = take + 1
         while asc[trimA] ~= nil do
@@ -731,18 +732,13 @@ function H.computeInvAlphaStats(id, econKey, spotC, spotQty, suppressed, velObsH
         end
         if take > 1 then tsort(asc) end
         med7dC = H.percentileSorted(asc, take, 0.50)
+        p25_7dC = H.percentileSorted(asc, take, 0.25)
         p75_7dC = H.percentileSorted(asc, take, 0.75)
 
-        local mean = sum / take
-        if mean > 0 and take >= 2 then
-            local varSum = 0.0
-            for i = 1, take do
-                local diff = asc[i] - mean
-                varSum = varSum + (diff * diff)
-            end
-            cv7d = math.sqrt(varSum / take) / mean
+        if med7dC and med7dC > 0 and p25_7dC and p75_7dC and take >= 2 then
+            iqrCv = max(0.0, (p75_7dC - p25_7dC) / med7dC)
         else
-            cv7d = 0.0
+            iqrCv = 0.0
         end
 
         -- Phase A blueprint proxy: med_72h from the last 3 daily bars in HIST7D/ahDaily
@@ -778,12 +774,14 @@ function H.computeInvAlphaStats(id, econKey, spotC, spotQty, suppressed, velObsH
         nDays = nDays,
         histHours7d = histHours7d,
         med7dC = med7dC,
+        p25_7dC = p25_7dC,
         p75_7dC = p75_7dC,
         med72hC = med72hC,
         med24hC = nil,
         slope7d = slope7d,
         slope72h = slope7d,
-        cv7d = cv7d,
+        iqrCv = iqrCv,
+        cv7d = iqrCv,
         qtyRatio = 1.0,
         _hqLoaded = false,
     }
@@ -889,18 +887,134 @@ function H.invGradeRank(grade)
     return 0
 end
 
-function H.invOddsPct(grade)
-    if grade == "A+" then return 97
-    elseif grade == "A" then return 95
-    elseif grade == "B" then return 92
+function H.invOddsPct(grade, kind)
+    if kind == "Dip" then
+        if grade == "A+" then return 75 end
+        return 0
+    end
+    if grade == "A+" then return 85
+    elseif grade == "A" then return 80
+    elseif grade == "B" then return 78
     end
     return 0
+end
+
+function H.trimQtyByDepthVwap(id, econKey, maxQty, maxMult, suppressed)
+    if maxQty < 1 then return 0 end
+    if suppressed or not (ns.Pricing and type(ns.Pricing.GetItemSnapshotDepth) == "function") then
+        return maxQty
+    end
+    local okD, depth = pcall(ns.Pricing.GetItemSnapshotDepth, id, econKey, true)
+    if not okD or type(depth) ~= "table" or #depth == 0 then
+        return maxQty
+    end
+    local firstRung = depth[1]
+    local minP = type(firstRung) == "table" and H.safeNum(firstRung.price, nil) or nil
+    if not minP or minP <= 0 then
+        return maxQty
+    end
+    local maxVwap = minP * (maxMult or 1.05)
+    local okQ = 0
+    local rem = maxQty
+    local tot = 0.0
+    for j = 1, #depth do
+        local rung = depth[j]
+        if type(rung) == "table" then
+            local p = H.safeNum(rung.price, nil)
+            local rq = floor((H.safeNum(rung.qty, 0) or 0) + 0.5)
+            if p and p > 0 and rq > 0 then
+                local take = min(rem, rq)
+                if p <= maxVwap then
+                    tot = tot + p * take
+                    okQ = okQ + take
+                    rem = rem - take
+                else
+                    local slack = maxVwap * okQ - tot
+                    local k = 0
+                    if slack >= 0 then
+                        k = floor(slack / (p - maxVwap))
+                        if k > take then k = take end
+                        while k > 0 and (tot + k * p) > (maxVwap * (okQ + k)) do
+                            k = k - 1
+                        end
+                    end
+                    okQ = okQ + k
+                    tot = tot + k * p
+                    break
+                end
+                if rem <= 0 then break end
+            end
+        end
+    end
+    return okQ
+end
+
+function H.clampCraftQtyByReagentDepth(id, econKey, maxQty, recipesByOut, craft, suppressed)
+    if maxQty < 1 or suppressed or not recipesByOut then return maxQty end
+    if not (ns.Pricing and type(ns.Pricing.GetItemSnapshotDepth) == "function") then
+        return maxQty
+    end
+    local entry = recipesByOut[id]
+    if type(entry) ~= "table" then return maxQty end
+    local rec = nil
+    if entry.reagents then
+        rec = entry
+    else
+        local wantName = type(craft) == "table" and craft.recipeName or nil
+        for i = 1, #entry do
+            local r = entry[i]
+            if type(r) == "table" and not r.isEnchant and type(r.reagents) == "table" and #r.reagents > 0 then
+                local cdSec = H.safeNum(r.cd, 0) or 0
+                local rnm = tostring(r.name or "")
+                if cdSec <= 0 and rnm:find("Transmute:", 1, true) ~= 1 then
+                    if wantName and rnm == wantName then
+                        rec = r
+                        break
+                    elseif not rec then
+                        rec = r
+                    end
+                end
+            end
+        end
+    end
+    if not rec or type(rec.reagents) ~= "table" then return maxQty end
+    local yields = max(1, H.safeNum(rec.yield or rec.yieldMin or rec.numMade, 1) or 1)
+    local vendTbl = type(ns.VENDOR_REAGENTS) == "table" and ns.VENDOR_REAGENTS or nil
+    local capped = maxQty
+    for i = 1, #rec.reagents do
+        local rg = rec.reagents[i]
+        if type(rg) == "table" then
+            local rgID = H.posInt(rg.itemID or rg.id or rg[1])
+            local reqQty = H.safeNum(rg.qty or rg.count or rg[2], 1) or 1
+            if rgID and reqQty > 0 and not (vendTbl and type(vendTbl[rgID]) == "number" and vendTbl[rgID] > 0) then
+                local okD, depth = pcall(ns.Pricing.GetItemSnapshotDepth, rgID, econKey, true)
+                if okD and type(depth) == "table" and #depth > 0 then
+                    local sumQ = 0
+                    for j = 1, #depth do
+                        local rung = depth[j]
+                        if type(rung) == "table" then
+                            local rq = H.safeNum(rung.qty, 0) or 0
+                            if rq > 0 then sumQ = sumQ + rq end
+                        end
+                    end
+                    if sumQ > 0 then
+                        local availCrafts = floor(((sumQ * 0.5) / reqQty) * yields)
+                        if availCrafts < capped then
+                            capped = availCrafts
+                        end
+                        if capped < 1 then return 0 end
+                    end
+                end
+            end
+        end
+    end
+    return capped
 end
 
 function H.buildInvAlphaWhyLines(ia)
     local lines = {}
     if ia.kind == "Dip" then
-        lines[#lines + 1] = format("Dip -%.0f%% below 72h/p75 anchor (%s vs %s)",
+        lines[#lines + 1] = format("Dip -%.0f%% below 72h/p75 anchor (%s vs %s) | DEPTH VWAP <= 5%%",
             H.roundClean(ia.discAnchorPct or 0, 0),
             H.fmtPriceG(ia.buyAtG or 0),
             H.fmtPriceG(ia.anchorG or 0))
@@ -912,15 +1026,20 @@ function H.buildInvAlphaWhyLines(ia)
     local s72 = H.roundClean(ia.slope72hPct or 0, 0)
     local s7Sign = (s7 > 0) and "+" or ""
     local s72Sign = (s72 > 0) and "+" or ""
-    lines[#lines + 1] = format("Trend: %s%.0f%% (7d) | %s%.0f%% (72h) -- steady, not crashing or spiking",
-        s7Sign, s7, s72Sign, s72)
-    lines[#lines + 1] = format("Sales: %.0f/day | Supply: %.1fx avg -- fills in ~%dh",
+    if ia.kind == "Craft" and ia.grade == "B" then
+        lines[#lines + 1] = format("Trend: %s%.0f%% (7d) | Margin >= 10%% at current floor (s7d <= +5%%)",
+            s7Sign, s7)
+    else
+        lines[#lines + 1] = format("Trend: %s%.0f%% (7d) | %s%.0f%% (72h) -- steady, not crashing or spiking",
+            s7Sign, s7, s72Sign, s72)
+    end
+    lines[#lines + 1] = format("Sales: %.0f/day | Supply: %.1fx avg -- fills in ~%dh (stop 72h)",
         H.roundClean(ia.dailySold or 0, 0),
         H.roundClean(ia.qtyRatio or 1.0, 1),
         ia.estHoldH or 10)
     local depCapPct = (ia.kind == "Craft") and 3 or 2
-    lines[#lines + 1] = format("Deposit: %.1f%% of buy per 8h (safe, cap %d%%) | Excluded: CD/Writ/BoP/NPC",
-        H.roundClean(ia.depPct or 0, 1), depCapPct)
+    lines[#lines + 1] = format("Deposit: %.1f%% of buy per 8h (x%d relist, cap %d%%) | Max 50u / %dg cap",
+        H.roundClean(ia.depPct or 0, 1), ia.estRelists or 1, depCapPct, floor((ia.maxPosG or 400) + 0.5))
     lines[#lines + 1] = "Tip: Best buy 22:00-02:00 CET (Sat/Sun); sell 10:00-13:00 CET (Wed/Thu)"
     return lines
 end
@@ -936,7 +1055,7 @@ function H.evaluateInvAlpha(c, gfm, modeOpts)
     local econKey = modeOpts.econKey
     local isNeutral = (modeOpts.isNeutral == true)
     local ahNet = H.safeNum(modeOpts.ahNet, nil) or 0.95
-    local maxPosG = H.safeNum(modeOpts.maxPosG, nil) or 1000.0
+    local maxPosG = H.safeNum(modeOpts.maxPosG, nil) or 400.0
     local includeBoE = (modeOpts.includeBoE == true)
     local suppressed = (modeOpts.suppressed == true)
     local recipesByOut = type(ns.RECIPES_BY_OUTPUT) == "table" and ns.RECIPES_BY_OUTPUT or nil
@@ -954,7 +1073,7 @@ function H.evaluateInvAlpha(c, gfm, modeOpts)
     local s7d = stats.slope7d
     local s72h = stats.slope72h
     local qr = stats.qtyRatio or 1.0
-    local cv7d = stats.cv7d
+    local iqrCv = (stats.iqrCv ~= nil) and stats.iqrCv or stats.cv7d
     local dailySold = H.safeNum(c.estDailySold, 0) or 0
     local histH = stats.histHours7d or 0
     local spotG = spotC / 10000.0
@@ -966,12 +1085,14 @@ function H.evaluateInvAlpha(c, gfm, modeOpts)
         return nil
     end
 
-    -- Track 1: Dip Mean-Reversion (V4 A+ No-fup: omits floor_up_frac_72h per blueprint Section 6.1)
+    -- Track 1: Dip Mean-Reversion (R3: A+ ONLY with HIST24 crash guard, multi-relist dynamic target & DEPTH VWAP guard)
     local dipGrade = nil
     local dipAnchorC = nil
     local dipDisc = nil
     local dipSellAtC = nil
     local dipMaxQty = 0
+    local dipEstHoldH = 0
+    local dipEstRelists = 1
     if spotC > vSellC
         and histH >= 144
         and dailySold >= 5.0
@@ -986,29 +1107,39 @@ function H.evaluateInvAlpha(c, gfm, modeOpts)
             local effS72 = (s72h ~= nil) and s72h or s7d
             if dipDisc >= 0.20 and s7d >= -0.05 and effS72 >= -0.05 and qr <= 1.5 then
                 dipGrade = "A+"
-            elseif dipDisc >= 0.15 and s7d >= -0.10 and effS72 >= -0.10 and qr <= 1.8 then
-                dipGrade = "A"
-            elseif dipDisc >= 0.12 and s7d >= -0.20 and qr <= 2.2 then
-                dipGrade = "B"
             end
             if dipGrade then
-                dipSellAtC = ceil((spotC * 1.15 + dep8C) / max(0.01, ahNet))
-                local qtyCap = floor(0.25 * dailySold)
-                local posCap = floor(maxPosG / max(0.0001, spotG))
-                dipMaxQty = min(spotQty, min(qtyCap, posCap))
-                if dipMaxQty < 1 then
+                dipEstHoldH = max(6, min(40, floor(10 + max(0.0, qr - 1.0) * 10.0 + 0.5)))
+                dipEstRelists = max(1, ceil(dipEstHoldH / 8.0))
+                dipSellAtC = min(
+                    ceil((spotC * 1.12 + dipEstRelists * dep8C) / max(0.01, ahNet)),
+                    floor(dipAnchorC * 0.96))
+                if (ahNet * dipSellAtC - spotC - dipEstRelists * dep8C) < (0.06 * spotC) then
                     dipGrade = nil
+                else
+                    local qSpotCap = max(1, floor(0.20 * spotQty))
+                    local qDsCap = max(1, floor(0.15 * dailySold))
+                    local posCap = floor(maxPosG / max(0.0001, spotG))
+                    dipMaxQty = min(qSpotCap, min(qDsCap, min(posCap, 50)))
+                    if dipMaxQty >= 1 then
+                        dipMaxQty = H.trimQtyByDepthVwap(id, econKey, dipMaxQty, 1.05, suppressed)
+                    end
+                    if dipMaxQty < 1 then
+                        dipGrade = nil
+                    end
                 end
             end
         end
     end
 
-    -- Track 2: Craft Arbitrage
+    -- Track 2: Craft Arbitrage (R3: priority over Dip, iqrCv, multi-relist margin, B allows s7d <= +0.05 w/ margin >= 10%)
     local craftGrade = nil
     local craftCostC = nil
     local craftSellAtC = nil
     local craftMargin = nil
     local craftMaxQty = 0
+    local craftEstRelC = 1
+    local craftEstHoldH = 0
     if c.hasNonCdCraft or H.hasNonCdRecipe(id, recipesByOut, cdIds) then
         local craft = c.craft
         if not c.craftComputed and gfm and type(gfm.computeLiveRecipeCraft) == "function" then
@@ -1030,42 +1161,54 @@ function H.evaluateInvAlpha(c, gfm, modeOpts)
                     and (dep8C / craftCostC) <= 0.03 then
                     local floorRefC = stats.med24hC and min(spotC, min(stats.med24hC, stats.med7dC)) or min(spotC, stats.med7dC)
                     craftSellAtC = floor(0.97 * floorRefC)
-                    craftMargin = (ahNet * craftSellAtC - craftCostC - dep8C) / craftCostC
+                    craftEstRelC = (dailySold >= 10.0) and 1 or 2
+                    craftMargin = (ahNet * craftSellAtC - craftCostC - craftEstRelC * dep8C) / craftCostC
                     local effS7 = (s7d ~= nil) and s7d or 0.0
-                    local effCv = (cv7d ~= nil) and cv7d or 0.0
-                    if dailySold >= 10.0 and craftMargin >= 0.12 and effS7 >= -0.05 and qr <= 1.5 and effCv <= 0.50 then
+                    local effIqrCv = (iqrCv ~= nil) and iqrCv or 0.0
+                    local qFrac = 0.0
+                    if dailySold >= 10.0 and craftMargin >= 0.12 and effS7 >= -0.05 and qr <= 1.5 and effIqrCv <= 0.50 then
                         craftGrade = "A+"
-                        craftMaxQty = min(floor(0.10 * dailySold), floor(maxPosG / max(0.0001, costG)))
-                    elseif dailySold >= 10.0 and craftMargin >= 0.10 and effS7 >= -0.05 and qr <= 1.5 and effCv <= 0.50 then
+                        qFrac = 0.10
+                        craftEstHoldH = 6
+                    elseif dailySold >= 10.0 and craftMargin >= 0.10 and effS7 >= -0.05 and qr <= 1.5 and effIqrCv <= 0.50 then
                         craftGrade = "A"
-                        craftMaxQty = min(floor(0.15 * dailySold), floor(maxPosG / max(0.0001, costG)))
-                    elseif craftMargin >= 0.05 then
+                        qFrac = 0.12
+                        craftEstHoldH = 8
+                    elseif dailySold >= 5.0 and craftMargin >= 0.10 and effS7 <= 0.05 then
                         craftGrade = "B"
-                        craftMaxQty = min(floor(0.15 * dailySold), floor(maxPosG / max(0.0001, costG)))
+                        qFrac = 0.12
+                        craftEstHoldH = 10
                     end
-                    if craftGrade and craftMaxQty < 1 then
-                        craftGrade = nil
+                    if craftGrade then
+                        craftMaxQty = min(floor(qFrac * dailySold), min(floor(maxPosG / max(0.0001, costG)), 50))
+                        if craftMaxQty >= 1 then
+                            craftMaxQty = H.clampCraftQtyByReagentDepth(id, econKey, craftMaxQty, recipesByOut, craft, suppressed)
+                        end
+                        if craftMaxQty < 1 then
+                            craftGrade = nil
+                        end
                     end
                 end
             end
         end
     end
 
-    -- Higher Grade wins; Craft takes priority on tie
+    -- R3: Craft ALWAYS takes priority over Dip
     local dRank = H.invGradeRank(dipGrade)
     local cRank = H.invGradeRank(craftGrade)
     if dRank == 0 and cRank == 0 then return nil end
 
-    local kind, grade, gradeRank, buyAtC, sellAtC, maxQty, estHoldH
+    local kind, grade, gradeRank, buyAtC, sellAtC, maxQty, estHoldH, relists
     local discAnchorPct, marginPct, anchorG = nil, nil, nil
-    if cRank >= dRank then
+    if cRank > 0 then
         kind = "Craft"
         grade = craftGrade
         gradeRank = cRank
         buyAtC = craftCostC
         sellAtC = craftSellAtC
         maxQty = craftMaxQty
-        estHoldH = (grade == "A+") and 5 or ((grade == "A") and 6 or 10)
+        estHoldH = craftEstHoldH
+        relists = craftEstRelC
         marginPct = H.roundClean(craftMargin * 100.0, 1)
     else
         kind = "Dip"
@@ -1074,19 +1217,21 @@ function H.evaluateInvAlpha(c, gfm, modeOpts)
         buyAtC = spotC
         sellAtC = dipSellAtC
         maxQty = dipMaxQty
-        estHoldH = max(6, min(120, floor(10 + max(0.0, qr - 1.0) * 12 + ((grade == "A+") and 0 or ((grade == "A") and 8 or 16)) + 0.5)))
+        estHoldH = dipEstHoldH
+        relists = dipEstRelists
         discAnchorPct = H.roundClean(dipDisc * 100.0, 1)
         anchorG = H.roundPrice(dipAnchorC / 10000.0)
     end
 
     local buyAtG = buyAtC / 10000.0
     local sellAtG = sellAtC / 10000.0
-    local relists = max(1, ceil(estHoldH / 8.0))
     local totalDepG = relists * dep8G
     local netUnitG = (sellAtG * ahNet) - buyAtG - totalDepG
     local netProfitG = H.roundClean(netUnitG * maxQty, 2)
     local roiPct = H.roundClean((netUnitG / max(0.0001, buyAtG)) * 100.0, 1)
     local depPct = H.roundClean((dep8C / max(1, buyAtC)) * 100.0, 1)
+    local fillH = (5.0 * maxQty) / max(0.1, dailySold / 24.0)
+    local evGph = H.roundClean(netProfitG / max(3.0, min(72.0, 0.5 * estHoldH + 0.5 * fillH)), 4)
 
     local ia = {
         grade = grade,
@@ -1095,10 +1240,15 @@ function H.evaluateInvAlpha(c, gfm, modeOpts)
         buyAtG = H.roundPrice(buyAtG),
         sellAtG = H.roundPrice(sellAtG),
         maxQty = maxQty,
+        maxPosG = maxPosG,
         estHoldH = estHoldH,
-        winOddsPct = H.invOddsPct(grade),
+        fillH = H.roundClean(fillH, 1),
+        evGph = evGph,
+        estRelists = relists,
+        winOddsPct = H.invOddsPct(grade, kind),
         netProfitG = netProfitG,
         roiPct = roiPct,
+        iqrCv = (iqrCv ~= nil) and H.roundClean(iqrCv, 3) or 0.0,
         discAnchorPct = discAnchorPct,
         marginPct = marginPct,
         anchorG = anchorG,
@@ -1167,7 +1317,7 @@ function H.buildCacheKey(econKey, now, hasNowOverride, suppressed, snapUpdatedAt
         baseKey,
         provenOnly and 1 or 0,
         includeBoE and 1 or 0,
-        floor((H.safeNum(maxPosG, 1000) or 1000) + 0.5)), baseKey
+        floor((H.safeNum(maxPosG, provenOnly and 400 or 1000) or (provenOnly and 400 or 1000)) + 0.5)), baseKey
 end
 
 function H.readStrictLiveSpot(id, econKey, parsedItems, liveBank, suppressed, snapUpdatedAt)
@@ -1880,7 +2030,7 @@ function H.runInvAlphaBuyPipeline(ctx)
     local ahCutPct = ctx.ahCutPct or floor((1.0 - ahNet) * 100.0 + 0.5)
     local isNeutral = (ctx.isNeutral == true) or H.isNeutralEcon(econKey, ahNet, gfm)
     local includeBoE = (ctx.includeBoE == true)
-    local maxPosG = H.safeNum(ctx.maxPosG, nil) or 1000.0
+    local maxPosG = H.safeNum(ctx.maxPosG, nil) or 400.0
     local vendorCaps = (gfm and gfm.FOREVER_VENDOR_CAP_G) or {}
     local cdIds = (gfm and gfm.COOLDOWN_RECIPE_IDS) or {}
     local flagshipByID = (gfm and gfm.FLAGSHIP_BY_ID) or {}
@@ -1896,8 +2046,14 @@ function H.runInvAlphaBuyPipeline(ctx)
         totalRealmItems = totalRealmItems,
     }
 
-    local stage1Dips = {}
-    local stage1Crafts = {}
+    local stage1Dips = SCRATCH.invStage1Dips
+    local stage1StrictCrafts = SCRATCH.invStage1StrictCrafts
+    local stage1BoeCrafts = SCRATCH.invStage1BoeCrafts
+    local stage1 = SCRATCH.invStage1
+    for i = #stage1Dips, 1, -1 do stage1Dips[i] = nil end
+    for i = #stage1StrictCrafts, 1, -1 do stage1StrictCrafts[i] = nil end
+    for i = #stage1BoeCrafts, 1, -1 do stage1BoeCrafts[i] = nil end
+    for i = #stage1, 1, -1 do stage1[i] = nil end
     local totalScanned = 0
 
     -- Hoist hot tables/functions once per runInvAlphaBuyPipeline call (zero per-item safeNum/isSecret/pcall churn)
@@ -2075,14 +2231,11 @@ function H.runInvAlphaBuyPipeline(ctx)
             tsort(daily, H.cmpDayDesc)
         end
         local take = min(7, nDays)
-        local med7dC, p75_7dC, med72hC, slope7d, cv7d = nil, nil, nil, nil, nil
+        local med7dC, p25_7dC, p75_7dC, med72hC, slope7d, iqrCv = nil, nil, nil, nil, nil, nil
         if take >= 1 then
             local asc = SCRATCH.invAsc
-            local sum = 0.0
             for i = 1, take do
-                local p = daily[i].p
-                asc[i] = p
-                sum = sum + p
+                asc[i] = daily[i].p
             end
             local trimA = take + 1
             while asc[trimA] ~= nil do
@@ -2091,17 +2244,12 @@ function H.runInvAlphaBuyPipeline(ctx)
             end
             if take > 1 then tsort(asc) end
             med7dC = H.percentileSorted(asc, take, 0.50)
+            p25_7dC = H.percentileSorted(asc, take, 0.25)
             p75_7dC = H.percentileSorted(asc, take, 0.75)
-            local mean = sum / take
-            if mean > 0 and take >= 2 then
-                local varSum = 0.0
-                for i = 1, take do
-                    local diff = asc[i] - mean
-                    varSum = varSum + (diff * diff)
-                end
-                cv7d = ((varSum / take) ^ 0.5) / mean
+            if med7dC and med7dC > 0 and p25_7dC and p75_7dC and take >= 2 then
+                iqrCv = max(0.0, (p75_7dC - p25_7dC) / med7dC)
             else
-                cv7d = 0.0
+                iqrCv = 0.0
             end
             local n72 = min(3, nDays)
             local lateBuf = SCRATCH.invLate
@@ -2133,12 +2281,14 @@ function H.runInvAlphaBuyPipeline(ctx)
             nDays = nDays,
             histHours7d = histHours7d,
             med7dC = med7dC,
+            p25_7dC = p25_7dC,
             p75_7dC = p75_7dC,
             med72hC = med72hC,
             med24hC = nil,
             slope7d = slope7d,
             slope72h = slope7d,
-            cv7d = cv7d,
+            iqrCv = iqrCv,
+            cv7d = iqrCv,
             qtyRatio = 1.0,
             _hqLoaded = false,
         }
@@ -2385,9 +2535,14 @@ function H.runInvAlphaBuyPipeline(ctx)
             preScore = (dipScore > 0 and dipScore or 0) + H.clamp(log10(1.0 + max(0.0, turnoverG)) * 3.0, 0.0, 12.0),
         }
         if dipScore > 0 then
-            stage1Dips[#stage1Dips + 1] = cand
+            local dst = SCRATCH.invStage1Dips
+            dst[#dst + 1] = cand
+        elseif isBoeItem then
+            local dst = SCRATCH.invStage1BoeCrafts
+            dst[#dst + 1] = cand
         else
-            stage1Crafts[#stage1Crafts + 1] = cand
+            local dst = SCRATCH.invStage1StrictCrafts
+            dst[#dst + 1] = cand
         end
     end
 
@@ -2459,18 +2614,18 @@ function H.runInvAlphaBuyPipeline(ctx)
         return a.id < b.id
     end
     tsort(stage1Dips, cmpDip)
-    tsort(stage1Crafts, cmpCraft)
+    tsort(stage1StrictCrafts, cmpCraft)
+    tsort(stage1BoeCrafts, cmpCraft)
 
-    -- Balanced <= 80 Stage 2 shortlist so Crafts never crowd out genuine Dip setups
-    local stage1 = {}
+    -- Reserved Stage 2 shortlist: Strict Crafts (80) + BoE Crafts (30) + Dips (40)
+    -- Guarantees +BoE never evicts top Strict Crafts such as 252462 (#68) or 18631 (#75).
+    local strictCraftCap = min(#stage1StrictCrafts, 80)
+    local boeCraftCap = includeBoE and min(#stage1BoeCrafts, 30) or 0
     local dipCap = min(#stage1Dips, 40)
-    local craftCap = min(#stage1Crafts, 80 - dipCap)
-    if (dipCap + craftCap) < 80 and dipCap < #stage1Dips then
-        dipCap = min(#stage1Dips, 80 - craftCap)
-    end
     for i = 1, dipCap do stage1[#stage1 + 1] = stage1Dips[i] end
-    for i = 1, craftCap do stage1[#stage1 + 1] = stage1Crafts[i] end
-    local s1Total = #stage1Dips + #stage1Crafts
+    for i = 1, strictCraftCap do stage1[#stage1 + 1] = stage1StrictCrafts[i] end
+    for i = 1, boeCraftCap do stage1[#stage1 + 1] = stage1BoeCrafts[i] end
+    local s1Total = #stage1Dips + #stage1StrictCrafts + #stage1BoeCrafts
     local shortlistCount = #stage1
     local buyCandidates = {}
 
@@ -2488,8 +2643,10 @@ function H.runInvAlphaBuyPipeline(ctx)
                 or (gfm and type(gfm.makeSyntheticTicker) == "function" and gfm.makeSyntheticTicker(name, id))
                 or tostring(id)
             local edgeKind = (ia.kind == "Craft") and "CRAFT" or "DIP"
-            local edgeRank = (ia.grade == "A+") and 9 or ((ia.grade == "A") and 8 or 7)
-            local score = H.roundClean(ia.gradeRank * 30.0 + H.clamp((ia.roiPct or 0) * 0.25, 0.0, 10.0), 1)
+            local isCraftFlag = (ia.kind == "Craft") and 1 or 0
+            local edgeRank = isCraftFlag * 10 + ia.gradeRank
+            local evGphV = ia.evGph or 0.0
+            local score = H.roundClean(isCraftFlag * 100.0 + ia.gradeRank * 25.0 + ((evGphV > 0) and (24.9 * evGphV / (evGphV + 10.0)) or 0.0), 4)
             local row = {
                 rank = 0,
                 itemID = id,
@@ -2531,18 +2688,15 @@ function H.runInvAlphaBuyPipeline(ctx)
     end
 
     tsort(buyCandidates, function(a, b)
-        local ga = a.invAlpha.gradeRank or 0
-        local gb = b.invAlpha.gradeRank or 0
-        if ga ~= gb then return ga > gb end
         local ka = (a.invAlpha.kind == "Craft") and 1 or 0
         local kb = (b.invAlpha.kind == "Craft") and 1 or 0
         if ka ~= kb then return ka > kb end
-        local na = a.invAlpha.netProfitG or 0
-        local nb = b.invAlpha.netProfitG or 0
-        if na ~= nb then return na > nb end
-        local ra = a.invAlpha.roiPct or 0
-        local rb = b.invAlpha.roiPct or 0
-        if ra ~= rb then return ra > rb end
+        local ga = a.invAlpha.gradeRank or 0
+        local gb = b.invAlpha.gradeRank or 0
+        if ga ~= gb then return ga > gb end
+        local ea = a.invAlpha.evGph or 0
+        local eb = b.invAlpha.evGph or 0
+        if ea ~= eb then return ea > eb end
         return a.itemID < b.itemID
     end)
 
@@ -4204,7 +4358,7 @@ function M.BuildTop20Snapshot(opts)
 
     local provenOnly = (opts.provenOnly == true)
     local includeBoE = (opts.includeBoE == true)
-    local maxPosG = H.safeNum(opts.maxPosG, nil) or 1000.0
+    local maxPosG = H.safeNum(opts.maxPosG, nil) or (provenOnly and 400.0 or 1000.0)
 
     local cacheKey, baseKey = H.buildCacheKey(econKey, now, hasNowOverride, suppressed, snapUpdatedAt, parsedItems, liveBank, provenOnly, includeBoE, maxPosG)
     local slotId = (provenOnly and 2 or 0) + (includeBoE and 1 or 0)

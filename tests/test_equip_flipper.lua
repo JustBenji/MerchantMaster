@@ -962,8 +962,8 @@ do
 		check(rLens.depositBonus >= 0 and rLens.depositBonus <= 10, "G4: depositBonus stays in [0, 10]")
 		eq(rLens.demandScore, rLens.calDemandScore,
 			"G4: demandScore equals calibrated calDemandScore")
-		check(rLens.sellOddsPct >= 46 and rLens.sellOddsPct <= 96,
-			"G4: sellOddsPct in calibrated [46, 96] range")
+		check(rLens.sellOddsPct >= 27 and rLens.sellOddsPct <= 60,
+			"G4: sellOddsPct in calibrated [27, 60] range")
 		eq(rLens.expRelistsSource, "model", "G4: expRelists derived acyclically from calibrated demand model")
 	end)
 end
@@ -5054,8 +5054,8 @@ do
 	local dTwink = efeH.computeCalibratedDemand(2, 2, 10000, 5000, "cloak", "20_29", "A_meta_stat", 29)
 	local dNorm  = efeH.computeCalibratedDemand(2, 2, 10000, 5000, "cloak", "20_29", "A_meta_stat", 28)
 	eq(dTwink - dNorm, 2, "G21: Twink level 29 receives exact +2 calDemandScore bonus vs 28")
-	eq(efeH.computeSellOddsPct(25), 46, "G21: sellOddsPct(<30) == 46")
-	eq(efeH.computeSellOddsPct(92), 96, "G21: sellOddsPct(>=90) == 96")
+	eq(efeH.computeSellOddsPct(25), 27, "G21: sellOddsPct(<30) == 27")
+	eq(efeH.computeSellOddsPct(92), 60, "G21: sellOddsPct(>=80) == 60")
 
 	-- 21C. P1 computeSweepMetrics: 0 when single-unit fails gates, SWEEP_MAX=4, cumBuy <= maxBuyCopper
 	local depFail = { depositUnknown = false, netProfit = 5000, roiPct = 10, isDepositTrap = false, ahCutRate = 0.05, depPerRelist = 1000, expFailedRelists = 0.25 }
@@ -5282,6 +5282,279 @@ do
 	eq(EFUI.SetFilterOption("presetFilter", "high_profit"), true, "G22: SetFilterOption('presetFilter', 'high_profit') succeeds")
 	eq(EFUI.SetFilterOption("presetFilter", "bogus"), false, "G22: Invalid preset rejected")
 	EFUI.ResetFilters()
+end
+
+---------------------------------------------------------------------------------------------------
+-- GROUP 23: R3 Suffix Tier Fix, 48h CLEAN_CLEAR Odds, UI Thresholds & Tier-A Speedup Parity
+---------------------------------------------------------------------------------------------------
+do
+	local function getUpvalue(fn, name)
+		for i = 1, 60 do
+			local n, v = debug.getupvalue(fn, i)
+			if not n then break end
+			if n == name then return v end
+		end
+		return nil
+	end
+	-- 23A. getSuffixTier classifies Protection/Resistance/Whale/Boar/Wolf/Gorilla as C_dead_res BEFORE S_wrath_sp
+	local efeH = getUpvalue(EFE.BuildDataset, "H")
+	local efeS = getUpvalue(EFE.BuildDataset, "S")
+	check(efeH ~= nil and efeS ~= nil, "G23: EFE internal H and S upvalues accessible")
+	efeS.suffixTierCache = {}
+	local cDeadCases = {
+		{ 990001, "of Frost Protection" },
+		{ 990002, "of Shadow Protection" },
+		{ 990003, "of Nature Protection" },
+		{ 990004, "of Fire Resistance" },
+		{ 990005, "of the Whale" },
+		{ 990006, "of the Boar" },
+		{ 990007, "of the Wolf" },
+		{ 990008, "of the Gorilla" },
+	}
+	for _, tc in ipairs(cDeadCases) do
+		eq(efeH.getSuffixTier(tc[1], tc[2]), "C_dead_res",
+			"G23A: '" .. tc[2] .. "' classifies as C_dead_res")
+	end
+	local sWrathCases = {
+		{ 990011, "of Frozen Wrath" },
+		{ 990012, "of Shadow Wrath" },
+		{ 990013, "of Nature's Wrath" },
+		{ 990014, "of Spell Power" },
+	}
+	for _, tc in ipairs(sWrathCases) do
+		eq(efeH.getSuffixTier(tc[1], tc[2]), "S_wrath_sp",
+			"G23A: '" .. tc[2] .. "' remains S_wrath_sp")
+	end
+	efeS.suffixTierCache = {}
+
+	-- 23B. computeSellOddsPct monotone 27..60% mapping (48h CLEAN_CLEAR calibration)
+	local oddsCases = {
+		{ 100, 60 }, { 80, 60 },
+		{ 79, 54 },  { 70, 54 },
+		{ 69, 50 },  { 60, 50 }, { 50, 50 },
+		{ 49, 33 },  { 30, 33 },
+		{ 29, 27 },  { 0, 27 },
+	}
+	local prevOdds = 101
+	for _, tc in ipairs(oddsCases) do
+		local got = efeH.computeSellOddsPct(tc[1])
+		eq(got, tc[2], string.format("G23B: computeSellOddsPct(%d) == %d", tc[1], tc[2]))
+		check(got <= prevOdds, "G23B: computeSellOddsPct monotone non-decreasing")
+		prevOdds = got
+	end
+
+	-- 23C. GetCanonicalSuffixName cache hits once per suffixID and invalidates on Invalidate() / fn change
+	do
+		local origGetSfx = ArmoryData.GetSuffixName
+		local sfxCalls = 0
+		ArmoryData.GetSuffixName = function(sid)
+			sfxCalls = sfxCalls + 1
+			if sid == 14324 then return "  of Shadow Protection  " end
+			return nil
+		end
+		EFE.Invalidate()
+		eq(EFE.GetCanonicalSuffixName(14324), "of Shadow Protection", "G23C: trimmed suffix returned")
+		eq(EFE.GetCanonicalSuffixName(14324), "of Shadow Protection", "G23C: cached suffix returned")
+		eq(EFE.GetCanonicalSuffixName(999999), nil, "G23C: missing suffix returns nil")
+		eq(EFE.GetCanonicalSuffixName(999999), nil, "G23C: negative cache avoids repeat call")
+		eq(sfxCalls, 2, "G23C: only 2 underlying GetSuffixName calls for 4 lookups")
+		EFE.Invalidate()
+		eq(EFE.GetCanonicalSuffixName(14324), "of Shadow Protection", "G23C: Invalidate clears cache")
+		eq(sfxCalls, 3, "G23C: post-Invalidate call re-fetches once")
+		ArmoryData.GetSuffixName = function(sid)
+			sfxCalls = sfxCalls + 1
+			if sid == 14324 then return "of Frost Protection" end
+			return nil
+		end
+		eq(EFE.GetCanonicalSuffixName(14324), "of Frost Protection", "G23C: replaced fn invalidates cache")
+		eq(sfxCalls, 4, "G23C: replaced fn re-fetched once")
+		ArmoryData.GetSuffixName = origGetSfx
+		EFE.Invalidate()
+	end
+
+	-- 23D. Tier-A parity check (fast Pass 5 vs forced full Pass 5) + pRec~=nil dead row stays on full Pass 5 path
+	withSyntheticEnv(function()
+		local econ = "EF-G23-PARITY"
+		local store = ns.Analytics.Store
+		local nowTs = math.floor(_G.time())
+		local dayNum = store.DayKeyToDayNum(store.DayKey(nowTs))
+		local kDead = "10025"       -- dead row (buy > safeCap)
+		local kDeadHist = "14136"   -- dead row with _personalRec ~= nil (must stay on full Pass 5!)
+		local kDeadBad = "18407"    -- dead row with manual bad list override (must stay on full Pass 5!)
+		local kGood = "10504"       -- profitable row
+		_G.MerchantMasterDB.armoryMinPrices[econ] = {
+			[kDead] = "500000:10:" .. tostring(dayNum),
+			[kDeadHist] = "600000:10:" .. tostring(dayNum),
+			[kDeadBad] = "700000:10:" .. tostring(dayNum),
+			[kGood] = "20000:10:" .. tostring(dayNum),
+		}
+		_G.MerchantMasterDB.armoryMeta[econ] = { completeSeq = 10, lastScanAt = nowTs }
+		_G.MerchantMasterDB.armoryVariantHist[econ] = {
+			[kDead] = string.format("v1:%d,500000,500000,0,1,2", dayNum),
+			[kDeadHist] = string.format("v1:%d,600000,600000,0,1,2", dayNum),
+			[kDeadBad] = string.format("v1:%d,700000,700000,0,1,2", dayNum),
+			[kGood] = string.format("v1:%d,20000,20000,0,1,2;%d,100000,100000,0,1,2;%d,110000,110000,0,1,2",
+				dayNum, dayNum - 1, dayNum - 2),
+		}
+		_G.MerchantMasterDB.equipFlipperLists[econ] = {
+			[EFE.MakePersonalKey(18407, nil)] = "bad",
+		}
+		-- Seed personal sale history for 14136 so _personalRec ~= nil on a dead row
+		store.Append({
+			char = "G23Tester-Realm", econ = econ, type = "AH_SELL",
+			itemID = 14136, qty = 1, unit = 50000, total = 47500,
+			time = nowTs - 86400,
+			extra = { name = "Item 14136", variant = "Item 14136", gross = 50000, fee = 2500 },
+		})
+		local ctx = {
+			econKey = econ, forceRebuild = true,
+			maxBuyCopper = 500000, minProfitCopper = 15000, minRoiPct = 25,
+			maxStock = 3, hideDepositTraps = true, hideCraftedGlut = true, durationHours = 8,
+		}
+		EFE.Invalidate()
+		local dsFast = EFE.BuildDataset(ctx)
+		local rDeadFast = dsFast.rowsByKey[kDead]
+		local rHistFast = dsFast.rowsByKey[kDeadHist]
+		local rBadFast = dsFast.rowsByKey[kDeadBad]
+		check(rDeadFast ~= nil and rHistFast ~= nil and rBadFast ~= nil, "G23D: all synthetic rows present")
+		eq(rDeadFast.isDepositTrap, false, "G23D: dead fast-path row has isDepositTrap == false via ROW_DEFAULTS")
+		eq(rDeadFast.isReadyFlip, false, "G23D: dead fast-path row excluded from ReadyFlips")
+		eq(rDeadFast._nameLower, nil, "G23D: dead fast-path row skipped eager _nameLower allocation")
+		eq(rBadFast.listStatus, "bad", "G23D: dead row with listOverride ran full Pass 5 and kept listStatus=='bad'")
+		check(rHistFast._personalRec ~= nil or (rHistFast.personalSoldCount or 0) >= 1,
+			"G23D: dead row with personal history ran full Pass 5")
+		check(rHistFast.sellOddsPct ~= nil and rHistFast.calDemandScore ~= nil and rHistFast.personalKey ~= nil and rHistFast._nameLower ~= nil,
+			"G23D: pRec~=nil dead row populated full Pass 5 fields")
+
+		-- Compare fast Pass 5 vs forced full Pass 5
+		local origP5 = efeH.buildPass5Row
+		efeH.buildPass5Row = function(st, i)
+			local saved = st.specialPass5Items
+			local row = st.candidates[i]
+			st.specialPass5Items = { [row.itemID] = true }
+			origP5(st, i)
+			st.specialPass5Items = saved
+		end
+		EFE.Invalidate()
+		local dsFull = EFE.BuildDataset(ctx)
+		efeH.buildPass5Row = origP5
+
+		eq(#dsFast.rows, #dsFull.rows, "G23D: parity rows count identical")
+		eq(#(dsFast.posGrossRows or {}), #(dsFull.posGrossRows or {}), "G23D: parity posGrossRows identical")
+		eq(dsFast.readyFlips, dsFull.readyFlips, "G23D: parity readyFlips identical")
+		eq(dsFast.goldPotential, dsFull.goldPotential, "G23D: parity goldPotential identical")
+		eq(dsFast.trapCount, dsFull.trapCount, "G23D: parity trapCount identical")
+		eq(dsFast.badListCount, dsFull.badListCount, "G23D: parity badListCount identical")
+		eq(dsFast.goodListCount, dsFull.goodListCount, "G23D: parity goodListCount identical")
+		eq(dsFast.craftedGlutCount, dsFull.craftedGlutCount, "G23D: parity craftedGlutCount identical")
+		eq(dsFast.compCappedCount, dsFull.compCappedCount, "G23D: parity compCappedCount identical")
+		eq(dsFast.oversuppliedCount, dsFull.oversuppliedCount, "G23D: parity oversuppliedCount identical")
+		for t = 1, 4 do
+			eq(dsFast.tierCounts[t] or 0, dsFull.tierCounts[t] or 0, "G23D: parity tierCounts[" .. t .. "] identical")
+		end
+	end)
+
+	-- 23E. UI_EquipFlipper Safe Flips preset (>=50) & odds color thresholds (>=54 green, 50-53 blue, <50 warn)
+	do
+		local th = EFUI._test
+		check(th ~= nil, "G23E: EFUI._test available")
+		local oddsCol = nil
+		for i = 1, #th.oppTable.columns do
+			if th.oppTable.columns[i].key == "sellOddsPct" then oddsCol = th.oppTable.columns[i] end
+		end
+		check(oddsCol ~= nil and oddsCol.hint:find(">=54% green, 50-53% blue, <50% warn", 1, true) ~= nil,
+			"G23E: Opportunities Odds column hint aligned to 54/50 thresholds")
+		local safeTipLines = {}
+		local prevAddLine = _G.GameTooltip.AddLine
+		_G.GameTooltip.AddLine = function(self, txt, ...)
+			safeTipLines[#safeTipLines + 1] = tostring(txt or "")
+			if prevAddLine then return prevAddLine(self, txt, ...) end
+		end
+		local onEnterSafe = th.presetBtns.safe and th.presetBtns.safe.GetScript and th.presetBtns.safe:GetScript("OnEnter")
+		if onEnterSafe then onEnterSafe(th.presetBtns.safe) end
+		_G.GameTooltip.AddLine = prevAddLine
+		check(table.concat(safeTipLines, "\n"):find("Odds >= 50%", 1, true) ~= nil,
+			"G23E: Safe Flips button tooltip aligned to Odds >= 50%")
+
+		-- Verify Safe Flips preset filtering directly on synthetic dataset
+		local prevDs = th.state.dataset
+		local prevSub = th.state.subView
+		local makeRow = function(vk, odds, cg, dmr)
+			return {
+				variantKey = vk, itemID = 10025, name = vk, baseName = vk, category = "cloth", catLabel = "Cloth",
+				levelBracket = "40_49", bracketLabel = "40-49", effLv = 40, quality = 2,
+				priceTier = 2, confGrade = cg, sellOddsPct = odds, calDemandScore = 55, demandScore = 55,
+				dmr = dmr, depositUnknown = false, isDepositTrap = false, isCraftedGlut = false,
+				isOversupplied = false, isLive = true, liveCount = 1, buyCopper = 10000,
+				safeExitCap = 60000, targetEvalPrice = 60000, netProfit = 40000, roiPct = 400,
+			}
+		end
+		local r54 = makeRow("r54", 54, "B", 0.10)
+		local r53 = makeRow("r53", 53, "B", 0.10)
+		local r50 = makeRow("r50", 50, "B", 0.15)
+		local r49 = makeRow("r49", 49, "A", 0.10)
+		local rRows = { r54, r53, r50, r49 }
+		th.state.dataset = {
+			rows = rRows, posGrossRows = rRows, rowsByKey = { r54 = r54, r53 = r53, r50 = r50, r49 = r49 },
+			tierCounts = { [1] = 0, [2] = 4, [3] = 0, [4] = 0 }, activeVariants = 4,
+			readyFlips = 4, goldPotential = 160000, trapCount = 0, badListCount = 0,
+			minProfitCopper = 0, minRoiPct = 0, maxBuyCopper = 500000, maxStock = 3,
+			hideDepositTraps = true, hideCraftedGlut = true,
+		}
+		EFUI.ResetFilters()
+		EFUI.SetFilterOption("presetFilter", "safe")
+		EFUI.SetSubView("opportunities")
+		local uiH = getUpvalue(EFUI.SetFilterOption, "H")
+		check(uiH ~= nil, "G23E: UI_EquipFlipper internal H accessible")
+		local filtered = uiH.applyUiOppFilters({ r54, r53, r50, r49 })
+		local shownKeys = {}
+		for i = 1, #filtered do
+			shownKeys[filtered[i].variantKey] = true
+		end
+		eq(shownKeys.r54, true, "G23E: Safe Flips accepts odds=54")
+		eq(shownKeys.r53, true, "G23E: Safe Flips accepts odds=53")
+		eq(shownKeys.r50, true, "G23E: Safe Flips accepts odds=50")
+		eq(shownKeys.r49, nil, "G23E: Safe Flips rejects odds=49")
+
+		-- Verify rendered color hexes unconditionally on Opportunities & Overview cells (54 -> okHex, 53/50 -> blueHex, 49 -> warnHex)
+		EFUI.SetFilterOption("presetFilter", "all")
+		local pal = th.state._renderPal or uiH.getPalette()
+		local _, okHex, warnHex, _, blueHex = uiH.getHexTokens(pal)
+		local function makeDummyCell()
+			local txt = ""
+			return { fs = { SetText = function(_, s) txt = s end, GetText = function() return txt end, SetTextColor = function() end } }
+		end
+		local oppRowFrame = { _efInit = true, _layoutEpoch = th.oppTable._layoutEpoch, cellsByKey = { sellOddsPct = makeDummyCell() } }
+		local ovRowFrame = { _efInit = true, _layoutEpoch = th.overviewTable._layoutEpoch, cellsByKey = { medSellOddsPct = makeDummyCell() } }
+		local colorCases = {
+			{ 54, string.format("|cff%s54%%|r", okHex) },
+			{ 53, string.format("|cff%s53%%|r", blueHex) },
+			{ 50, string.format("|cff%s50%%|r", blueHex) },
+			{ 49, string.format("|cff%s49%%|r", warnHex) },
+		}
+		for _, tc in ipairs(colorCases) do
+			uiH.bindOppRow(oppRowFrame, {
+				variantKey = "c" .. tc[1], itemID = 10025, name = "C" .. tc[1], baseName = "C" .. tc[1],
+				category = "cloth", catLabel = "Cloth", levelBracket = "40_49", bracketLabel = "40-49",
+				effLv = 40, quality = 2, priceTier = 2, confGrade = "B", sellOddsPct = tc[1],
+				dmr = 0.10, buyCopper = 10000, safeExitCap = 60000, targetEvalPrice = 60000,
+				netProfit = 40000, roiPct = 400, liveCount = 1,
+			}, th.oppTable)
+			eq(oppRowFrame.cellsByKey.sellOddsPct.fs:GetText(), tc[2],
+				string.format("G23E: Opportunities sellOddsPct %d%% renders expected color", tc[1]))
+
+			uiH.bindOverviewRow(ovRowFrame, {
+				key = "g" .. tc[1], label = "G" .. tc[1], activeVariants = 1, liveCount = 1,
+				medianAsk = 10000, avgSellCopper = 60000, medSellOddsPct = tc[1],
+				trapSharePct = 0, readyFlips = 1, goldPotential = 10000,
+			}, th.overviewTable)
+			eq(ovRowFrame.cellsByKey.medSellOddsPct.fs:GetText(), tc[2],
+				string.format("G23E: Overview medSellOddsPct %d%% renders expected color", tc[1]))
+		end
+		th.state.dataset = prevDs
+		EFUI.ResetFilters()
+		EFUI.SetSubView(prevSub or "overview")
+	end
 end
 
 print(string.format("PASS: test_equip_flipper (%d assertions)", assertions))

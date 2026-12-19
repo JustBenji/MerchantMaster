@@ -76,14 +76,14 @@ local C = {
         { key = "edge",     label = "BUY EDGE", w = 122,     align = "CENTER", tip = "Verified buying reason after the 5% AH cut, 1H technical trend, and NPC price caps (Flip, Below Mats, Event Buy, Tech Trend, Vendor Floor, or Dip)." },
     },
     PROVEN_BUY_COLS = {
-        { key = "name",       label = "#  ITEM",    flex = true, align = "LEFT",   tip = "Rank and item name. Hover any row to read the plain-English Why it passes breakdown." },
-        { key = "invGrade",   label = "GRADE",      w = 58,      align = "CENTER", tip = "OOS-verified InvAlpha tier and track: A+ (97%), A (95%), or B (92%), Dip or Craft." },
-        { key = "invBuy",     label = "BUY <=",     w = 60,      align = "RIGHT",  tip = "Maximum buy price per unit (live spot for Dip, or 1.05x craft mats cost for Craft)." },
-        { key = "invSell",    label = "SELL AT",    w = 60,      align = "RIGHT",  tip = "Target exit price per unit (+15% net after cut and 8h deposit for Dip, or 0.97x floor for Craft)." },
-        { key = "invQtyHold", label = "QTY/HOLD",   w = 68,      align = "RIGHT",  tip = "Demand-capped max lot quantity (<= 12h demand) and estimated hours to fill." },
-        { key = "invOddsNet", label = "ODDS / NET", w = 108,     align = "CENTER", tip = "Calibrated BLIND_TEST win odds and net profit after 5% AH cut and relist deposits." },
+        { key = "name",       label = "#  ITEM",    flex = true, align = "LEFT",   tip = "Rank and item name. Ranked Craft-first, then grade, then EV g/hr. Hover any row for the Why it passes breakdown." },
+        { key = "invGrade",   label = "GRADE",      w = 58,      align = "CENTER", tip = "OOS-calibrated InvAlpha tier (Craft priority over Dip): Craft A+ (85%), A (80%), B (78%), Dip A+ (75%)." },
+        { key = "invBuy",     label = "BUY <=",     w = 60,      align = "RIGHT",  tip = "Max buy price per unit (live spot with DEPTH VWAP <= 5% guard for Dip, or 1.05x mats for Craft)." },
+        { key = "invSell",    label = "SELL AT",    w = 60,      align = "RIGHT",  tip = "Target exit price per unit (dynamic multi-relist +12% capped at 0.96x anchor for Dip, or 0.97x floor for Craft)." },
+        { key = "invQtyHold", label = "QTY/HOLD",   w = 68,      align = "RIGHT",  tip = "Capped lot (max 50u / 400g default, DEPTH VWAP <= 5% guard) and est. hold hours (72h exit stop)." },
+        { key = "invOddsNet", label = "ODDS / NET", w = 108,     align = "CENTER", tip = "Calibrated OOS win odds (75%-85%) and net profit after AH cut and multi-relist deposits (Craft-first EV g/hr)." },
     },
-    EMPTY_PROVEN_BUY_TEXT = "No A+/A/B InvAlpha setups found right now (all items failed liquidity, deposit, mania, or edge filters).",
+    EMPTY_PROVEN_BUY_TEXT = "No InvAlpha setups found right now (all items failed liquidity, deposit, VWAP, mania, or edge filters).",
     SELL_COLS = {
         { key = "name",     label = "#  ITEM",  flex = true, align = "LEFT",   tip = "Rank and tradable item name from your stock. Click to sort by name; right-click any header to restore default Top 20 rank." },
         { key = "qty",      label = "QTY",      w = 48,      align = "RIGHT",  tip = "Tradable owned count across bags, bank, mail, in-transit, and active AH (excludes soulbound, equipped, and guild)." },
@@ -661,6 +661,18 @@ function H.buySortCmp(a, b)
         local va = (type(a.invAlpha) == "table" and tonumber(a.invAlpha.netProfitG)) or nil
         local vb = (type(b.invAlpha) == "table" and tonumber(b.invAlpha.netProfitG)) or nil
         return H.cmpNullableNum(va, vb, sd, a, b, H.buyTieBreak)
+    elseif sk == "score" and H._provenOnly == true and type(a.invAlpha) == "table" and type(b.invAlpha) == "table" then
+        local ka = (a.invAlpha.kind == "Craft") and 1 or 0
+        local kb = (b.invAlpha.kind == "Craft") and 1 or 0
+        if ka ~= kb then
+            if sd == 1 then return ka < kb else return ka > kb end
+        end
+        local ga = tonumber(a.invAlpha.gradeRank) or 0
+        local gb = tonumber(b.invAlpha.gradeRank) or 0
+        if ga ~= gb then
+            if sd == 1 then return ga < gb else return ga > gb end
+        end
+        return H.cmpNullableNum(tonumber(a.invAlpha.evGph), tonumber(b.invAlpha.evGph), sd, a, b, H.buyTieBreak)
     end
     return H.cmpNullableNum(tonumber(a.score), tonumber(b.score), sd, a, b, H.buyTieBreak)
 end
@@ -864,7 +876,7 @@ function H.buyRowEnter(btn)
     if view._provenOnly and ia then
         local _, _, gCol = H.invGradeStyle(ia.grade)
         local rightTitle = format("Why it passes | %s %s (%d%%)", tostring(ia.grade or ""), tostring(ia.kind or ""), tonumber(ia.winOddsPct) or 0)
-        local foot = "Hold stop: 120h (5d) max | Click row to open Deep Dive."
+        local foot = "Hold stop: 72h (3d) max | Click row to open Deep Dive."
         local lines = (type(ia.whyLines) == "table" and #ia.whyLines > 0) and ia.whyLines or row.tipLines
         if type(lines) == "table" and #lines > 0 then
             H.showLinesTooltip(btn, name, rightTitle, gCol, lines, foot)
@@ -1070,8 +1082,8 @@ function H.provenBtnClick(btn)
 end
 
 function H.provenBtnEnter(btn)
-    H.showDoubleTooltip(btn, "Proven Buys (90%+)", "InvAlpha Filter", C.COLORS.posBright, nil, 0,
-        "Show only OOS-verified InvAlpha A+/A/B setups (Dip Mean-Reversion and Craft Arbitrage) with true 8h deposit deductions and mania cap.")
+    H.showDoubleTooltip(btn, "InvAlpha Picks (75%+)", "InvAlpha Filter", C.COLORS.posBright, nil, 0,
+        "Show only InvAlpha setups (Craft A+/A/B priority, Dip A+ only; max 50u / 400g cap, 72h stop, DEPTH VWAP <= 5% guard).")
 end
 
 function H.boeBtnClick(btn)
@@ -1211,12 +1223,12 @@ function H.buildTableCard(view, isSell)
     local provenBtn, boeBtn = nil, nil
     if not isSell then
         provenBtn = CreateFrame("Button", nil, hdr)
-        provenBtn:SetSize(112, 20)
+        provenBtn:SetSize(124, 20)
         provenBtn:SetPoint("RIGHT", hdr, "RIGHT", -8, 0)
         provenBtn._bg, provenBtn._brd = H.createPillSurface(provenBtn, C.COLORS.chipIdle, C.COLORS.borderStrong, "BACKGROUND", 2)
         provenBtn._txt = H.mkFS(provenBtn, 7.5, "bold", "CENTER", C.COLORS.textSecondary)
         provenBtn._txt:SetAllPoints(provenBtn)
-        provenBtn._txt:SetText("Proven Buys (90%+)")
+        provenBtn._txt:SetText("InvAlpha Picks (75%+)")
         provenBtn._view = view
         provenBtn:SetScript("OnClick", H.provenBtnClick)
         provenBtn:SetScript("OnEnter", H.provenBtnEnter)
@@ -1591,6 +1603,7 @@ function H.renderBuyCard(view, snap)
     if n > 1 then
         H._sortKey = sk
         H._sortDir = sd
+        H._provenOnly = (view._provenOnly == true)
         tsort(buf, H.buySortCmp)
     end
     H.updateHeaderArrows(card, sk, sd)
@@ -1713,7 +1726,7 @@ function H.renderBuyCard(view, snap)
 
     local buyCutPct = H.snapCutPct(snap, nil)
     if isProven then
-        card._ftLeft:SetText(format("InvAlpha: %d%% cut + 8h deposit + mania cap | Hover for Why it passes", buyCutPct))
+        card._ftLeft:SetText(format("InvAlpha: Craft-first | %d%% cut | 72h stop | max 50u / 400g", buyCutPct))
     else
         card._ftLeft:SetText(format("%d%% AH cut & NPC caps applied | Click row for Deep Dive", buyCutPct))
     end

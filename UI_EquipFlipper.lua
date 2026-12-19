@@ -260,7 +260,7 @@ C.OPP_COLS = {
 	{ key = "safeExitCap",     label = "Exit Cap", width = 88,  minWidth = 76,  grow = 0.4,  align = "RIGHT",  defaultAsc = false, currencySection = C.CURRENCY_SECTION,
 	  hint = "M5 dual-gate exit price: T1-T4 badge + safeExitCap (^ = uncapped fair clear, ~ = suffix-blind prior)." },
 	{ key = "sellOddsPct",     label = "Odds",     width = 48,  minWidth = 42,  grow = 0,    align = "RIGHT",  defaultAsc = false,
-	  hint = "Calibrated sell-through odds percentage (>=80% green, 65-79% blue, <65% warn)." },
+	  hint = "Calibrated 48h sell-through odds (>=54% green, 50-53% blue, <50% warn)." },
 	{ key = "confGrade",       label = "Conf",     width = 40,  minWidth = 34,  grow = 0,    align = "CENTER", defaultAsc = true,
 	  hint = "Confidence grade pill: A (T1/personal or n>=10), B (T2/n>=4), C (T3/clean peer), D (T4/thin)." },
 	{ key = "dmr",             label = "DMR",      width = 46,  minWidth = 40,  grow = 0,    align = "RIGHT",  defaultAsc = true,
@@ -585,7 +585,7 @@ function H.applyUiOppFilters(rows)
 			local cg = r.confGrade or "D"
 			local odds = H.safeNum(r.sellOddsPct, 0) or 0
 			local d = r.dmr
-			if (cg ~= "A" and cg ~= "B") or odds < 75 or r.depositUnknown == true or d == nil or d > 0.20 + 1e-6 then
+			if (cg ~= "A" and cg ~= "B") or odds < 50 or r.depositUnknown == true or d == nil or d > 0.20 + 1e-6 then
 				ok = false
 			end
 		elseif ok and presetF == "high_profit" then
@@ -1746,7 +1746,7 @@ function H.bindOverviewRow(r, data, tbl)
 	if c.medSellOddsPct and c.medSellOddsPct.fs then
 		if data.medSellOddsPct ~= nil then
 			local mo = H.safeNum(data.medSellOddsPct, 0) or 0
-			local oHex = (mo >= 80) and okHex or ((mo >= 65) and blueHex or warnHex)
+			local oHex = (mo >= 54) and okHex or ((mo >= 50) and blueHex or warnHex)
 			c.medSellOddsPct.fs:SetText(format("|cff%s%.0f%%|r", oHex, mo))
 		else
 			c.medSellOddsPct.fs:SetText(dash)
@@ -2058,7 +2058,7 @@ function H.bindOppRow(r, data, tbl)
 	if c.sellOddsPct and c.sellOddsPct.fs then
 		local ov = H.safeNum(data.sellOddsPct, nil)
 		if ov ~= nil then
-			local oHex = (ov >= 80) and okHex or ((ov >= 65) and blueHex or warnHex)
+			local oHex = (ov >= 54) and okHex or ((ov >= 50) and blueHex or warnHex)
 			c.sellOddsPct.fs:SetText(format("|cff%s%.0f%%|r", oHex, ov))
 		else
 			c.sellOddsPct.fs:SetText(dash)
@@ -3637,7 +3637,7 @@ function B.buildSubViewPanes(body, v)
 			EFUI.SetFilterOption("presetFilter", pr.key)
 		end, { pill = true, fontSize = 10 })
 		pbtn:SetPoint("LEFT", prevPreset, "RIGHT", (i == 1) and 8 or 3, 0)
-		local tipTxt = (pr.key == "safe") and "Conf A/B + Odds >= 75% + DMR <= 20%."
+		local tipTxt = (pr.key == "safe") and "Conf A/B + Odds >= 50% + DMR <= 20%."
 			or ((pr.key == "high_profit") and "Net Profit >= 5g." or "Show all rows passing active filters.")
 		H.attachTooltip(pbtn, "Preset: " .. pr.label, tipTxt, "ANCHOR_BOTTOM")
 		v.presetBtns[pr.key] = pbtn
