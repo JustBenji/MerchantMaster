@@ -21,6 +21,35 @@ local C = {
     FOOTER_H = 18,
     NARROW_BAR_H = 28,
     NARROW_BAR_W = 248,
+    NEWS_BTN_W = 68,
+    NEWS_BTN_H = 20,
+    SENT_PILL_W = 26,
+    SENT_PILL_H = 15,
+    SENT_POP_W = 348,
+    SENT_POP_H = 352,
+    SENT_MAX_ACTIVE_ROWS = 5,
+    SENT_MAX_SEARCH_ROWS = 5,
+    SENT_MAX_TAGS = 50,
+    SENT_DEFAULT_TTL_DAYS = 3,
+    SENT_TTL_DAYS = { 3, 7, 14, 30 },
+    SENT_TIP_LINE = "Tag -1 within 4h of hotfix/patch notes (best <=8h; avoid DUMP past 24h bottom).",
+    SENT_PRESETS = {
+        { key = "herbs",      label = "Herbs" },
+        { key = "ores",       label = "Ores" },
+        { key = "skins",      label = "Skins" },
+        { key = "cloth",      label = "Cloth" },
+        { key = "enchanting", label = "Ench" },
+        { key = "elementals", label = "Elem" },
+        { key = "flasks",     label = "Flask" },
+        { key = "elixirs",    label = "Elix" },
+        { key = "potions",    label = "Pot" },
+        { key = "food",       label = "Food" },
+    },
+    SENT_PRESET_LABELS = {
+        herbs = "Herbs", ores = "Ores", skins = "Skins", cloth = "Cloth",
+        enchanting = "Enchanting", elementals = "Elementals", flasks = "Flasks",
+        elixirs = "Elixirs", potions = "Potions", food = "Food", consumables = "Consumables",
+    },
     DEFAULT_W = 1320,
     DEFAULT_H = 740,
     EMPTY_TBL = {},
@@ -55,17 +84,29 @@ local C = {
         negBright    = { 0.984, 0.443, 0.522, 1.00 }, -- #FB7185
         negTagBg     = { 0.957, 0.247, 0.369, 0.18 },
         negTagBrd    = { 0.957, 0.247, 0.369, 0.52 },
+        bearDumpBrd  = { 0.984, 0.443, 0.522, 0.85 }, -- #FB7185 @ 85% (WCAG >= 4.43:1)
         warn         = { 0.961, 0.620, 0.043, 1.00 }, -- #F59E0B
         warnBright   = { 0.984, 0.749, 0.141, 1.00 }, -- #FBBF24
         warnGold     = { 0.988, 0.827, 0.302, 1.00 }, -- #FCD34D
         warnLight    = { 1.000, 0.882, 0.451, 1.00 }, -- #FFE173
         warnTagBg    = { 0.961, 0.620, 0.043, 0.16 },
         warnTagBrd   = { 0.961, 0.620, 0.043, 0.46 },
+        timeExitBrd  = { 0.984, 0.749, 0.141, 0.65 }, -- #FBBF24 @ 65% (WCAG >= 4.63:1)
         infoBright   = { 0.490, 0.827, 0.988, 1.00 }, -- #7DD3FC
         infoTagBg    = { 0.220, 0.741, 0.973, 0.15 },
         infoTagBrd   = { 0.220, 0.741, 0.973, 0.44 },
         violetTagBg  = { 0.506, 0.549, 0.973, 0.16 },
         violetTagBrd = { 0.506, 0.549, 0.973, 0.44 },
+        sentPopover    = { 0.063, 0.086, 0.133, 0.99 }, -- #101622
+        sentPosBg      = { 0.063, 0.725, 0.506, 0.18 },
+        sentPosBrd     = { 0.063, 0.725, 0.506, 0.65 },
+        sentNegBg      = { 0.957, 0.247, 0.369, 0.20 },
+        sentNegBrd     = { 0.984, 0.443, 0.522, 0.85 }, -- #FB7185 @ 85%
+        sentPropNegBg  = { 0.961, 0.620, 0.043, 0.18 },
+        sentPropNegBrd = { 0.984, 0.749, 0.141, 0.65 }, -- #FBBF24 @ 65%
+        sentPropPosBg  = { 0.078, 0.722, 0.651, 0.16 },
+        sentPropPosBrd = { 0.078, 0.722, 0.651, 0.62 },
+        sentNeuBrd     = { 0.337, 0.431, 0.557, 1.00 }, -- #566E8E (WCAG >= 3.34:1)
     },
     BUY_COLS = {
         { key = "name",     label = "#  ITEM",  flex = true, align = "LEFT",   tip = "Rank and item name. Click to sort by name; right-click any header to restore default Top 20 rank." },
@@ -90,7 +131,7 @@ local C = {
         { key = "spot",     label = "LOWEST",   w = 64,      align = "RIGHT",  tip = "Current lowest live AH buyout price per unit." },
         { key = "vs7d",     label = "VS 7D",    w = 54,      align = "RIGHT",  tip = "Current lowest price compared to the 7-day AH market average." },
         { key = "netVal",   label = "NET PAY",  w = 78,      align = "RIGHT",  tip = "Estimated total gold you receive after the 5% AH cut if you sell your tradable stack at the current lowest price." },
-        { key = "window",   label = "WINDOW",   w = 102,     align = "CENTER", tip = "Actionable sell window strength (AT NPC CAP, PRIME SELL, SELL NOW, or GOOD). Dipped or held stock is excluded." },
+        { key = "window",   label = "WINDOW",   w = 102,     align = "CENTER", tip = "Actionable sell window strength (DUMP (-1), EXIT (~-), AT NPC CAP, TIME EXIT, PRIME SELL, SELL NOW, or GOOD). Dipped or held stock is excluded." },
     },
     EMPTY_BUY_TEXT = "No qualified buy opportunities found (all scanned items failed liquidity, fee-trap, or NPC cap filters).",
     EMPTY_SELL_NO_STOCK = "No owned tradable items with live AH prices found across this economy.",
@@ -472,12 +513,15 @@ function H.sellWinTone(r)
     local tone = r.winTone or r.windowTone
     if type(tone) == "string" and tone ~= "" then
         local low = tone:lower()
-        if low == "at_cap" or low == "prime" or low == "sell" or low == "good" then
+        if low == "bear_dump" or low == "dump" then return "bear_dump" end
+        if low == "at_cap" or low == "time_exit" or low == "prime" or low == "sell" or low == "good" then
             return low
         end
     end
     local txt = H.sellWinText(r):upper()
-    if txt:find("CAP", 1, true) then return "at_cap"
+    if txt:find("DUMP", 1, true) or txt:find("EXIT (~-", 1, true) then return "bear_dump"
+    elseif txt:find("CAP", 1, true) then return "at_cap"
+    elseif txt:find("TIME", 1, true) then return "time_exit"
     elseif txt:find("PRIME", 1, true) then return "prime"
     elseif txt:find("SELL", 1, true) then return "sell"
     end
@@ -490,7 +534,8 @@ function H.sellWinRank(r)
         if wr ~= nil and wr == wr then return wr end
     end
     local t = H.sellWinTone(r)
-    if t == "at_cap" then return 4
+    if t == "bear_dump" then return 5
+    elseif t == "at_cap" or t == "time_exit" then return 4
     elseif t == "prime" then return 3
     elseif t == "sell" then return 2
     elseif t == "good" then return 1
@@ -499,14 +544,990 @@ function H.sellWinRank(r)
 end
 
 function H.sellWinStyle(tone)
-    if tone == "at_cap" then
+    if tone == "bear_dump" or tone == "dump" then
+        return C.COLORS.negTagBg, C.COLORS.bearDumpBrd, C.COLORS.textRoseLight
+    elseif tone == "at_cap" then
         return C.COLORS.negTagBg, C.COLORS.negTagBrd, C.COLORS.textRoseLight
+    elseif tone == "time_exit" then
+        return C.COLORS.warnTagBg, C.COLORS.timeExitBrd, C.COLORS.warnLight
     elseif tone == "prime" then
         return C.COLORS.posTagBg, C.COLORS.posTagBrd, C.COLORS.textMint
     elseif tone == "sell" then
         return C.COLORS.warnTagBg, C.COLORS.warnTagBrd, C.COLORS.warnLight
     end
     return C.COLORS.infoTagBg, C.COLORS.infoTagBrd, C.COLORS.infoBright
+end
+
+function H.zeroPush(b)
+    if b and type(b.SetPushedTextOffset) == "function" then
+        b:SetPushedTextOffset(0, 0)
+    end
+end
+
+function H.sentNowSec()
+    if type(_G.GetServerTime) == "function" then
+        local ok, t = pcall(_G.GetServerTime)
+        local n = ok and tonumber(t) or nil
+        if n and n > 0 and n == n then return floor(n) end
+    end
+    if type(_G.time) == "function" then
+        local ok, t = pcall(_G.time)
+        local n = ok and tonumber(t) or nil
+        if n and n > 0 and n == n then return floor(n) end
+    end
+    if os and os.time then
+        local n = tonumber(os.time())
+        if n and n > 0 and n == n then return floor(n) end
+    end
+    return 0
+end
+
+function H.fmtTtlRemaining(expSec, nowSec)
+    local exp = tonumber(expSec)
+    if not exp or exp <= 0 then return "--" end
+    local rem = max(0, floor(exp - (tonumber(nowSec) or H.sentNowSec())))
+    if rem <= 0 then return "exp" end
+    if rem < 3600 then return format("%dm", max(1, floor(rem / 60))) end
+    if rem < 86400 then return format("%dh", floor(rem / 3600)) end
+    local d = floor(rem / 86400)
+    local h = floor((rem % 86400) / 3600)
+    if h > 0 then return format("%dd %dh", d, h) end
+    return format("%dd", d)
+end
+
+function H.sentBadgeStyle(sign, isDirect)
+    if sign == 1 then
+        if isDirect then
+            return C.COLORS.sentPosBg, C.COLORS.sentPosBrd, C.COLORS.textMint, "+1"
+        end
+        return C.COLORS.sentPropPosBg, C.COLORS.sentPropPosBrd, C.COLORS.textSkyLight, "~+"
+    elseif sign == -1 then
+        if isDirect then
+            return C.COLORS.sentNegBg, C.COLORS.sentNegBrd, C.COLORS.textRoseLight, "-1"
+        end
+        return C.COLORS.sentPropNegBg, C.COLORS.sentPropNegBrd, C.COLORS.warnLight, "~-"
+    end
+    return nil, nil, nil, nil
+end
+
+function H.sentResolveItemName(id)
+    local nid = tonumber(id)
+    if not nid then return tostring(id or "") end
+    local it = ns.ITEMS and ns.ITEMS[nid]
+    if type(it) == "table" and type(it.name) == "string" and it.name ~= "" then return it.name end
+    if ns.ITEM_NAMES_BY_ID and type(ns.ITEM_NAMES_BY_ID[nid]) == "string" and ns.ITEM_NAMES_BY_ID[nid] ~= "" then
+        return ns.ITEM_NAMES_BY_ID[nid]
+    end
+    return "Item #" .. tostring(nid)
+end
+
+function H.sentTagCmp(a, b)
+    if a.sign ~= b.sign then return a.sign < b.sign end
+    if a.exp ~= b.exp then return a.exp < b.exp end
+    return tostring(a.key) < tostring(b.key)
+end
+
+function H.sentPushEntry(view, st, kind, key, sign, exp, note)
+    if sign ~= 1 and sign ~= -1 then return end
+    if exp and exp > 0 and st.now > 0 and st.now >= exp then return end
+    local n = st.n + 1
+    st.n = n
+    local slot = view._sentTagSlotPool[n]
+    if not slot then
+        slot = {}
+        view._sentTagSlotPool[n] = slot
+    end
+    slot.kind = kind
+    slot.key = key
+    slot.sign = sign
+    slot.exp = exp or 0
+    slot.note = note
+    view._sentTagListBuf[n] = slot
+    if kind == "cat" then view._sentCatMapBuf[key] = sign end
+    if sign == -1 then st.bearN = st.bearN + 1 else st.bullN = st.bullN + 1 end
+    if exp and exp > 0 and (st.nextExp == nil or exp < st.nextExp) then st.nextExp = exp end
+end
+
+function H.sentScanPacked(view, st, tbl, kind)
+    if type(tbl) ~= "table" then return end
+    for k, rawStr in pairs(tbl) do
+        if type(rawStr) == "string" then
+            local vs, es, nt = rawStr:match("^([+-]?1):(%d+):?(.*)$")
+            local sv, ev = tonumber(vs), tonumber(es)
+            if (sv == 1 or sv == -1) and ev and ev > 0 then
+                local key = (kind == "item") and (tonumber(k) and floor(tonumber(k)) or k) or tostring(k)
+                H.sentPushEntry(view, st, kind, key, sv, floor(ev), (nt and #nt > 0) and nt or nil)
+            end
+        end
+    end
+end
+
+function H.sentReadTagList(view)
+    local out = view._sentTagListBuf
+    local catMap = view._sentCatMapBuf
+    for k in pairs(catMap) do catMap[k] = nil end
+    local st = view._sentScanState
+    if not st then
+        st = {}
+        view._sentScanState = st
+    end
+    st.n = 0
+    st.bearN = 0
+    st.bullN = 0
+    st.nextExp = nil
+    st.now = H.sentNowSec()
+
+    local mdl = H.top20Model()
+    local gotFromModel = false
+    if mdl and type(mdl.GetSentimentTags) == "function" then
+        local ok, raw = pcall(mdl.GetSentimentTags, st.now)
+        if ok and type(raw) == "table" then
+            gotFromModel = true
+            local entries = raw.entries
+            if type(entries) == "table" and #entries > 0 then
+                for i = 1, #entries do
+                    local e = entries[i]
+                    if type(e) == "table" then
+                        local k = e.key or e.itemID or e.catKey
+                        local kind = e.kind or (type(k) == "number" and "item" or "cat")
+                        H.sentPushEntry(view, st, kind, k, tonumber(e.sign or e.val or e.v) or 0, tonumber(e.exp or e.expiresAt) or 0, e.note)
+                    end
+                end
+            else
+                local iMap = raw.items or raw.i
+                local cMap = raw.cats or raw.c
+                if type(iMap) == "table" or type(cMap) == "table" then
+                    if type(iMap) == "table" then
+                        for k, v in pairs(iMap) do
+                            if type(v) == "table" then
+                                H.sentPushEntry(view, st, "item", tonumber(k) or k, tonumber(v.sign or v.val or v.v) or 0, tonumber(v.exp or v.expiresAt) or 0, v.note)
+                            end
+                        end
+                    end
+                    if type(cMap) == "table" then
+                        for k, v in pairs(cMap) do
+                            if type(v) == "table" then
+                                H.sentPushEntry(view, st, "cat", tostring(k), tonumber(v.sign or v.val or v.v) or 0, tonumber(v.exp or v.expiresAt) or 0, v.note)
+                            end
+                        end
+                    end
+                else
+                    for k, v in pairs(raw) do
+                        if type(v) == "table" then
+                            local s = tonumber(v.sign or v.val or v.v) or 0
+                            local e = tonumber(v.exp or v.expiresAt) or 0
+                            local nt = v.note
+                            local nk = tonumber(k)
+                            if type(k) == "string" and k:sub(1, 4) == "cat:" then
+                                H.sentPushEntry(view, st, "cat", k:sub(5), s, e, nt)
+                            elseif nk then
+                                H.sentPushEntry(view, st, "item", floor(nk), s, e, nt)
+                            elseif type(k) == "string" and C.SENT_PRESET_LABELS[k] then
+                                H.sentPushEntry(view, st, "cat", k, s, e, nt)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if not gotFromModel then
+        local db = _G.MerchantMasterDB
+        local root = (type(db) == "table" and type(db.gfSentiment) == "table") and db.gfSentiment or nil
+        if root then
+            H.sentScanPacked(view, st, root.i, "item")
+            H.sentScanPacked(view, st, root.c, "cat")
+        end
+    end
+
+    local n = st.n
+    for i = n + 1, #out do out[i] = nil end
+    if n > 1 then
+        tsort(out, H.sentTagCmp)
+    end
+    return out, n, st.bearN, st.bullN, st.nextExp
+end
+
+function H.sentApplyMutation(view, kind, keyOrId, sign, ttlDays, note)
+    local mdl = H.top20Model()
+    local ok, res, reason = false, false, nil
+    local days = tonumber(ttlDays) or C.SENT_DEFAULT_TTL_DAYS
+    if sign == 0 then
+        if kind == "cat" and mdl and type(mdl.SetCategorySentiment) == "function" then
+            ok, res, reason = pcall(mdl.SetCategorySentiment, keyOrId, 0)
+        elseif kind == "item" and mdl and type(mdl.SetItemSentiment) == "function" then
+            ok, res, reason = pcall(mdl.SetItemSentiment, keyOrId, 0)
+        elseif mdl and type(mdl.ClearSentimentTag) == "function" then
+            ok, res, reason = pcall(mdl.ClearSentimentTag, kind, keyOrId)
+        elseif mdl and type(mdl.SetSentimentTag) == "function" then
+            ok, res, reason = pcall(mdl.SetSentimentTag, kind, keyOrId, 0, days, nil)
+        end
+    else
+        if kind == "cat" and mdl and type(mdl.SetCategorySentiment) == "function" then
+            ok, res, reason = pcall(mdl.SetCategorySentiment, keyOrId, sign, days, note)
+        elseif kind == "item" and mdl and type(mdl.SetItemSentiment) == "function" then
+            ok, res, reason = pcall(mdl.SetItemSentiment, keyOrId, sign, days, note)
+        elseif mdl and type(mdl.SetSentimentTag) == "function" then
+            ok, res, reason = pcall(mdl.SetSentimentTag, kind, keyOrId, sign, days, note)
+        end
+    end
+    if not ok then
+        view._sentStatusMsg = "Sentiment engine unavailable"
+        return false
+    end
+    if res == false and reason == "cap_reached" then
+        view._sentStatusMsg = "Cap reached (50/50) -- clear old tags"
+        H.refreshSentimentPopover(view)
+        return false
+    end
+    view._sentStatusMsg = nil
+    view._sentBtnSynced = false
+    view._isDirectSnap = false
+    view._dirty = true
+    if mdl and type(mdl.Invalidate) == "function" then pcall(mdl.Invalidate) end
+    view:Render()
+    H.refreshSentimentPopover(view)
+    return true
+end
+
+function H.sentClearAll(view)
+    local mdl = H.top20Model()
+    if mdl and type(mdl.ClearAllSentiment) == "function" then
+        pcall(mdl.ClearAllSentiment)
+    elseif mdl and type(mdl.ClearSentimentTag) == "function" then
+        pcall(mdl.ClearSentimentTag, nil)
+    elseif type(_G.MerchantMasterDB) == "table" then
+        _G.MerchantMasterDB.gfSentiment = nil
+    end
+    view._sentStatusMsg = nil
+    view._sentBtnSynced = false
+    view._sentScrollOff = 0
+    view._isDirectSnap = false
+    view._dirty = true
+    if mdl and type(mdl.Invalidate) == "function" then pcall(mdl.Invalidate) end
+    view:Render()
+    H.refreshSentimentPopover(view)
+end
+
+function H.paintNewsBtn(view, cnt, bearN, bullN, nextExp)
+    local btn = view and view._newsBtn
+    if not btn then return end
+    local mdl = H.top20Model()
+    local curRev = (mdl and type(mdl.GetSentimentRev) == "function" and tonumber(mdl.GetSentimentRev())) or -1
+    local db = _G.MerchantMasterDB
+    view._sentBtnRev = curRev
+    view._sentBtnDbRef = (type(db) == "table") and db.gfSentiment or nil
+    view._sentBtnNextExp = nextExp
+    view._sentBtnSynced = true
+    view._sentActiveCount = cnt
+    view._sentBearCount = bearN
+    view._sentBullCount = bullN
+    if cnt <= 0 then
+        btn._txt:SetText("News")
+        H.setSurfaceColor(btn._bg, C.COLORS.chipIdle)
+        H.setSurfaceColor(btn._brd, C.COLORS.sentNeuBrd)
+        H.setSurfaceShown(btn._brd, true)
+        H.setTextColor(btn._txt, C.COLORS.textSecondary)
+    elseif bearN > 0 then
+        btn._txt:SetText(format("News (%d)", cnt))
+        H.setSurfaceColor(btn._bg, C.COLORS.sentNegBg)
+        H.setSurfaceColor(btn._brd, C.COLORS.sentNegBrd)
+        H.setSurfaceShown(btn._brd, true)
+        H.setTextColor(btn._txt, C.COLORS.textRoseLight)
+    else
+        btn._txt:SetText(format("News (%d)", cnt))
+        H.setSurfaceColor(btn._bg, C.COLORS.sentPosBg)
+        H.setSurfaceColor(btn._brd, C.COLORS.sentPosBrd)
+        H.setSurfaceShown(btn._brd, true)
+        H.setTextColor(btn._txt, C.COLORS.textMint)
+    end
+end
+
+function H.syncNewsBtnVisuals(view, force)
+    local btn = view and view._newsBtn
+    if not btn then return end
+    local mdl = H.top20Model()
+    local curRev = (mdl and type(mdl.GetSentimentRev) == "function" and tonumber(mdl.GetSentimentRev())) or -1
+    local db = _G.MerchantMasterDB
+    local curDbRef = (type(db) == "table") and db.gfSentiment or nil
+    local now = H.sentNowSec()
+    if (not force) and view._sentBtnSynced == true
+        and view._sentBtnRev == curRev
+        and view._sentBtnDbRef == curDbRef
+        and (view._sentBtnNextExp == nil or now < view._sentBtnNextExp) then
+        return
+    end
+    local _, cnt, bearN, bullN, nextExp = H.sentReadTagList(view)
+    H.paintNewsBtn(view, cnt, bearN, bullN, nextExp)
+end
+
+function H.renderRowSentimentBadge(r, d, card)
+    local sp = r and r._sentPill
+    if not sp then return end
+    local fullW = (card and card._nameW) or 100
+    if not d or (card and (card._col1W or 0) < 145) then
+        sp:Hide()
+        r._nameFs:SetWidth(fullW)
+        return
+    end
+    local sign = tonumber(d.sentimentSign)
+    local src = d.sentimentSource
+    if (sign == nil or sign == 0) and d.itemID then
+        local mdl = H.top20Model()
+        if mdl and type(mdl.ResolveItemSentiment) == "function" then
+            local ok, s, sr = pcall(mdl.ResolveItemSentiment, d.itemID)
+            if ok and tonumber(s) and tonumber(s) ~= 0 then
+                sign = tonumber(s)
+                src = sr
+            end
+        end
+    end
+    if sign == 1 or sign == -1 then
+        local isDirect = (src == "item" or src == "category" or d.sentimentDirect == true)
+        local bg, brd, tc, lbl = H.sentBadgeStyle(sign, isDirect)
+        if bg and lbl then
+            H.setSurfaceColor(sp._bg, bg)
+            H.setSurfaceColor(sp._brd, brd)
+            H.setSurfaceShown(sp._brd, true)
+            H.setTextColor(sp._txt, tc)
+            sp._txt:SetText(lbl)
+            sp:Show()
+            r._nameFs:SetWidth(max(44, fullW - 30))
+            return
+        end
+    end
+    sp:Hide()
+    r._nameFs:SetWidth(fullW)
+end
+
+function H.hideSentSearchDrop(view)
+    local pop = view and view._sentPopover
+    if pop and pop._searchDD then pop._searchDD:Hide() end
+end
+
+function H.closeSentimentPopover(view)
+    if not view then return end
+    H.hideSentSearchDrop(view)
+    local pop = view._sentPopover
+    if pop then
+        if pop._itemBox and pop._itemBox.ClearFocus then pcall(pop._itemBox.ClearFocus, pop._itemBox) end
+        if pop._noteBox and pop._noteBox.ClearFocus then pcall(pop._noteBox.ClearFocus, pop._noteBox) end
+        pop:Hide()
+    end
+    if view._sentCatcher then view._sentCatcher:Hide() end
+end
+
+function H.syncSentimentFormVisuals(view)
+    local pop = view and view._sentPopover
+    if not pop then return end
+    local curSign = view._sentDraftSign or -1
+    for i = 1, 3 do
+        local b = pop._segBtns[i]
+        local isAct = (b._signVal == curSign)
+        if isAct and curSign == -1 then
+            H.setSurfaceColor(b._bg, C.COLORS.sentNegBg)
+            H.setSurfaceColor(b._brd, C.COLORS.sentNegBrd)
+            H.setTextColor(b._txt, C.COLORS.textRoseLight)
+        elseif isAct and curSign == 1 then
+            H.setSurfaceColor(b._bg, C.COLORS.sentPosBg)
+            H.setSurfaceColor(b._brd, C.COLORS.sentPosBrd)
+            H.setTextColor(b._txt, C.COLORS.textMint)
+        elseif isAct then
+            H.setSurfaceColor(b._bg, C.COLORS.chipHoverBg)
+            H.setSurfaceColor(b._brd, C.COLORS.infoBright)
+            H.setTextColor(b._txt, C.COLORS.textPrimary)
+        else
+            H.setSurfaceColor(b._bg, C.COLORS.chipIdle)
+            H.setSurfaceColor(b._brd, C.COLORS.sentNeuBrd)
+            H.setTextColor(b._txt, C.COLORS.textSecondary)
+        end
+    end
+    local curTtl = view._sentDraftTtl or C.SENT_DEFAULT_TTL_DAYS
+    for i = 1, #pop._ttlBtns do
+        local b = pop._ttlBtns[i]
+        if b._ttlDays == curTtl then
+            H.setSurfaceColor(b._bg, C.COLORS.sentPropPosBg)
+            H.setSurfaceColor(b._brd, C.COLORS.sentPropPosBrd)
+            H.setTextColor(b._txt, C.COLORS.textSkyLight)
+        else
+            H.setSurfaceColor(b._bg, C.COLORS.chipIdle)
+            H.setSurfaceColor(b._brd, C.COLORS.sentNeuBrd)
+            H.setTextColor(b._txt, C.COLORS.textSecondary)
+        end
+    end
+end
+
+function H.refreshSentimentPopover(view)
+    local pop = view and view._sentPopover
+    if not pop then return end
+    local list, cnt, bearN, bullN, nextExp = H.sentReadTagList(view)
+    local catMap = view._sentCatMapBuf
+    pop._countFs:SetText(format("%d/%d", cnt, C.SENT_MAX_TAGS))
+    pop._activeLbl:SetText(format("ACTIVE TAGS (%d)", cnt))
+
+    for i = 1, #pop._presetBtns do
+        local b = pop._presetBtns[i]
+        local s = catMap[b._presetKey] or 0
+        if s == -1 then
+            H.setSurfaceColor(b._bg, C.COLORS.sentNegBg)
+            H.setSurfaceColor(b._brd, C.COLORS.sentNegBrd)
+            H.setTextColor(b._txt, C.COLORS.textRoseLight)
+            b._txt:SetText(b._presetLabel .. " -1")
+        elseif s == 1 then
+            H.setSurfaceColor(b._bg, C.COLORS.sentPosBg)
+            H.setSurfaceColor(b._brd, C.COLORS.sentPosBrd)
+            H.setTextColor(b._txt, C.COLORS.textMint)
+            b._txt:SetText(b._presetLabel .. " +1")
+        else
+            H.setSurfaceColor(b._bg, C.COLORS.chipIdle)
+            H.setSurfaceColor(b._brd, C.COLORS.sentNeuBrd)
+            H.setTextColor(b._txt, C.COLORS.textSecondary)
+            b._txt:SetText(b._presetLabel)
+        end
+    end
+
+    H.syncSentimentFormVisuals(view)
+
+    local maxOff = max(0, cnt - C.SENT_MAX_ACTIVE_ROWS)
+    local off = H.clamp(view._sentScrollOff or 0, 0, maxOff)
+    view._sentScrollOff = off
+    local now = H.sentNowSec()
+
+    if cnt <= 0 then
+        for i = 1, C.SENT_MAX_ACTIVE_ROWS do pop._activeRows[i]:Hide() end
+        pop._emptyFs:Show()
+    else
+        pop._emptyFs:Hide()
+        for i = 1, C.SENT_MAX_ACTIVE_ROWS do
+            local r = pop._activeRows[i]
+            local e = list[i + off]
+            if e then
+                r._entryKind = e.kind
+                r._entryKey = e.key
+                local bg, brd, tc, lbl = H.sentBadgeStyle(e.sign, true)
+                H.setSurfaceColor(r._badge._bg, bg)
+                H.setSurfaceColor(r._badge._brd, brd)
+                H.setTextColor(r._badge._txt, tc)
+                r._badge._txt:SetText(lbl)
+                local dispName = (e.kind == "cat")
+                    and ((C.SENT_PRESET_LABELS[e.key] or tostring(e.key)) .. " (preset)")
+                    or H.sentResolveItemName(e.key)
+                if type(e.note) == "string" and e.note ~= "" then
+                    dispName = dispName .. " -- " .. e.note
+                end
+                r._nameFs:SetText(dispName)
+                r._ttlFs:SetText(H.fmtTtlRemaining(e.exp, now))
+                r:Show()
+            else
+                r._entryKind = nil
+                r._entryKey = nil
+                r:Hide()
+            end
+        end
+    end
+
+    if view._sentStatusMsg and view._sentStatusMsg ~= "" then
+        pop._footerFs:SetText(view._sentStatusMsg)
+        H.setTextColor(pop._footerFs, C.COLORS.warnBright)
+    elseif cnt > 0 then
+        pop._footerFs:SetText(format("%d bearish, %d bullish | Auto-expires at TTL", bearN, bullN))
+        H.setTextColor(pop._footerFs, C.COLORS.infoBright)
+    else
+        pop._footerFs:SetText(C.SENT_TIP_LINE)
+        H.setTextColor(pop._footerFs, C.COLORS.textMuted)
+    end
+    H.paintNewsBtn(view, cnt, bearN, bullN, nextExp)
+end
+
+function H.openSentimentPopover(view, anchor)
+    local pop = view and view._sentPopover
+    if not pop then return end
+    H.hideTooltip(view)
+    pop:ClearAllPoints()
+    if anchor then
+        pop:SetPoint("TOPRIGHT", anchor, "BOTTOMRIGHT", 0, -4)
+    else
+        pop:SetPoint("CENTER", view.frame, "CENTER", 0, 0)
+    end
+    if pop.SetIgnoreParentAlpha then pop:SetIgnoreParentAlpha(true) end
+    pop:SetAlpha(1)
+    if view._sentCatcher then view._sentCatcher:Show() end
+    pop:Show()
+    H.refreshSentimentPopover(view)
+end
+
+function H.openSentimentPopoverForItem(view, itemID, itemName, anchor)
+    if not view or not view._sentPopover then return end
+    local id = tonumber(itemID)
+    if not id then return end
+    view._sentTargetId = floor(id)
+    local nm = (type(itemName) == "string" and itemName ~= "") and itemName or H.sentResolveItemName(id)
+    local pop = view._sentPopover
+    if pop._itemBox then
+        pop._suppressSearch = true
+        pop._itemBox:SetText(format("%s (%d)", nm, floor(id)))
+        pop._suppressSearch = false
+        if pop._itemPlaceholder then pop._itemPlaceholder:Hide() end
+    end
+    H.hideSentSearchDrop(view)
+    view._sentDraftSign = -1
+    H.openSentimentPopover(view, anchor or view._newsBtn)
+end
+
+function H.newsBtnClick(btn)
+    local view = btn and btn._view
+    if not view or not view._sentPopover then return end
+    if view._sentPopover:IsShown() then
+        H.closeSentimentPopover(view)
+    else
+        H.openSentimentPopover(view, btn)
+    end
+end
+
+function H.newsBtnEnter(btn)
+    local view = btn and btn._view
+    if not view then return end
+    local _, cnt, bearN, bullN, nextExp = H.sentReadTagList(view)
+    local rightTxt = (cnt > 0) and format("%d Active (%d/50)", cnt, C.SENT_MAX_TAGS) or "0 Active"
+    local rightCol = (bearN > 0) and C.COLORS.textRoseLight or ((bullN > 0) and C.COLORS.textMint or C.COLORS.infoBright)
+    local summary = (cnt > 0)
+        and format("Active tags: %d bearish (-1), %d bullish (+1) | Next expiry: %s.", bearN, bullN, H.fmtTtlRemaining(nextExp, H.sentNowSec()))
+        or "No active news tags. Click to tag items or presets (+1 / 0 / -1), or right-click any row."
+    H.showDoubleTooltip(btn, "News & Patch Sentiment", rightTxt, rightCol, nil, 0, summary .. " " .. C.SENT_TIP_LINE)
+end
+
+function H.sentPresetClick(btn, mouseBtn)
+    local view = btn and btn._view
+    if not view or not btn._presetKey then return end
+    H.sentReadTagList(view)
+    local cur = view._sentCatMapBuf[btn._presetKey] or 0
+    local nxt
+    if mouseBtn == "RightButton" then
+        if cur == 0 then nxt = 1 elseif cur == 1 then nxt = -1 else nxt = 0 end
+    else
+        if cur == 0 then nxt = -1 elseif cur == -1 then nxt = 1 else nxt = 0 end
+    end
+    H.sentApplyMutation(view, "cat", btn._presetKey, nxt, view._sentDraftTtl or C.SENT_DEFAULT_TTL_DAYS, nil)
+end
+
+function H.sentPresetEnter(btn)
+    local view = btn and btn._view
+    if not view then return end
+    local full = C.SENT_PRESET_LABELS[btn._presetKey] or btn._presetLabel
+    H.showDoubleTooltip(btn, full .. " Preset", "Click: 0 / -1 / +1", C.COLORS.infoBright, nil, 0,
+        "Left-click cycles Neutral -> Bearish (-1) -> Bullish (+1). Right-click reverses. Propagates across recipes via 3-pass cost-share.")
+end
+
+function H.sentSegClick(btn)
+    local view = btn and btn._view
+    if not view then return end
+    view._sentDraftSign = btn._signVal
+    H.syncSentimentFormVisuals(view)
+end
+
+function H.sentTtlClick(btn)
+    local view = btn and btn._view
+    if not view then return end
+    view._sentDraftTtl = btn._ttlDays
+    H.syncSentimentFormVisuals(view)
+end
+
+function H.sentSearchTextChanged(box, isUser)
+    local view = box and box._view
+    local pop = view and view._sentPopover
+    if not pop or pop._suppressSearch then return end
+    local q = tostring(box:GetText() or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if pop._itemPlaceholder then pop._itemPlaceholder:SetShown(q == "") end
+    local asNum = tonumber(q)
+    if asNum and asNum > 0 then
+        view._sentTargetId = floor(asNum)
+    elseif isUser then
+        view._sentTargetId = nil
+    end
+    if not isUser or #q < 2 then
+        H.hideSentSearchDrop(view)
+        return
+    end
+    local mdl = ns.GoblinFinanceModel
+    local res = nil
+    if mdl and type(mdl.SearchSecurities) == "function" then
+        local ok, list = pcall(mdl.SearchSecurities, q, C.SENT_MAX_SEARCH_ROWS)
+        if ok and type(list) == "table" then res = list end
+    end
+    local n = (type(res) == "table") and min(#res, C.SENT_MAX_SEARCH_ROWS) or 0
+    if n <= 0 then
+        H.hideSentSearchDrop(view)
+        return
+    end
+    for i = 1, C.SENT_MAX_SEARCH_ROWS do
+        local sr = pop._searchRows[i]
+        local rec = res[i]
+        if rec and rec.itemID then
+            sr._itemID = rec.itemID
+            sr._itemName = tostring(rec.name or rec.sym or ("Item #" .. tostring(rec.itemID)))
+            sr._txt:SetText(format("%s (#%d)", sr._itemName, floor(tonumber(rec.itemID) or 0)))
+            sr:Show()
+        else
+            sr._itemID = nil
+            sr:Hide()
+        end
+    end
+    pop._searchDD:SetHeight(6 + n * 20)
+    pop._searchDD:Show()
+end
+
+function H.sentSearchRowClick(btn)
+    local view = btn and btn._view
+    local pop = view and view._sentPopover
+    if not pop or not btn._itemID then return end
+    view._sentTargetId = floor(tonumber(btn._itemID) or 0)
+    pop._suppressSearch = true
+    pop._itemBox:SetText(format("%s (%d)", tostring(btn._itemName or ""), view._sentTargetId))
+    pop._suppressSearch = false
+    if pop._itemPlaceholder then pop._itemPlaceholder:Hide() end
+    H.hideSentSearchDrop(view)
+end
+
+function H.sentApplyClick(btn)
+    local view = btn and btn._view
+    local pop = view and view._sentPopover
+    if not pop then return end
+    local id = tonumber(view._sentTargetId)
+    if not id or id <= 0 then
+        local raw = tostring(pop._itemBox:GetText() or "")
+        local parsed = tonumber(raw:match("(%d+)"))
+        if parsed and parsed > 0 then id = floor(parsed) end
+    end
+    if not id or id <= 0 then
+        view._sentStatusMsg = "Pick an item or enter an item ID first"
+        H.refreshSentimentPopover(view)
+        return
+    end
+    local note = pop._noteBox and tostring(pop._noteBox:GetText() or "") or ""
+    if note == "" then note = nil end
+    H.sentApplyMutation(view, "item", floor(id), view._sentDraftSign or -1, view._sentDraftTtl or C.SENT_DEFAULT_TTL_DAYS, note)
+    if pop._noteBox then pop._noteBox:SetText("") end
+    if pop._notePlaceholder then pop._notePlaceholder:Show() end
+end
+
+function H.sentRemoveRowClick(btn)
+    local row = btn and btn._row
+    local view = row and row._view
+    if not view or not row._entryKind or not row._entryKey then return end
+    H.sentApplyMutation(view, row._entryKind, row._entryKey, 0, C.SENT_DEFAULT_TTL_DAYS, nil)
+end
+
+function H.sentActiveWheel(wrap, delta)
+    local view = wrap and wrap._view
+    if not view then return end
+    local step = (tonumber(delta) or 0) > 0 and -1 or 1
+    view._sentScrollOff = (view._sentScrollOff or 0) + step
+    H.refreshSentimentPopover(view)
+end
+
+function H.sentPopKeyDown(pop, key)
+    if key == "ESCAPE" then
+        if pop.SetPropagateKeyboardInput and not (_G.InCombatLockdown and _G.InCombatLockdown()) then
+            pcall(pop.SetPropagateKeyboardInput, pop, false)
+        end
+        H.closeSentimentPopover(pop._view)
+    elseif pop.SetPropagateKeyboardInput and not (_G.InCombatLockdown and _G.InCombatLockdown()) then
+        pcall(pop.SetPropagateKeyboardInput, pop, true)
+    end
+end
+
+function H.buildSentimentPopover(view)
+    local catcher = CreateFrame("Button", nil, _G.UIParent or view.frame)
+    catcher:SetAllPoints(_G.UIParent or view.frame)
+    if catcher.SetFrameStrata then catcher:SetFrameStrata("FULLSCREEN_DIALOG") end
+    if catcher.SetFrameLevel then catcher:SetFrameLevel(1) end
+    catcher._view = view
+    catcher:SetScript("OnClick", function(self) H.closeSentimentPopover(self._view) end)
+    catcher:Hide()
+
+    local pop = H.createCardFrame(_G.UIParent or view.frame, C.COLORS.sentPopover, C.COLORS.sentNeuBrd, 6)
+    pop:SetSize(C.SENT_POP_W, C.SENT_POP_H)
+    if pop.SetFrameStrata then pop:SetFrameStrata("FULLSCREEN_DIALOG") end
+    if pop.SetFrameLevel then pop:SetFrameLevel(30) end
+    if pop.SetClampedToScreen then pop:SetClampedToScreen(true) end
+    if pop.SetIgnoreParentAlpha then pop:SetIgnoreParentAlpha(true) end
+    if pop.EnableMouse then pop:EnableMouse(true) end
+    if pop.EnableKeyboard then pop:EnableKeyboard(true) end
+    pop._view = view
+    pop:SetScript("OnKeyDown", H.sentPopKeyDown)
+
+    -- Header (28px)
+    local hdrSep = H.mkSolid(pop, C.COLORS.border, "ARTWORK", 1)
+    hdrSep:SetPoint("TOPLEFT", pop, "TOPLEFT", 1, -28)
+    hdrSep:SetPoint("TOPRIGHT", pop, "TOPRIGHT", -1, -28)
+    hdrSep:SetHeight(1)
+
+    local ttlFs = H.mkFS(pop, 9, "bold", "LEFT", C.COLORS.textPrimary)
+    ttlFs:SetPoint("TOPLEFT", pop, "TOPLEFT", 8, -7)
+    ttlFs:SetText("NEWS & PATCH SENTIMENT")
+
+    local cntFs = H.mkFS(pop, 8, "semibold", "RIGHT", C.COLORS.textMuted)
+    cntFs:SetPoint("TOPRIGHT", pop, "TOPRIGHT", -102, -8)
+    cntFs:SetText("0/50")
+    pop._countFs = cntFs
+
+    local clrBtn = CreateFrame("Button", nil, pop)
+    clrBtn:SetSize(60, 18)
+    clrBtn:SetPoint("TOPRIGHT", pop, "TOPRIGHT", -34, -5)
+    H.zeroPush(clrBtn)
+    clrBtn._bg, clrBtn._brd = H.createPillSurface(clrBtn, C.COLORS.chipIdle, C.COLORS.sentNeuBrd, "BACKGROUND", 2)
+    clrBtn._txt = H.mkFS(clrBtn, 7.5, "bold", "CENTER", C.COLORS.textSecondary)
+    clrBtn._txt:SetAllPoints(clrBtn)
+    clrBtn._txt:SetText("Clear All")
+    clrBtn._view = view
+    clrBtn:SetScript("OnClick", function(self) H.sentClearAll(self._view) end)
+
+    local clsBtn = CreateFrame("Button", nil, pop)
+    clsBtn:SetSize(22, 18)
+    clsBtn:SetPoint("TOPRIGHT", pop, "TOPRIGHT", -8, -5)
+    H.zeroPush(clsBtn)
+    clsBtn._bg, clsBtn._brd = H.createPillSurface(clsBtn, C.COLORS.chipIdle, C.COLORS.sentNeuBrd, "BACKGROUND", 2)
+    clsBtn._txt = H.mkFS(clsBtn, 8, "bold", "CENTER", C.COLORS.textPrimary)
+    clsBtn._txt:SetAllPoints(clsBtn)
+    clsBtn._txt:SetText("X")
+    clsBtn._view = view
+    clsBtn:SetScript("OnClick", function(self) H.closeSentimentPopover(self._view) end)
+
+    -- Section 1: 2x5 Quick Presets (68px)
+    local pLbl = H.mkFS(pop, 7.5, "bold", "LEFT", C.COLORS.textSecondary)
+    pLbl:SetPoint("TOPLEFT", pop, "TOPLEFT", 8, -34)
+    pLbl:SetText("QUICK PRESETS (Click: 0 -> -1 -> +1)")
+
+    pop._presetBtns = {}
+    for i = 1, #C.SENT_PRESETS do
+        local pr = C.SENT_PRESETS[i]
+        local col = (i - 1) % 5
+        local row = floor((i - 1) / 5)
+        local b = CreateFrame("Button", nil, pop)
+        if b.RegisterForClicks then b:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
+        H.zeroPush(b)
+        b:SetSize(62, 22)
+        b:SetPoint("TOPLEFT", pop, "TOPLEFT", 8 + col * 67, -48 - row * 26)
+        b._bg, b._brd = H.createPillSurface(b, C.COLORS.chipIdle, C.COLORS.sentNeuBrd, "BACKGROUND", 2)
+        b._txt = H.mkFS(b, 7.5, "bold", "CENTER", C.COLORS.textSecondary)
+        b._txt:SetAllPoints(b)
+        b._txt:SetText(pr.label)
+        b._view = view
+        b._presetKey = pr.key
+        b._presetLabel = pr.label
+        b:SetScript("OnClick", H.sentPresetClick)
+        b:SetScript("OnEnter", H.sentPresetEnter)
+        b:SetScript("OnLeave", H.hideTooltip)
+        pop._presetBtns[i] = b
+    end
+
+    -- Section 2: Item Tag Editor (92px)
+    local sep1 = H.mkSolid(pop, C.COLORS.border, "ARTWORK", 1)
+    sep1:SetPoint("TOPLEFT", pop, "TOPLEFT", 1, -102)
+    sep1:SetPoint("TOPRIGHT", pop, "TOPRIGHT", -1, -102)
+    sep1:SetHeight(1)
+
+    local iLbl = H.mkFS(pop, 7.5, "bold", "LEFT", C.COLORS.textSecondary)
+    iLbl:SetPoint("TOPLEFT", pop, "TOPLEFT", 8, -108)
+    iLbl:SetText("ITEM TAG (or Right-Click any Top 20 row)")
+
+    local itemWrap = CreateFrame("Frame", nil, pop)
+    itemWrap:SetSize(332, 22)
+    itemWrap:SetPoint("TOPLEFT", pop, "TOPLEFT", 8, -122)
+    H.createPillSurface(itemWrap, C.COLORS.chipIdle, C.COLORS.sentNeuBrd, "BACKGROUND", 2)
+
+    local itemBox = CreateFrame("EditBox", nil, itemWrap)
+    itemBox:SetPoint("TOPLEFT", itemWrap, "TOPLEFT", 6, -2)
+    itemBox:SetPoint("BOTTOMRIGHT", itemWrap, "BOTTOMRIGHT", -6, 2)
+    if itemBox.SetAutoFocus then itemBox:SetAutoFocus(false) end
+    H.applyFont(itemBox, 8.5, "regular")
+    H.setTextColor(itemBox, C.COLORS.textPrimary)
+    itemBox._view = view
+    itemBox:SetScript("OnTextChanged", H.sentSearchTextChanged)
+    itemBox:SetScript("OnEscapePressed", function(self) self:ClearFocus(); H.hideSentSearchDrop(self._view) end)
+    pop._itemBox = itemBox
+
+    local itemPh = H.mkFS(itemWrap, 8, "regular", "LEFT", C.COLORS.textMuted)
+    itemPh:SetPoint("LEFT", itemWrap, "LEFT", 6, 0)
+    itemPh:SetText("Item name or ID (e.g. Demonsage)...")
+    pop._itemPlaceholder = itemPh
+
+    -- Segmented [-1 Bear] [0 Clear] [+1 Bull] + 4 TTL chips [3d][7d][14d][30d]
+    local segSpecs = { { -1, "-1 Bear" }, { 0, "0 Clear" }, { 1, "+1 Bull" } }
+    pop._segBtns = {}
+    for i = 1, 3 do
+        local b = CreateFrame("Button", nil, pop)
+        H.zeroPush(b)
+        b:SetSize(56, 20)
+        b:SetPoint("TOPLEFT", pop, "TOPLEFT", 8 + (i - 1) * 60, -148)
+        b._bg, b._brd = H.createPillSurface(b, C.COLORS.chipIdle, C.COLORS.sentNeuBrd, "BACKGROUND", 2)
+        b._txt = H.mkFS(b, 7.5, "bold", "CENTER", C.COLORS.textSecondary)
+        b._txt:SetAllPoints(b)
+        b._txt:SetText(segSpecs[i][2])
+        b._view = view
+        b._signVal = segSpecs[i][1]
+        b:SetScript("OnClick", H.sentSegClick)
+        pop._segBtns[i] = b
+    end
+
+    pop._ttlBtns = {}
+    for i = 1, #C.SENT_TTL_DAYS do
+        local dVal = C.SENT_TTL_DAYS[i]
+        local b = CreateFrame("Button", nil, pop)
+        H.zeroPush(b)
+        b:SetSize(34, 20)
+        b:SetPoint("TOPLEFT", pop, "TOPLEFT", 194 + (i - 1) * 37, -148)
+        b._bg, b._brd = H.createPillSurface(b, C.COLORS.chipIdle, C.COLORS.sentNeuBrd, "BACKGROUND", 2)
+        b._txt = H.mkFS(b, 7.5, "bold", "CENTER", C.COLORS.textSecondary)
+        b._txt:SetAllPoints(b)
+        b._txt:SetText(format("%dd", dVal))
+        b._view = view
+        b._ttlDays = dVal
+        b:SetScript("OnClick", H.sentTtlClick)
+        pop._ttlBtns[i] = b
+    end
+
+    -- Note EditBox + Apply CTA
+    local noteWrap = CreateFrame("Frame", nil, pop)
+    noteWrap:SetSize(262, 20)
+    noteWrap:SetPoint("TOPLEFT", pop, "TOPLEFT", 8, -172)
+    H.createPillSurface(noteWrap, C.COLORS.chipIdle, C.COLORS.sentNeuBrd, "BACKGROUND", 2)
+
+    local noteBox = CreateFrame("EditBox", nil, noteWrap)
+    noteBox:SetPoint("TOPLEFT", noteWrap, "TOPLEFT", 6, -1)
+    noteBox:SetPoint("BOTTOMRIGHT", noteWrap, "BOTTOMRIGHT", -6, 1)
+    if noteBox.SetAutoFocus then noteBox:SetAutoFocus(false) end
+    if noteBox.SetMaxLetters then noteBox:SetMaxLetters(32) end
+    H.applyFont(noteBox, 8, "regular")
+    H.setTextColor(noteBox, C.COLORS.textPrimary)
+    noteBox._view = view
+    noteBox:SetScript("OnTextChanged", function(self)
+        local p = self._view and self._view._sentPopover
+        if p and p._notePlaceholder then p._notePlaceholder:SetShown((self:GetText() or "") == "") end
+    end)
+    noteBox:SetScript("OnEnterPressed", function(self) self:ClearFocus(); H.sentApplyClick(self) end)
+    noteBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+    pop._noteBox = noteBox
+
+    local notePh = H.mkFS(noteWrap, 8, "regular", "LEFT", C.COLORS.textMuted)
+    notePh:SetPoint("LEFT", noteWrap, "LEFT", 6, 0)
+    notePh:SetText("Note (optional, 32c max)")
+    pop._notePlaceholder = notePh
+
+    local applyBtn = CreateFrame("Button", nil, pop)
+    H.zeroPush(applyBtn)
+    applyBtn:SetSize(64, 20)
+    applyBtn:SetPoint("TOPLEFT", pop, "TOPLEFT", 276, -172)
+    applyBtn._bg, applyBtn._brd = H.createPillSurface(applyBtn, C.COLORS.sentPosBg, C.COLORS.sentPosBrd, "BACKGROUND", 2)
+    applyBtn._txt = H.mkFS(applyBtn, 8, "bold", "CENTER", C.COLORS.textMint)
+    applyBtn._txt:SetAllPoints(applyBtn)
+    applyBtn._txt:SetText("Apply")
+    applyBtn._view = view
+    applyBtn:SetScript("OnClick", H.sentApplyClick)
+
+    -- Section 3: Pooled Active Tags List (132px)
+    local sep2 = H.mkSolid(pop, C.COLORS.border, "ARTWORK", 1)
+    sep2:SetPoint("TOPLEFT", pop, "TOPLEFT", 1, -198)
+    sep2:SetPoint("TOPRIGHT", pop, "TOPRIGHT", -1, -198)
+    sep2:SetHeight(1)
+
+    local aLbl = H.mkFS(pop, 7.5, "bold", "LEFT", C.COLORS.textSecondary)
+    aLbl:SetPoint("TOPLEFT", pop, "TOPLEFT", 8, -203)
+    aLbl:SetText("ACTIVE TAGS (0)")
+    pop._activeLbl = aLbl
+
+    local listWrap = CreateFrame("Frame", nil, pop)
+    listWrap:SetPoint("TOPLEFT", pop, "TOPLEFT", 8, -216)
+    listWrap:SetSize(332, 110)
+    if listWrap.EnableMouseWheel then listWrap:EnableMouseWheel(true) end
+    listWrap._view = view
+    listWrap:SetScript("OnMouseWheel", H.sentActiveWheel)
+
+    pop._activeRows = {}
+    for i = 1, C.SENT_MAX_ACTIVE_ROWS do
+        local r = CreateFrame("Frame", nil, listWrap)
+        r:SetSize(332, 22)
+        r:SetPoint("TOPLEFT", listWrap, "TOPLEFT", 0, -(i - 1) * 22)
+        r._view = view
+
+        local bg = CreateFrame("Frame", nil, r)
+        bg:SetSize(26, 15)
+        bg:SetPoint("LEFT", r, "LEFT", 0, 0)
+        bg._bg, bg._brd = H.createPillSurface(bg, C.COLORS.sentNegBg, C.COLORS.sentNegBrd, "BACKGROUND", 2)
+        bg._txt = H.mkFS(bg, 7.5, "bold", "CENTER", C.COLORS.textRoseLight)
+        bg._txt:SetAllPoints(bg)
+
+        local nmFs = H.mkFS(r, 8.5, "semibold", "LEFT", C.COLORS.textPrimary)
+        nmFs:SetPoint("LEFT", r, "LEFT", 32, 0)
+        nmFs:SetWidth(218)
+        if nmFs.SetWordWrap then nmFs:SetWordWrap(false) end
+
+        local tFs = H.mkFS(r, 8, "regular", "RIGHT", C.COLORS.textMuted)
+        tFs:SetPoint("RIGHT", r, "RIGHT", -24, 0)
+        tFs:SetWidth(54)
+
+        local rmBtn = CreateFrame("Button", nil, r)
+        H.zeroPush(rmBtn)
+        rmBtn:SetSize(18, 16)
+        rmBtn:SetPoint("RIGHT", r, "RIGHT", 0, 0)
+        rmBtn._bg, rmBtn._brd = H.createPillSurface(rmBtn, C.COLORS.chipIdle, C.COLORS.sentNeuBrd, "BACKGROUND", 2)
+        rmBtn._txt = H.mkFS(rmBtn, 7.5, "bold", "CENTER", C.COLORS.textSecondary)
+        rmBtn._txt:SetAllPoints(rmBtn)
+        rmBtn._txt:SetText("x")
+        rmBtn._row = r
+        rmBtn:SetScript("OnClick", H.sentRemoveRowClick)
+
+        r._badge = bg
+        r._nameFs = nmFs
+        r._ttlFs = tFs
+        r:Hide()
+        pop._activeRows[i] = r
+    end
+
+    local empFs = H.mkFS(listWrap, 8.5, "regular", "CENTER", C.COLORS.textMuted)
+    empFs:SetAllPoints(listWrap)
+    if empFs.SetWordWrap then empFs:SetWordWrap(true) end
+    empFs:SetText("No active news tags. Click a preset above or right-click any Top 20 row.")
+    pop._emptyFs = empFs
+
+    -- Footer (20px)
+    local ftSep = H.mkSolid(pop, C.COLORS.border, "ARTWORK", 1)
+    ftSep:SetPoint("BOTTOMLEFT", pop, "BOTTOMLEFT", 1, 20)
+    ftSep:SetPoint("BOTTOMRIGHT", pop, "BOTTOMRIGHT", -1, 20)
+    ftSep:SetHeight(1)
+
+    local ftFs = H.mkFS(pop, 7.5, "regular", "LEFT", C.COLORS.textMuted)
+    ftFs:SetPoint("BOTTOMLEFT", pop, "BOTTOMLEFT", 8, 4)
+    ftFs:SetPoint("BOTTOMRIGHT", pop, "BOTTOMRIGHT", -8, 4)
+    if ftFs.SetWordWrap then ftFs:SetWordWrap(false) end
+    ftFs:SetText(C.SENT_TIP_LINE)
+    pop._footerFs = ftFs
+
+    -- Pre-allocated 5-row Search Suggestion Overlay (zero OnUpdate, zero runtime alloc)
+    local sdd = H.createCardFrame(pop, C.COLORS.panelHdr, C.COLORS.sentNeuBrd, 4)
+    sdd:SetPoint("TOPLEFT", itemWrap, "BOTTOMLEFT", 0, -2)
+    sdd:SetSize(332, 106)
+    if sdd.SetFrameLevel then sdd:SetFrameLevel(40) end
+    pop._searchDD = sdd
+    pop._searchRows = {}
+    for i = 1, C.SENT_MAX_SEARCH_ROWS do
+        local sr = CreateFrame("Button", nil, sdd)
+        H.zeroPush(sr)
+        sr:SetSize(324, 20)
+        sr:SetPoint("TOPLEFT", sdd, "TOPLEFT", 4, -3 - (i - 1) * 20)
+        sr._txt = H.mkFS(sr, 8, "semibold", "LEFT", C.COLORS.textPrimary)
+        sr._txt:SetAllPoints(sr)
+        sr._view = view
+        sr:SetScript("OnClick", H.sentSearchRowClick)
+        sr:Hide()
+        pop._searchRows[i] = sr
+    end
+    sdd:Hide()
+    pop:Hide()
+
+    view._sentCatcher = catcher
+    view._sentPopover = pop
 end
 
 function H.resolveRowIcon(r)
@@ -857,10 +1878,14 @@ function H.rowsWrapWheel(wrap, delta)
     H.repositionCardRows(card)
 end
 
-function H.rowClick(btn)
+function H.rowClick(btn, mouseBtn)
     local view = btn._view
     local row = btn._rowData
     if view and row then
+        if mouseBtn == "RightButton" then
+            H.openSentimentPopoverForItem(view, row.itemID, row.name, btn)
+            return
+        end
         H.openDeepDive(view, row)
     end
 end
@@ -1031,9 +2056,12 @@ function H.syncProvenToggleVisuals(view)
     local card = view._buyCard
     local pBtn = card._provenBtn
     local bBtn = card._boeBtn
+    local nBtn = view._newsBtn
     if not pBtn or not bBtn then return end
     local isProven = (view._provenOnly == true)
     local isBoe = (view._includeBoE == true)
+    local isNarrow = (view._isNarrow == true)
+    local rightAnchor = pBtn
     if isProven then
         H.setSurfaceColor(pBtn._bg, C.COLORS.posTagBg)
         H.setSurfaceColor(pBtn._brd, C.COLORS.posTagBrd)
@@ -1053,19 +2081,29 @@ function H.syncProvenToggleVisuals(view)
             H.setTextColor(bBtn._txt, C.COLORS.textSecondary)
             bBtn._txt:SetText("Strict")
         end
-        card._subFs:ClearAllPoints()
-        card._subFs:SetPoint("LEFT", card._titleFs, "RIGHT", 8, 0)
-        card._subFs:SetPoint("RIGHT", bBtn, "LEFT", -6, 0)
+        rightAnchor = bBtn
     else
         H.setSurfaceColor(pBtn._bg, C.COLORS.chipIdle)
         H.setSurfaceColor(pBtn._brd, C.COLORS.borderStrong)
         H.setSurfaceShown(pBtn._brd, true)
         H.setTextColor(pBtn._txt, C.COLORS.textSecondary)
         bBtn:Hide()
-        card._subFs:ClearAllPoints()
-        card._subFs:SetPoint("LEFT", card._titleFs, "RIGHT", 8, 0)
-        card._subFs:SetPoint("RIGHT", pBtn, "LEFT", -6, 0)
     end
+    if nBtn then
+        nBtn:ClearAllPoints()
+        if isNarrow and view._narrowBar then
+            if nBtn.SetParent then nBtn:SetParent(view.frame) end
+            nBtn:SetPoint("LEFT", view._narrowBar, "RIGHT", 6, 0)
+        else
+            if nBtn.SetParent then nBtn:SetParent(card._hdr) end
+            nBtn:SetPoint("RIGHT", rightAnchor, "LEFT", -4, 0)
+            rightAnchor = nBtn
+        end
+        nBtn:Show()
+    end
+    card._subFs:ClearAllPoints()
+    card._subFs:SetPoint("LEFT", card._titleFs, "RIGHT", 8, 0)
+    card._subFs:SetPoint("RIGHT", rightAnchor, "LEFT", -6, 0)
 end
 
 function H.provenBtnClick(btn)
@@ -1120,6 +2158,8 @@ end
 ---------------------------------------------------------------------------------------------------
 function H.mkRowButton(parent, view, idx, isSell)
     local b = CreateFrame("Button", nil, parent)
+    if b.RegisterForClicks then b:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
+    H.zeroPush(b)
     b._view = view
     b._idx = idx
     b._isSell = isSell
@@ -1164,6 +2204,17 @@ function H.mkRowButton(parent, view, idx, isSell)
     pill._brd = pBrd
     pill._txt = pTxt
 
+    local sentPill = CreateFrame("Frame", nil, b)
+    sentPill:SetSize(C.SENT_PILL_W, C.SENT_PILL_H)
+    local spBg, spBrd = H.createPillSurface(sentPill, C.COLORS.sentNegBg, C.COLORS.sentNegBrd, "BACKGROUND", 1)
+    local spTxt = H.mkFS(sentPill, 7.5, "bold", "CENTER", C.COLORS.textRoseLight)
+    spTxt:SetAllPoints(sentPill)
+    if spTxt.SetWordWrap then spTxt:SetWordWrap(false) end
+    sentPill._bg = spBg
+    sentPill._brd = spBrd
+    sentPill._txt = spTxt
+    sentPill:Hide()
+
     b._stripe = stripe
     b._hover = hover
     b._sep = sep
@@ -1171,6 +2222,7 @@ function H.mkRowButton(parent, view, idx, isSell)
     b._iconBg = iconBg
     b._iconTex = iconTex
     b._nameFs = nameFs
+    b._sentPill = sentPill
     b._c2Fs = c2Fs
     b._c3Fs = c3Fs
     b._c4Fs = c4Fs
@@ -1223,6 +2275,7 @@ function H.buildTableCard(view, isSell)
     local provenBtn, boeBtn = nil, nil
     if not isSell then
         provenBtn = CreateFrame("Button", nil, hdr)
+        H.zeroPush(provenBtn)
         provenBtn:SetSize(124, 20)
         provenBtn:SetPoint("RIGHT", hdr, "RIGHT", -8, 0)
         provenBtn._bg, provenBtn._brd = H.createPillSurface(provenBtn, C.COLORS.chipIdle, C.COLORS.borderStrong, "BACKGROUND", 2)
@@ -1235,6 +2288,7 @@ function H.buildTableCard(view, isSell)
         provenBtn:SetScript("OnLeave", H.hideTooltip)
 
         boeBtn = CreateFrame("Button", nil, hdr)
+        H.zeroPush(boeBtn)
         boeBtn:SetSize(44, 20)
         boeBtn:SetPoint("RIGHT", provenBtn, "LEFT", -4, 0)
         boeBtn._bg, boeBtn._brd = H.createPillSurface(boeBtn, C.COLORS.chipIdle, C.COLORS.borderStrong, "BACKGROUND", 2)
@@ -1247,9 +2301,23 @@ function H.buildTableCard(view, isSell)
         boeBtn:SetScript("OnLeave", H.hideTooltip)
         boeBtn:Hide()
 
+        local newsBtn = CreateFrame("Button", nil, hdr)
+        H.zeroPush(newsBtn)
+        newsBtn:SetSize(C.NEWS_BTN_W, C.NEWS_BTN_H)
+        newsBtn:SetPoint("RIGHT", provenBtn, "LEFT", -4, 0)
+        newsBtn._bg, newsBtn._brd = H.createPillSurface(newsBtn, C.COLORS.chipIdle, C.COLORS.sentNeuBrd, "BACKGROUND", 2)
+        newsBtn._txt = H.mkFS(newsBtn, 7.5, "bold", "CENTER", C.COLORS.textSecondary)
+        newsBtn._txt:SetAllPoints(newsBtn)
+        newsBtn._txt:SetText("News")
+        newsBtn._view = view
+        newsBtn:SetScript("OnClick", H.newsBtnClick)
+        newsBtn:SetScript("OnEnter", H.newsBtnEnter)
+        newsBtn:SetScript("OnLeave", H.hideTooltip)
+        view._newsBtn = newsBtn
+
         sub:ClearAllPoints()
         sub:SetPoint("LEFT", ttl, "RIGHT", 8, 0)
-        sub:SetPoint("RIGHT", provenBtn, "LEFT", -6, 0)
+        sub:SetPoint("RIGHT", newsBtn, "LEFT", -6, 0)
     end
 
     local body = CreateFrame("Frame", nil, card)
@@ -1505,6 +2573,8 @@ function H.layoutTableCard(card, cols, colX, colW, cardW, cardH, rowH)
     local iconX = colX[1] + 25
     local nameX = iconX + (iconSz + 2) + 6
     local nameW = max(60, (colX[1] + colW[1]) - nameX - 4)
+    card._col1W = colW[1]
+    card._nameW = nameW
 
     for i = 1, C.MAX_ROWS do
         local r = card._rows[i]
@@ -1529,6 +2599,11 @@ function H.layoutTableCard(card, cols, colX, colW, cardW, cardH, rowH)
         if r._lastNameSz ~= nameFontSz then
             H.applyFont(r._nameFs, nameFontSz, "semibold")
             r._lastNameSz = nameFontSz
+        end
+        if r._sentPill then
+            r._sentPill:ClearAllPoints()
+            r._sentPill:SetPoint("RIGHT", r, "LEFT", colX[1] + colW[1] - 4, 0)
+            r._sentPill:SetSize(C.SENT_PILL_W, C.SENT_PILL_H)
         end
 
         r._c2Fs:ClearAllPoints()
@@ -1655,6 +2730,7 @@ function H.renderBuyCard(view, snap)
                 end
 
                 r._nameFs:SetText(tostring(d.name or d.sym or ""))
+                H.renderRowSentimentBadge(r, d, card)
 
                 local ia = (isProven and type(d.invAlpha) == "table") and d.invAlpha or nil
                 if ia then
@@ -1830,6 +2906,7 @@ function H.renderSellCard(view, snap)
                 end
 
                 r._nameFs:SetText(tostring(d.name or d.sym or ""))
+                H.renderRowSentimentBadge(r, d, card)
 
                 r._c2Fs:SetText(H.fmtQty(H.sellQty(d)))
                 H.setTextColor(r._c2Fs, C.COLORS.textPrimary)
@@ -1935,6 +3012,7 @@ end
 function H.cleanupOnHide(view)
     if not view then return end
     H.hideTooltip(view)
+    H.closeSentimentPopover(view)
     if view._buyCard and type(view._buyCard._rows) == "table" then
         local rows = view._buyCard._rows
         for i = 1, #rows do
@@ -1997,8 +3075,9 @@ function Proto:Layout(w, h)
     if isNarrow then
         local topPad = 8
         local barGap = 8
+        local barOffX = -floor((C.NEWS_BTN_W + 6) * 0.5)
         self._narrowBar:ClearAllPoints()
-        self._narrowBar:SetPoint("TOP", self.frame, "TOP", 0, -topPad)
+        self._narrowBar:SetPoint("TOP", self.frame, "TOP", barOffX, -topPad)
         self._narrowBar:SetSize(C.NARROW_BAR_W, C.NARROW_BAR_H)
 
         local cardTop = topPad + C.NARROW_BAR_H + barGap
@@ -2094,6 +3173,7 @@ function Proto:Render()
     local snap = self._snapshot
     H.renderBuyCard(self, snap)
     H.renderSellCard(self, snap)
+    H.syncNewsBtnVisuals(self)
     H.syncNarrowVisuals(self)
     H.applyNarrowVisibility(self)
 end
@@ -2103,6 +3183,7 @@ function Proto:Invalidate()
     self._snap = nil
     self._snapshotOpts = nil
     self._isDirectSnap = false
+    self._sentBtnSynced = false
     self._dirty = true
     local mdl = H.top20Model()
     if mdl and type(mdl.Invalidate) == "function" then
@@ -2160,12 +3241,21 @@ function M.Create(parent, opts)
         _sellColW = { 0, 0, 0, 0, 0, 0 },
         _buySortBuf = {},
         _sellSortBuf = {},
+        _sentTagListBuf = {},
+        _sentTagSlotPool = {},
+        _sentCatMapBuf = {},
+        _sentDraftSign = -1,
+        _sentDraftTtl = C.SENT_DEFAULT_TTL_DAYS,
+        _sentScrollOff = 0,
+        _sentTargetId = nil,
+        _sentStatusMsg = nil,
     }, Proto)
     f._view = view
 
     H.buildNarrowSwitcher(view)
     view._buyCard = H.buildTableCard(view, false)
     view._sellCard = H.buildTableCard(view, true)
+    H.buildSentimentPopover(view)
     view.buyCard = view._buyCard
     view.sellCard = view._sellCard
     view.buyColBtns = view._buyCard._colBtns
@@ -2177,6 +3267,7 @@ function M.Create(parent, opts)
     view.narrowSellBtn = view._narrowSellBtn
     view.provenBtn = view._buyCard._provenBtn
     view.boeBtn = view._buyCard._boeBtn
+    view.newsBtn = view._newsBtn
 
     f:SetScript("OnSizeChanged", H.onRootSizeChanged)
     f:SetScript("OnHide", H.onRootHide)

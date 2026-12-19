@@ -1405,7 +1405,21 @@ function H.lookupRecipesForItem(itemID)
     return (type(hit) == "table" and #hit > 0) and hit or nil
 end
 
-function H.evalRecipeUnitCostG(rec, econKey)
+function H.evalRecipeUnitCostG(rec, econKey, requireListed)
+    if requireListed and (H.safeNum(rec.favorCost, 0) or 0) > 0 then
+        return nil
+    end
+    local parsedItems, snapUpdatedAt = nil, 0
+    if requireListed and econKey and type(ns.snapshotParsed) == "table" then
+        local suppressed = (type(ns.IsLocalSnapshotSuppressed) == "function" and ns.IsLocalSnapshotSuppressed() == true)
+        if not suppressed then
+            local sp = ns.snapshotParsed[econKey]
+            if type(sp) == "table" and type(sp.items) == "table" then
+                parsedItems = sp.items
+                snapUpdatedAt = H.safeNum((type(sp.meta) == "table" and sp.meta.updatedAt) or sp.updatedAt or sp.ts, 0) or 0
+            end
+        end
+    end
     local costCopper = 0
     for i = 1, #rec.reagents do
         local rg = rec.reagents[i]
@@ -1422,7 +1436,29 @@ function H.evalRecipeUnitCostG(rec, econKey)
             end
         end
         local lp = H.getLivePriceSnapshot(rgID, econKey)
-        local ahC = (lp and lp.priceCopper and lp.priceCopper > 0) and lp.priceCopper or nil
+        local ahC = nil
+        if lp and lp.priceCopper and lp.priceCopper > 0 then
+            if requireListed then
+                local listedOk = (lp.source ~= "Not listed (Live AH)") and (lp.listed == nil or lp.listed > 0)
+                if listedOk and parsedItems then
+                    local spRec = parsedItems[rgID]
+                    local snapListed = (type(spRec) == "table")
+                        and (H.safeNum(spRec.qty, 0) or 0) > 0
+                        and (H.safeNum(spRec.minBuyout, 0) or 0) > 0
+                    if lp.isLiveScanOverride == true then
+                        -- Stale Live AH SV older than current snapshot cannot resurrect an unlisted reagent
+                        if (not snapListed) and snapUpdatedAt > 0 and (H.safeNum(lp.timestamp, 0) or 0) < snapUpdatedAt then
+                            listedOk = false
+                        end
+                    elseif not snapListed then
+                        listedOk = false
+                    end
+                end
+                if listedOk then ahC = lp.priceCopper end
+            else
+                ahC = lp.priceCopper
+            end
+        end
         local unitC
         if vendC and vendC > 0 and ahC and ahC > 0 then
             unitC = min(vendC, ahC)
@@ -1440,18 +1476,41 @@ function H.evalRecipeUnitCostG(rec, econKey)
     return unitCostG
 end
 
-function H.computeLiveRecipeCraft(itemID, sellGold, econKey)
+function H.computeLiveRecipeCraft(itemID, sellGold, econKey, opts)
     if itemID == 8170 then return nil end -- skip raw-leather Heavy->Rugged upcycle
     if not sellGold or sellGold <= 0 then return nil end
     local recs = H.lookupRecipesForItem(itemID)
     if not recs then return nil end
-    local bestRec, bestCostG = nil, nil
+    local requireListed = (type(opts) == "table" and opts.requireListed == true)
+    local preferNonCd = (type(opts) ~= "table" or opts.preferNonCd ~= false)
+    local bestNonCdRec, bestNonCdCostG = nil, nil
+    local bestCdRec, bestCdCostG = nil, nil
     for i = 1, #recs do
         local r = recs[i]
-        local cg = H.evalRecipeUnitCostG(r, econKey)
-        if cg and (not bestCostG or cg < bestCostG) then
-            bestRec, bestCostG = r, cg
+        local cg = H.evalRecipeUnitCostG(r, econKey, requireListed)
+        if cg then
+            local rCd = H.safeNum(r.cd, 0) or 0
+            local rNm = tostring(r.name or "Craft")
+            local rIsCd = (rCd > 0) or (C.COOLDOWN_RECIPE_IDS[itemID] == true)
+                or (r.prof == "alchemy" and rNm:find("Transmute:", 1, true) == 1)
+            if rIsCd then
+                if (not bestCdCostG) or cg < bestCdCostG then
+                    bestCdRec, bestCdCostG = r, cg
+                end
+            else
+                if (not bestNonCdCostG) or cg < bestNonCdCostG then
+                    bestNonCdRec, bestNonCdCostG = r, cg
+                end
+            end
         end
+    end
+    local bestRec, bestCostG
+    if preferNonCd and bestNonCdRec then
+        bestRec, bestCostG = bestNonCdRec, bestNonCdCostG
+    elseif bestNonCdRec and (not bestCdCostG or bestNonCdCostG <= bestCdCostG) then
+        bestRec, bestCostG = bestNonCdRec, bestNonCdCostG
+    else
+        bestRec, bestCostG = bestCdRec, bestCdCostG
     end
     if not bestRec or not bestCostG then return nil end
     local ahNet = H.resolveAhNet(econKey)
@@ -4321,17 +4380,26 @@ function H.extractMacroSegment(macro, segKey)
     if mood1000 == nil and type(seg.mood1000) == "table" and #seg.mood1000 > 0 then
         mood1000 = H.safeNum(seg.mood1000[#seg.mood1000], nil)
     end
+    -- Note: seg.idx10 is intentionally base-1000 (matching buildFlagshipBasketSeries and test_goblin_finance.lua:832).
     -- Real 24h sold / newQ demand ratio and trailing 14D rolling demand score (never pegged at 100!)
     local sold24, new24 = 0, 0
     local soldArr, newArr = seg.sold, seg.newQ
     local soldByDay, newByDay = {}, {}
+    local lastTs = H.safeNum(tsArr[n], nil)
+    local cutoff24 = (lastTs and lastTs > 0) and (lastTs - 86400) or nil
     if type(soldArr) == "table" then
         local start24 = max(1, n - 23)
         for i = 1, n do
             local ts = H.safeNum(tsArr[i], nil)
             local sv = H.safeNum(soldArr[i], 0) or 0
             local nv = (type(newArr) == "table" and (H.safeNum(newArr[i], 0) or 0)) or 0
-            if i >= start24 then sold24 = sold24 + sv; new24 = new24 + nv end
+            local in24
+            if cutoff24 ~= nil and ts ~= nil then
+                in24 = (ts >= cutoff24)
+            else
+                in24 = (i >= start24)
+            end
+            if in24 then sold24 = sold24 + sv; new24 = new24 + nv end
             if ts and ts > 0 then
                 local d = floor(ts / 86400)
                 soldByDay[d] = (soldByDay[d] or 0) + sv
@@ -4340,6 +4408,7 @@ function H.extractMacroSegment(macro, segKey)
         end
     end
     local demandRatio = (new24 > 0) and (sold24 / new24) or nil
+    local pureDemandFlow = ((sold24 + new24) > 0) and (sold24 / (sold24 + new24)) or nil
     local demandScore14d = nil
     if demandRatio ~= nil then
         local drList = {}
@@ -4375,8 +4444,9 @@ function H.extractMacroSegment(macro, segKey)
     return {
         dayKeys = dayKeys, dayCounts = dayCounts, dailyVals = dailyVals, byDay = byDay,
         hourKeys = hourKeys, hourlyVals = hourlyVals, byHour = byHour,
-        mood1000 = mood1000, demandRatio = demandRatio, demandScore14d = demandScore14d,
-        soldByDay = soldByDay, newByDay = newByDay, sold24 = sold24,
+        mood1000 = mood1000, demandRatio = demandRatio, pureDemandFlow = pureDemandFlow,
+        demandScore14d = demandScore14d,
+        soldByDay = soldByDay, newByDay = newByDay, sold24 = sold24, new24 = new24,
     }
 end
 

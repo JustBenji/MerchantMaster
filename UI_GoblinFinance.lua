@@ -1132,10 +1132,12 @@ function Methods:Render(force)
             accVer = tonumber(ns.Analytics.Store.accountingVersion) or tonumber(ns.Analytics.Store.version) or 0
         end
         local stockMutRev = (ns.StockPortfolioModel and tonumber(ns.StockPortfolioModel._mutationRev)) or 0
+        local sentRev = (ns.GoblinFinanceTop20 and type(ns.GoblinFinanceTop20.GetSentimentRev) == "function"
+            and tonumber(ns.GoblinFinanceTop20.GetSentimentRev())) or 0
         local ahCut = (type(ns.GetDynamicAHCut) == "function" and tonumber(ns.GetDynamicAHCut())) or 0.05
         if ahCut ~= ahCut then ahCut = 0.05 end
         top20Sig = "|" .. tostring(invVer) .. "|" .. tostring(ownRev) .. "|" .. tostring(accVer)
-            .. "|" .. tostring(stockMutRev) .. "|" .. tostring(floor(ahCut * 1000 + 0.5))
+            .. "|" .. tostring(stockMutRev) .. "|" .. tostring(floor(ahCut * 1000 + 0.5)) .. "|" .. tostring(sentRev)
     end
     local v1 = self._views and self._views.view1
     local v2 = self._views and self._views.view2
