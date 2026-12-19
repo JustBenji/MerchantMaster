@@ -6228,7 +6228,8 @@ local function runSellAutoRefreshAndTopBarRedesignTests()
 			and tab.postBtn:IsEnabled() == true,
 			"Sell Cost strip shows Craft + BE in wide mode, flags _isBelowCost=true on 9g loss, and keeps Post button enabled: " .. costTxtWide)
 		local pHex = (ns.Theme and ns.Theme.GetActivePalette and ns.Theme.GetActivePalette().hexPositive) or "30d158"
-		local dHex = (ns.Theme and ns.Theme.GetActivePalette and ns.Theme.GetActivePalette().hexDanger) or "ff4245"
+		local _pal = (ns.Theme and ns.Theme.GetActivePalette and ns.Theme.GetActivePalette()) or {}
+		local dHex = _pal.hexDangerText or _pal.hexDanger or "ff7074"
 		check(stripColors(tab.sellNetLbl:GetText()):find("Net Payout (95%)", 1, true) ~= nil
 			and (tab.sellNetLbl:GetText() or ""):find(dHex, 1, true) ~= nil
 			and (tab.sellNetLbl:GetText() or ""):find(pHex, 1, true) == nil,

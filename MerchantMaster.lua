@@ -31874,6 +31874,19 @@ function app.scheduleShoppingModalRefresh()
 end
 
 function scheduleRefresh(reason)
+	if app._armoryPendingInvalidate then
+		local scanActive = (ns.MarketScan and type(ns.MarketScan.GetState) == "function" and (ns.MarketScan.GetState() or {}).active == true) and true or false
+		local commitActive = (ns.ArmoryDB and type(ns.ArmoryDB.IsAsyncCommitActive) == "function" and ns.ArmoryDB.IsAsyncCommitActive() == true) and true or false
+		if not scanActive and not commitActive then
+			app._armoryPendingInvalidate = nil
+			if app.armoryProvider and app.armoryProvider.Invalidate then
+				app.armoryProvider.Invalidate("armory_db")
+			end
+			if app.equipFlipperProvider and app.equipFlipperProvider.Invalidate then
+				app.equipFlipperProvider.Invalidate("armory_db")
+			end
+		end
+	end
 	local shopShown = (app.ui and app.ui.shopModal and app.ui.shopModal:IsShown()) and true or false
 	local isShopReason = (reason == nil or reason == "prices" or reason == "item_prices" or reason == "items"
 		or reason == "snapshot" or reason == "tsm" or reason == "ah_scan" or reason == "economy"
@@ -33665,21 +33678,47 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			end
 			if type(ns.ArmoryDB.RegisterOnChange) == "function" and not app._armoryChangeRegistered then
 				app._armoryChangeRegistered = true
-				ns.ArmoryDB.RegisterOnChange(function(reason)
-					if reason == nil or reason == "wishlist" then return end
+				ns.ArmoryDB.RegisterOnChange(function(arg1, arg2)
+					local reason = (arg2 ~= nil) and arg2 or arg1
+					if reason == nil or reason == "wishlist" or reason == "prune_chunk" then return end
+					local scanActive = (ns.MarketScan and type(ns.MarketScan.GetState) == "function" and (ns.MarketScan.GetState() or {}).active == true) and true or false
+					local commitActive = (ns.ArmoryDB and type(ns.ArmoryDB.IsAsyncCommitActive) == "function" and ns.ArmoryDB.IsAsyncCommitActive() == true) and true or false
+					local inFinish = (app._inArmoryBrowseFinish) and true or false
+					local busy = (inFinish or scanActive or commitActive) and true or false
+					local deferInvalidate = (commitActive or (scanActive and not inFinish)) and true or false
+					if reason == "ladder" then
+						if not busy and panel and panel:IsShown() and app.activeTab == "armory" then
+							scheduleRefresh("armory_db")
+						end
+						return
+					end
+					if reason == "hist" then
+						if deferInvalidate then
+							app._armoryPendingInvalidate = true
+							return
+						end
+						if app.equipFlipperProvider and app.equipFlipperProvider.Invalidate then
+							app.equipFlipperProvider.Invalidate("armory_db")
+						end
+						if not inFinish and panel and panel:IsShown() and app.activeTab == "equip_flipper" then
+							scheduleRefresh("armory_db")
+						end
+						return
+					end
+					if deferInvalidate then
+						app._armoryPendingInvalidate = true
+						return
+					end
+					app._armoryPendingInvalidate = nil
 					if app.armoryProvider and app.armoryProvider.Invalidate then
 						app.armoryProvider.Invalidate("armory_db")
 					end
 					if app.equipFlipperProvider and app.equipFlipperProvider.Invalidate then
 						app.equipFlipperProvider.Invalidate("armory_db")
 					end
-					if app._inArmoryBrowseFinish then return end
+					if inFinish then return end
 					if panel and panel:IsShown() then
-						if app.activeTab == "armory" then
-							scheduleRefresh("armory_db")
-						elseif app.activeTab == "equip_flipper"
-							and not (ns.MarketScan and type(ns.MarketScan.GetState) == "function" and (ns.MarketScan.GetState() or {}).active == true)
-							and not (ns.ArmoryDB and type(ns.ArmoryDB.IsAsyncCommitActive) == "function" and ns.ArmoryDB.IsAsyncCommitActive() == true) then
+						if app.activeTab == "armory" or app.activeTab == "equip_flipper" then
 							scheduleRefresh("armory_db")
 						end
 					end

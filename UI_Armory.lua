@@ -3753,6 +3753,15 @@ function H.getScanMeta(econ)
 	return nil
 end
 
+function H.getScanMetaLight(econ)
+	if not ns.ArmoryDB then return nil end
+	if type(ns.ArmoryDB.GetScanMetaLight) == "function" then
+		local ok, meta = pcall(ns.ArmoryDB.GetScanMetaLight, econ)
+		if ok and type(meta) == "table" then return meta end
+	end
+	return H.getScanMeta(econ)
+end
+
 function H.desiredCatalogScope()
 	return (S.wearScope == "all") and "all" or "able"
 end
@@ -3763,7 +3772,7 @@ function H.computeBaseCatalogSig()
 	local rawPriceRev = (type(ns.GetPriceDataRevision) == "function" and ns.GetPriceDataRevision()) or ns.priceCacheEpoch
 	local priceEpoch = H.safeNum(rawPriceRev, 0) or 0
 	local scanSeq, scanAt, pricesEpoch = 0, 0, 0
-	local st = H.getScanMeta(econ)
+	local st = H.getScanMetaLight(econ)
 	if type(st) == "table" then
 		scanSeq = H.safeNum(st.completeSeq, 0) or 0
 		scanAt = H.safeNum(st.lastScanAt, 0) or 0

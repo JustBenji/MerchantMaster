@@ -50,6 +50,13 @@ local decorateObsidianWell = AHChrome.DecorateObsidianWell
 local clearObsidianWell = AHChrome.ClearObsidianWell
 local paintObsidianWell = AHChrome.PaintObsidianWell
 local palHex = AHChrome.PalHex
+local function palTextHex(preferredKey, fallbackKey, fallbackRaw)
+	local p = getPal()
+	if p and type(p[preferredKey]) == "string" and p[preferredKey] ~= "" then
+		return "|cff" .. p[preferredKey]
+	end
+	return palHex(fallbackKey, fallbackRaw)
+end
 local formatSellCoinMoney = AHChrome.FormatCoinMoney
 AHSellTab.FormatCoinMoney = AHChrome.FormatCoinMoney
 local applySafeFont = AHChrome.ApplySafeFont
@@ -181,7 +188,7 @@ end
 
 local function formatUnitSummaryText(effUnit)
 	if not effUnit or effUnit <= 0 then
-		return palHex("hexMuted", "98989d") .. "-|r"
+		return palTextHex("hexMutedText", "hexMuted", "aeaeb2") .. "-|r"
 	end
 	return formatSellCoinMoney(effUnit)
 end
@@ -905,8 +912,8 @@ local function updateVendorValueReadout(of, cur, effUnit, isLight)
 	if not cur then
 		row._isBelowVendor = false
 		paintNormalVendorRow(row, isLight)
-		C.setText(lbl, palHex("hexMuted", "98989d") .. "Vendor Value|r")
-		C.setText(valFs, palHex("hexMuted", "98989d") .. "-|r")
+		C.setText(lbl, palTextHex("hexMutedText", "hexMuted", "aeaeb2") .. "Vendor Value|r")
+		C.setText(valFs, palTextHex("hexMutedText", "hexMuted", "aeaeb2") .. "-|r")
 		return
 	end
 	local vUnit = tonumber(cur.vendorSell) or 0
@@ -917,8 +924,8 @@ local function updateVendorValueReadout(of, cur, effUnit, isLight)
 	if vUnit <= 0 then
 		row._isBelowVendor = false
 		paintNormalVendorRow(row, isLight)
-		C.setText(lbl, palHex("hexMuted", "98989d") .. "Vendor Value|r")
-		C.setText(valFs, palHex("hexMuted", "98989d") .. "No vendor|r")
+		C.setText(lbl, palTextHex("hexMutedText", "hexMuted", "aeaeb2") .. "Vendor Value|r")
+		C.setText(valFs, palTextHex("hexMutedText", "hexMuted", "aeaeb2") .. "No vendor|r")
 		return
 	end
 	local cutRate = C.getAHCutRate(cur.channel == "vendor")
@@ -942,11 +949,11 @@ local function updateVendorValueReadout(of, cur, effUnit, isLight)
 				end
 			end
 		end
-		C.setText(lbl, palHex("hexDanger", "ff453a") .. "Vendor Value|r")
-		C.setText(valFs, formatSellCoinMoney(vUnit) .. " " .. palHex("hexDanger", "ff453a") .. "(> AH Net!)|r")
+		C.setText(lbl, palTextHex("hexDangerText", "hexDanger", "ff7074") .. "Vendor Value|r")
+		C.setText(valFs, formatSellCoinMoney(vUnit) .. " " .. palTextHex("hexDangerText", "hexDanger", "ff7074") .. "(> AH Net!)|r")
 	else
 		paintNormalVendorRow(row, isLight)
-		C.setText(lbl, palHex("hexMuted", "98989d") .. "Vendor Value|r")
+		C.setText(lbl, palTextHex("hexMutedText", "hexMuted", "aeaeb2") .. "Vendor Value|r")
 		C.setText(valFs, formatSellCoinMoney(vUnit))
 	end
 end
@@ -994,45 +1001,45 @@ local function updateSellSummaryReadouts(of, cur, qty, effUnit, curDur, isLight,
 	end
 
 	if AHSellTab.sellUnitSummaryFs then
-		C.setText(AHSellTab.sellUnitSummaryFs, cur and formatUnitSummaryText(unit) or (palHex("hexMuted", "98989d") .. "-|r"))
+		C.setText(AHSellTab.sellUnitSummaryFs, cur and formatUnitSummaryText(unit) or (palTextHex("hexMutedText", "hexMuted", "aeaeb2") .. "-|r"))
 	end
 	if AHSellTab.sellTotalValFs then
 		C.setText(AHSellTab.sellTotalValFs, formatSellCoinMoney(gross > 0 and gross or 0))
 	end
 	if AHSellTab.sellCutLbl then
-		C.setText(AHSellTab.sellCutLbl, palHex("hexMuted", "98989d") .. string.format("AH Cut (%d%%)|r", cutPct))
+		C.setText(AHSellTab.sellCutLbl, palTextHex("hexMutedText", "hexMuted", "aeaeb2") .. string.format("AH Cut (%d%%)|r", cutPct))
 	end
 	if AHSellTab.sellCutValFs then
 		if cut > 0 then
 			local cutHex = isLight and "b84234" or "e87c6c"
 			C.setText(AHSellTab.sellCutValFs, "|cff" .. cutHex .. "-|r" .. formatSellCoinMoney(cut, cutHex))
 		else
-			C.setText(AHSellTab.sellCutValFs, palHex("hexMuted", "98989d") .. "-|r")
+			C.setText(AHSellTab.sellCutValFs, palTextHex("hexMutedText", "hexMuted", "aeaeb2") .. "-|r")
 		end
 	end
 	if AHSellTab.sellDepLbl then
 		local durTag = SELL_DUR_LABELS[dur] or "8h"
 		local sref = (AHSellTab.sellSuggestRow and AHSellTab.sellSuggestRow._lastCur == cur) and AHSellTab.sellSuggestRow._suggestRef or nil
 		local highDepWarn = (not lowMoney) and (sref ~= nil and sref.depositCaution == true)
-		local lblHex = lowMoney and palHex("hexDanger", "ff453a")
-			or (highDepWarn and palHex("hexWarning", "ff9230") or palHex("hexMuted", "98989d"))
+		local lblHex = lowMoney and palTextHex("hexDangerText", "hexDanger", "ff7074")
+			or (highDepWarn and palHex("hexWarning", "ff9230") or palTextHex("hexMutedText", "hexMuted", "aeaeb2"))
 		local depSuffix = highDepWarn and "!" or ""
 		C.setText(AHSellTab.sellDepLbl, lblHex .. "Deposit (" .. durTag .. ")" .. depSuffix .. "|r")
 		if AHSellTab.sellDepValFs then
-			local valHex = lowMoney and palHex("hexDanger", "ff453a")
+			local valHex = lowMoney and palTextHex("hexDangerText", "hexDanger", "ff7074")
 				or (highDepWarn and palHex("hexWarning", "ff9230") or nil)
 			C.setText(AHSellTab.sellDepValFs, formatSellCoinMoney(dep > 0 and dep or 0, valHex))
 		end
 	elseif AHSellTab.sellDepValFs then
-		C.setText(AHSellTab.sellDepValFs, formatSellCoinMoney(dep > 0 and dep or 0, lowMoney and palHex("hexDanger", "ff453a") or nil))
+		C.setText(AHSellTab.sellDepValFs, formatSellCoinMoney(dep > 0 and dep or 0, lowMoney and palTextHex("hexDangerText", "hexDanger", "ff7074") or nil))
 	end
 	if AHSellTab.sellNetLbl then
 		local isBelowCost = (AHSellTab.sellCostRow and AHSellTab.sellCostRow:IsShown() and AHSellTab.sellCostRow._isBelowCost == true)
-		C.setText(AHSellTab.sellNetLbl, (isBelowCost and palHex("hexDanger", "ff453a") or palHex("hexPositive", "30d158")) .. string.format("Net Payout (%d%%)|r", netPct))
+		C.setText(AHSellTab.sellNetLbl, (isBelowCost and palTextHex("hexDangerText", "hexDanger", "ff7074") or palHex("hexPositive", "30d158")) .. string.format("Net Payout (%d%%)|r", netPct))
 	end
 	if AHSellTab.sellNetValFs then
 		local isBelowCost = (AHSellTab.sellCostRow and AHSellTab.sellCostRow:IsShown() and AHSellTab.sellCostRow._isBelowCost == true)
-		local netOv = (netTotal > 0 and isBelowCost) and palHex("hexDanger", "ff453a") or nil
+		local netOv = (netTotal > 0 and isBelowCost) and palTextHex("hexDangerText", "hexDanger", "ff7074") or nil
 		C.setText(AHSellTab.sellNetValFs, formatSellCoinMoney(netTotal > 0 and netTotal or 0, netOv))
 	end
 end
@@ -1170,25 +1177,28 @@ local function updateSellCostReadout(cur, qty, effUnit, bidUnit, isComm, isLight
 	row._liveChannel = cur.channel or "ah"
 
 	local posHex = palHex("hexPositive", "30d158")
-	local dangerHex = palHex("hexDanger", "ff453a")
-	local mutedHex = palHex("hexMuted", "98989d")
+	local dangerHex = palTextHex("hexDangerText", "hexDanger", "ff7074")
+	local mutedHex = palTextHex("hexMutedText", "hexMuted", "aeaeb2")
 	local secHex = palHex("hexSecondary", "d4d0c8")
 	local wide = (AHSellTab._isWideTopBar ~= false) and ((row.GetWidth and row:GetWidth() or 260) >= 200)
 	local beHex = isBelowCost and dangerHex or (isProfit and posHex or nil)
+	local isSharedBasis = (AHSellTab._h and AHSellTab._h.isMultiSuffixBoE and AHSellTab._h.isMultiSuffixBoE(cur)) == true
+	row._isSharedBasis = isSharedBasis
+	local sbTag = isSharedBasis and (" " .. mutedHex .. "[Shared Basis]|r") or ""
 
 	local C = AHSellTab._c
 	if isLoot then
-		C.setText(fs, posHex .. "Looted (0c cost)|r")
+		C.setText(fs, posHex .. "Looted (0c cost)|r" .. sbTag)
 	elseif isZeroCost then
 		local lbl = tostring(meta.shortLabel or "Cost")
-		C.setText(fs, posHex .. lbl .. " (0c cost)|r")
+		C.setText(fs, posHex .. lbl .. " (0c cost)|r" .. sbTag)
 	elseif wide then
 		local lbl = tostring(meta.shortLabel or "Cost")
 		C.setText(fs, secHex .. lbl .. " |r" .. formatSellCoinMoney(ref.unitCost)
-			.. mutedHex .. " | BE |r" .. formatSellCoinMoney(ref.breakEven, beHex))
+			.. mutedHex .. " | BE |r" .. formatSellCoinMoney(ref.breakEven, beHex) .. sbTag)
 	else
 		local tag = isBelowCost and (" " .. dangerHex .. "(Loss)|r") or ""
-		C.setText(fs, secHex .. "BE |r" .. formatSellCoinMoney(ref.breakEven, beHex) .. tag)
+		C.setText(fs, secHex .. "BE |r" .. formatSellCoinMoney(ref.breakEven, beHex) .. tag .. sbTag)
 	end
 
 	local cKey = (isLight and "L:" or "D:") .. tostring(stateKind)
@@ -1360,7 +1370,7 @@ AHSellTab._h = {
 	formatSuggestMoney = function(copper, overrideHex, signed)
 		local num = tonumber(copper)
 		if not num or num ~= num or num == math.huge or num == -math.huge then
-			return palHex("hexMuted", "98989d") .. "-|r"
+			return palTextHex("hexMutedText", "hexMuted", "aeaeb2") .. "-|r"
 		end
 		local v = math.floor(math.abs(num) + 0.5)
 		if v >= 10000 and (v % 100) == 0 and ns.Theme and type(ns.Theme.FormatCurrency) == "function" then
@@ -1491,9 +1501,54 @@ AHSellTab._h = {
 			return
 		end
 		local lightMode = (isLight ~= nil) and (isLight == true) or isLightTheme()
-		local isDepWarn = (sref.depositCaution == true)
+		local efe = ns.EquipFlipperEngine
+		local efRow = nil
+		if efe and type(efe.GetCachedVariantRow) == "function" and type(cur.itemLink) == "string" and cur.itemLink ~= "" then
+			local okEf, r = pcall(efe.GetCachedVariantRow, econKey, cur.itemLink, cur.itemLevel)
+			if okEf and type(r) == "table" then efRow = r end
+		end
+		local safeExitCap = tonumber(sref.safeExitCap)
+			or (efRow and (tonumber(efRow.safeExitCap) or tonumber(efRow.compCeilingCap))) or nil
+		local fairClearPrice = tonumber(sref.fairClearPrice)
+			or (efRow and (tonumber(efRow.fairClearPrice) or tonumber(efRow.avgSellCopper) or tonumber(efRow.targetSellCopper))) or nil
+		local sellOddsPct = tonumber(sref.sellOddsPct)
+			or (efRow and tonumber(efRow.sellOddsPct)) or nil
+		local dmr8h = tonumber(sref.dmr8h)
+			or (efRow and tonumber(efRow.dmr8h)) or nil
+		local unitDep = math.max(0, tonumber(sref.unitDeposit) or 0)
+		local estProfit = tonumber(sref.estProfitPerItem) or 0
+		if dmr8h == nil and estProfit > 0 and unitDep > 0 then
+			dmr8h = unitDep / estProfit
+		end
+		local isBasePrior = (sref.isBasePrior == true) or (sref.isSuffixBlind == true)
+			or (sref.source == "base_prior")
+			or (efRow ~= nil and (efRow.isBasePrior == true or efRow.isSuffixBlind == true or efRow.tier == "T4"))
+		local hasM5 = (safeExitCap ~= nil and safeExitCap > 0)
+			or (sref.fairClearPrice ~= nil and tonumber(sref.fairClearPrice) and tonumber(sref.fairClearPrice) > 0)
+			or (efRow ~= nil and tonumber(efRow.fairClearPrice) and tonumber(efRow.fairClearPrice) > 0)
+			or (sellOddsPct ~= nil)
+		local isDmr2h = (dmr8h ~= nil and dmr8h > 0.20)
+		local isDepWarn = (sref.depositCaution == true) or isDmr2h
+		local expFailedRelists = tonumber(sref.expectedFailedRelists)
+			or (efRow and tonumber(efRow.expectedFailedRelists))
+			or ((sellOddsPct and sellOddsPct > 0 and sellOddsPct < 100) and ((100 - sellOddsPct) / sellOddsPct) or 0.5)
+		local estGross = math.max(0, (safeExitCap or fairClearPrice or tonumber(sref.suggestCopper) or 0))
+		local rawStopBudget = math.floor(unitDep * expFailedRelists + 0.5)
+		local maxStopCap = math.floor(estGross * 0.25 + 0.5)
+		local stopBudget = (maxStopCap > 0) and math.min(rawStopBudget, maxStopCap) or rawStopBudget
+
 		local stateKind = (sref.belowFloor == true or isDepWarn) and "warn" or "normal"
 		row._suggestRef = sref
+		row._efRow = efRow
+		row._safeExitCap = safeExitCap
+		row._fairClearPrice = fairClearPrice
+		row._sellOddsPct = sellOddsPct
+		row._dmr8h = dmr8h
+		row._isBasePrior = isBasePrior
+		row._isDmr2h = isDmr2h
+		row._expFailedRelists = expFailedRelists
+		row._depBudget48h = stopBudget
+		row._depBudgetMax25 = maxStopCap
 		row._lastCur = cur
 		row._lastLight = lightMode
 		row._stateKind = stateKind
@@ -1501,32 +1556,52 @@ AHSellTab._h = {
 		local wide = (AHSellTab._isWideTopBar ~= false) and (((row.GetWidth and row:GetWidth()) or 0) >= 200)
 		local warnHex = palHex("hexWarning", "ff9230")
 		local posHex = palHex("hexPositive", "30d158")
-		local mutedHex = palHex("hexMuted", "98989d")
+		local mutedHex = palTextHex("hexMutedText", "hexMuted", "aeaeb2")
+		local dangerHex = palTextHex("hexDangerText", "hexDanger", "ff7074")
 		local infoHex = palHex("hexInfo", "56d4e8")
+		local priorPfx = isBasePrior and "~" or ""
+		local durBadge = isDmr2h and (warnHex .. "2h!|r") or (mutedHex .. "8h|r")
 		local txt
 		if sref.belowFloor == true then
 			local priceStr = H.formatSuggestMoney(sref.suggestCopper, warnHex, false)
 			if wide then
-				txt = warnHex .. "Sug: |r" .. priceStr .. " " .. warnHex .. "(Mkt < BE)|r"
+				txt = warnHex .. "Sug: |r" .. priorPfx .. priceStr .. " " .. warnHex .. "(Mkt < BE)|r"
 			else
-				txt = warnHex .. "Sug: |r" .. priceStr .. " " .. warnHex .. "(!)|r"
+				txt = warnHex .. "Sug: |r" .. priorPfx .. priceStr .. " " .. warnHex .. ((hasM5 and isDmr2h) and "2h!" or "(!)") .. "|r"
 			end
 		else
-			local priceStr = H.formatSuggestMoney(sref.suggestCopper, nil, false)
+			local displayCopper = (safeExitCap and safeExitCap > 0) and safeExitCap or sref.suggestCopper
+			local priceStr = H.formatSuggestMoney(displayCopper, nil, false)
 			if wide then
-				local tagStr = tostring(sref.tag or "")
-				if sref.hasCost and tonumber(sref.estProfitPerItem) ~= nil then
-					local profHex = (sref.estProfitPerItem >= 0) and posHex or palHex("hexDanger", "ff453a")
-					local netStr = H.formatSuggestMoney(sref.estProfitPerItem, profHex, true)
-					txt = infoHex .. "Sug: |r" .. priceStr .. mutedHex .. " (" .. tagStr .. " | |r" .. netStr .. mutedHex .. ")|r"
+				local parts = {}
+				if hasM5 then
+					parts[#parts + 1] = (safeExitCap and safeExitCap > 0) and "M5 Cap" or "M5"
 				else
-					txt = infoHex .. "Sug: |r" .. priceStr .. mutedHex .. " (" .. tagStr .. ")|r"
+					local tagStr = tostring(sref.tag or "")
+					if tagStr ~= "" then parts[#parts + 1] = tagStr end
 				end
-				if isDepWarn then
+				if sref.hasCost and tonumber(sref.estProfitPerItem) ~= nil then
+					local profHex = (sref.estProfitPerItem >= 0) and posHex or dangerHex
+					parts[#parts + 1] = H.formatSuggestMoney(sref.estProfitPerItem, profHex, true) .. mutedHex
+				end
+				if sellOddsPct ~= nil then
+					parts[#parts + 1] = string.format("%.0f%%", sellOddsPct)
+				end
+				if hasM5 or isDmr2h then
+					parts[#parts + 1] = isDmr2h and (warnHex .. "2h!|r" .. mutedHex) or "8h"
+				end
+				local metaStr = table.concat(parts, " | ")
+				if metaStr ~= "" then
+					txt = infoHex .. "Sug: |r" .. mutedHex .. priorPfx .. "|r" .. priceStr .. mutedHex .. " (" .. metaStr .. ")|r"
+				else
+					txt = infoHex .. "Sug: |r" .. mutedHex .. priorPfx .. "|r" .. priceStr
+				end
+				if sref.depositCaution == true and not isDmr2h then
 					txt = txt .. " " .. warnHex .. "| High Dep|r"
 				end
 			else
-				txt = infoHex .. "Sug: |r" .. priceStr .. (isDepWarn and (" " .. warnHex .. "(!)|r") or "")
+				local warnSuffix = isDmr2h and (" " .. warnHex .. "2h!|r") or (isDepWarn and (" " .. warnHex .. "(!)|r") or "")
+				txt = infoHex .. "Sug: |r" .. mutedHex .. priorPfx .. "|r" .. priceStr .. warnSuffix
 			end
 		end
 		C.setText(fs, txt)
@@ -1615,11 +1690,29 @@ AHSellTab._h = {
 			.. tipMoney(sref.stackDeposit or 0)
 			.. " | 1-Fail BE: "
 			.. tipMoney(sref.oneFailBE or 0)
-		if sref.depositCaution == true then
+		if sref.depositCaution == true or self._isDmr2h == true then
 			tt:AddLine(depLine, 1.0, 0.68, 0.18, true)
-			tt:AddLine("Caution: 1 failed relist deposit exceeds 35% of est. profit per item.", 1.0, 0.68, 0.18, true)
+			if sref.depositCaution == true then
+				tt:AddLine("Caution: 1 failed relist deposit exceeds 35% of est. profit per item.", 1.0, 0.68, 0.18, true)
+			end
+			if self._isDmr2h == true then
+				tt:AddLine(string.format("Duration Advice: Use 2h! (8h DMR %.0f%% > 20%% threshold).", (self._dmr8h or 0) * 100), 1.0, 0.68, 0.18, true)
+			end
 		else
 			tt:AddLine(depLine, 0.76, 0.80, 0.86, true)
+		end
+		if (self._safeExitCap and self._safeExitCap > 0) or (self._fairClearPrice and self._fairClearPrice > 0) then
+			local capTxt = (self._safeExitCap and self._safeExitCap > 0) and tipMoney(self._safeExitCap) or "n/a"
+			local fairTxt = (self._fairClearPrice and self._fairClearPrice > 0) and tipMoney(self._fairClearPrice) or "n/a"
+			local priorNote = self._isBasePrior and " (~base prior)" or ""
+			tt:AddDoubleLine("Safe Exit Cap vs Fair Clear", capTxt .. " vs " .. fairTxt .. priorNote, 0.90, 0.92, 0.95, 0.56, 0.84, 0.96)
+		end
+		if (self._depBudget48h or 0) > 0 or (self._depBudgetMax25 or 0) > 0 then
+			local expF = tonumber(self._expFailedRelists) or 0
+			local budTxt = tipMoney(self._depBudget48h or 0)
+				.. " (cap " .. tipMoney(self._depBudgetMax25 or 0)
+				.. string.format(", %.1f exp fails)", expF)
+			tt:AddDoubleLine("48h Stop-Loss Deposit Budget", budTxt, 0.90, 0.92, 0.95, 0.76, 0.80, 0.86)
 		end
 		local liveMin = tonumber(sref.liveMinCopper)
 		if liveMin and liveMin > 0 then
@@ -2094,9 +2187,9 @@ local function buildUI()
 		end
 		if AHSellTab.sellBidHintFs and not isComm then
 			if buyout > 0 and bid >= buyout then
-				C.setText(AHSellTab.sellBidHintFs, palHex("hexDanger", "ff453a") .. "Bid >= BO!|r")
+				C.setText(AHSellTab.sellBidHintFs, palTextHex("hexDangerText", "hexDanger", "ff7074") .. "Bid >= BO!|r")
 			else
-				C.setText(AHSellTab.sellBidHintFs, palHex("hexMuted", "98989d") .. "Optional|r")
+				C.setText(AHSellTab.sellBidHintFs, palTextHex("hexMutedText", "hexMuted", "aeaeb2") .. "Optional|r")
 			end
 		end
 	end
@@ -3385,7 +3478,7 @@ local function buildUI()
 	qEmptyFs:SetPoint("CENTER", qListArea, "CENTER", 0, 0)
 	qEmptyFs:SetJustifyH("CENTER")
 	applySafeFont(qEmptyFs, 10.5, "regular")
-	qEmptyFs:SetText(palHex("hexMuted", "98989d") .. "Sell Queue is empty. Click items on the left or drag to top.|r")
+	qEmptyFs:SetText(palTextHex("hexMutedText", "hexMuted", "aeaeb2") .. "Sell Queue is empty. Click items on the left or drag to top.|r")
 	qEmptyFs:Hide()
 	AHSellTab.sellQueueEmptyFs = qEmptyFs
 
@@ -4152,18 +4245,18 @@ local function paintStaticChrome(isLight)
 	AHSellTab.sellBidSTag:SetText(coinS)
 	AHSellTab.sellBidCTag:SetText(coinC)
 	AHSellTab.sellDurLbl:SetText(palHex("hexSecondary", "ebebf5") .. "Duration|r")
-	AHSellTab.sellUnitLbl:SetText(palHex("hexMuted", "98989d") .. "Price / Item|r")
-	AHSellTab.sellTotalLbl:SetText(palHex("hexMuted", "98989d") .. "Total Price|r")
+	AHSellTab.sellUnitLbl:SetText(palTextHex("hexMutedText", "hexMuted", "aeaeb2") .. "Price / Item|r")
+	AHSellTab.sellTotalLbl:SetText(palTextHex("hexMutedText", "hexMuted", "aeaeb2") .. "Total Price|r")
 	local staticCut = AHSellTab._c.getAHCutRate(false)
 	local staticCutPct = math.floor(staticCut * 100 + 0.5)
 	local staticNetPct = math.max(0, 100 - staticCutPct)
 	if AHSellTab.sellCutLbl then
-		AHSellTab._c.setText(AHSellTab.sellCutLbl, palHex("hexMuted", "98989d") .. string.format("AH Cut (%d%%)|r", staticCutPct))
+		AHSellTab._c.setText(AHSellTab.sellCutLbl, palTextHex("hexMutedText", "hexMuted", "aeaeb2") .. string.format("AH Cut (%d%%)|r", staticCutPct))
 	end
-	AHSellTab._c.setText(AHSellTab.sellDepLbl, palHex("hexMuted", "98989d") .. "Deposit|r")
+	AHSellTab._c.setText(AHSellTab.sellDepLbl, palTextHex("hexMutedText", "hexMuted", "aeaeb2") .. "Deposit|r")
 	if AHSellTab.sellNetLbl then
 		local isBelowCost = (AHSellTab.sellCostRow and AHSellTab.sellCostRow:IsShown() and AHSellTab.sellCostRow._isBelowCost == true)
-		AHSellTab._c.setText(AHSellTab.sellNetLbl, (isBelowCost and palHex("hexDanger", "ff453a") or palHex("hexPositive", "30d158")) .. string.format("Net Payout (%d%%)|r", staticNetPct))
+		AHSellTab._c.setText(AHSellTab.sellNetLbl, (isBelowCost and palTextHex("hexDangerText", "hexDanger", "ff7074") or palHex("hexPositive", "30d158")) .. string.format("Net Payout (%d%%)|r", staticNetPct))
 	end
 	if AHSellTab.sellCostRow then
 		AHSellTab.sellCostRow._costChromeKey = nil
@@ -4490,13 +4583,13 @@ renderPricesList = function(of, sl, cur, isLight)
 		C.setShown(AHSellTab.sellPricesEmptyFs, true)
 	elseif #listings == 0 then
 		local emptyMsg = (scanned or listTarget) and "No active AH listings" or "Select an item to view Current Prices"
-		C.setText(AHSellTab.sellPricesEmptyFs, palHex("hexMuted", "98989d") .. emptyMsg .. "|r")
+		C.setText(AHSellTab.sellPricesEmptyFs, palTextHex("hexMutedText", "hexMuted", "aeaeb2") .. emptyMsg .. "|r")
 		C.setShown(AHSellTab.sellPricesEmptyFs, true)
 	else
 		C.setShown(AHSellTab.sellPricesEmptyFs, false)
 	end
 
-	local mutedDash = palHex("hexMuted", "98989d") .. "-|r"
+	local mutedDash = palTextHex("hexMutedText", "hexMuted", "aeaeb2") .. "-|r"
 	local posHex = palHex("hexPositive", "30d158")
 	local txtHex = palHex("hexText", "ffffff")
 	local fmtLarge = _G.FormatLargeNumber
@@ -4818,7 +4911,7 @@ renderQueueList = function(of, sl, items, isLight)
 					if qr.qtyFs.SetTextColor then qr.qtyFs:SetTextColor(qSecCol[1], qSecCol[2], qSecCol[3], 1) end
 				end
 				C.setText(qr.qtyFs, string.format("%d/%d", soldQ, totQ))
-				C.setText(qr.priceFs, up > 0 and formatSellCoinMoney(up) or (palHex("hexMuted", "98989d") .. "-|r"))
+				C.setText(qr.priceFs, up > 0 and formatSellCoinMoney(up) or (palTextHex("hexMutedText", "hexMuted", "aeaeb2") .. "-|r"))
 				C.paintBtn(qr.removeBtn, "rm:" .. themeSig, SELL_STATIC.removeBtnFill, goldBorder, SELL_STATIC.removeBtnText)
 			end
 			C.setShown(qr, true)
@@ -5108,7 +5201,7 @@ renderHistoryList = function(reuseCache, of, sl, cur, isLight)
 	end
 
 	if #rows == 0 then
-		C.setText(AHSellTab.sellHistoryEmptyFs, palHex("hexMuted", "98989d") .. "No price history recorded for this item yet.|r")
+		C.setText(AHSellTab.sellHistoryEmptyFs, palTextHex("hexMutedText", "hexMuted", "aeaeb2") .. "No price history recorded for this item yet.|r")
 		C.setShown(AHSellTab.sellHistoryEmptyFs, true)
 	else
 		C.setShown(AHSellTab.sellHistoryEmptyFs, false)
@@ -5156,7 +5249,7 @@ renderHistoryList = function(reuseCache, of, sl, cur, isLight)
 				C.setText(hr.c2, rPrice > 0 and formatSellCoinMoney(rPrice) or "-")
 				C.setText(hr.c3, string.format("Qty: %d", rQty))
 				C.setText(hr.c4, (rVel and rVel >= 0) and string.format("%.1f / day", rVel) or "-")
-				C.setText(hr.c5, palHex("hexMuted", "98989d") .. tostring(rec.source or "") .. "|r")
+				C.setText(hr.c5, palTextHex("hexMutedText", "hexMuted", "aeaeb2") .. tostring(rec.source or "") .. "|r")
 			end
 			C.setShown(hr, true)
 		else
@@ -5485,7 +5578,7 @@ function AHSellTab.Render()
 			C.setText(AHSellTab.zone1EyebrowFs, palHex("hexGold", "d4b26a") .. "SELECTED ITEM|r")
 		end
 		C.setText(AHSellTab.activeFs, titleStr)
-		C.setText(AHSellTab.spotSubFs, palHex("hexMuted", "98989d") .. subStr .. "|r")
+		C.setText(AHSellTab.spotSubFs, palTextHex("hexMutedText", "hexMuted", "aeaeb2") .. subStr .. "|r")
 		if AHSellTab.spotMetaFs then
 			local kindTag
 			if isCommItem then
@@ -5554,9 +5647,9 @@ function AHSellTab.Render()
 			C.setText(AHSellTab.zone1EyebrowFs, palHex("hexGold", "d4b26a") .. "SELECTED ITEM|r")
 		end
 		C.setText(AHSellTab.activeFs, titleStr)
-		C.setText(AHSellTab.spotSubFs, palHex("hexMuted", "98989d") .. subStr .. "|r")
+		C.setText(AHSellTab.spotSubFs, palTextHex("hexMutedText", "hexMuted", "aeaeb2") .. subStr .. "|r")
 		if AHSellTab.spotMetaFs then
-			C.setText(AHSellTab.spotMetaFs, palHex("hexMuted", "98989d") .. "Waiting for item|r")
+			C.setText(AHSellTab.spotMetaFs, palTextHex("hexMutedText", "hexMuted", "aeaeb2") .. "Waiting for item|r")
 		end
 	end
 
@@ -5599,7 +5692,7 @@ function AHSellTab.Render()
 	C.syncBtn(AHSellTab.sellQtyMinus, cur ~= nil and postLimit > 0 and postQty > 1, "qm:" .. themeSig, btnInactFill, goldBorder, btnInactText)
 	C.syncBtn(AHSellTab.sellQtyPlus, cur ~= nil and postLimit > 0 and postQty < postLimit, "qp:" .. themeSig, btnInactFill, goldBorder, btnInactText)
 	C.syncBtn(AHSellTab.sellMaxBtn, cur ~= nil and postLimit > 0 and postQty ~= postLimit, "qmax:" .. themeSig, btnInactFill, goldBorder, btnInactText)
-	C.setText(AHSellTab.sellMaxInfoFs, palHex("hexMuted", "98989d") .. string.format("(max %d)|r", postLimit))
+	C.setText(AHSellTab.sellMaxInfoFs, palTextHex("hexMutedText", "hexMuted", "aeaeb2") .. string.format("(max %d)|r", postLimit))
 
 	local srcKey = priceSrc or "none"
 	local srcTag, srcTxt
@@ -5667,9 +5760,9 @@ function AHSellTab.Render()
 	else
 		C.setShown(AHSellTab.sellBidRow, true)
 		if buyoutP > 0 and bidP >= buyoutP then
-			C.setText(AHSellTab.sellBidHintFs, palHex("hexDanger", "ff453a") .. "Bid >= BO!|r")
+			C.setText(AHSellTab.sellBidHintFs, palTextHex("hexDangerText", "hexDanger", "ff7074") .. "Bid >= BO!|r")
 		else
-			C.setText(AHSellTab.sellBidHintFs, palHex("hexMuted", "98989d") .. "Optional|r")
+			C.setText(AHSellTab.sellBidHintFs, palTextHex("hexMutedText", "hexMuted", "aeaeb2") .. "Optional|r")
 		end
 	end
 

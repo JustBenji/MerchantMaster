@@ -95,6 +95,59 @@ C.LIST_FILTER_OPTIONS = {
 
 C.DEFAULT_DURATION_HOURS = 8
 
+C.SLOT_OPTIONS = {
+	{ key = "all",      label = "All Slots", short = "All" },
+	{ key = "head",     label = "Head",      short = "Head" },
+	{ key = "neck",     label = "Neck",      short = "Neck" },
+	{ key = "shoulder", label = "Shoulder",  short = "Shld" },
+	{ key = "back",     label = "Back",      short = "Back" },
+	{ key = "chest",    label = "Chest",     short = "Chest" },
+	{ key = "wrist",    label = "Wrist",     short = "Wrist" },
+	{ key = "hands",    label = "Hands",     short = "Hands" },
+	{ key = "waist",    label = "Waist",     short = "Waist" },
+	{ key = "legs",     label = "Legs",      short = "Legs" },
+	{ key = "feet",     label = "Feet",      short = "Feet" },
+	{ key = "finger",   label = "Finger",    short = "Ring" },
+	{ key = "trinket",  label = "Trinket",   short = "Trink" },
+	{ key = "1h",       label = "1H Weapon", short = "1H" },
+	{ key = "oh",       label = "Off-Hand",  short = "OH" },
+	{ key = "2h",       label = "2H Weapon", short = "2H" },
+	{ key = "ranged",   label = "Ranged",    short = "Rng" },
+}
+
+C.PRESET_OPTIONS = {
+	{ key = "all",         label = "All" },
+	{ key = "safe",        label = "Safe Flips" },
+	{ key = "high_profit", label = "High Profit" },
+}
+
+C.MAX_DMR_STATES = {
+	{ val = 0.20, label = "DMR <=20%" },
+	{ val = 0.35, label = "DMR <=35%" },
+	{ val = 0,    label = "DMR: All" },
+}
+
+C.SLOT_ALIAS = {
+	invtype_head = "head", head = "head", helm = "head",
+	invtype_neck = "neck", neck = "neck",
+	invtype_shoulder = "shoulder", shoulder = "shoulder", shoulders = "shoulder",
+	invtype_cloak = "back", cloak = "back", back = "back",
+	invtype_chest = "chest", invtype_robe = "chest", chest = "chest", robe = "chest",
+	invtype_wrist = "wrist", wrist = "wrist", bracer = "wrist", bracers = "wrist",
+	invtype_hand = "hands", hand = "hands", hands = "hands", gloves = "hands",
+	invtype_waist = "waist", waist = "waist", belt = "waist",
+	invtype_legs = "legs", legs = "legs",
+	invtype_feet = "feet", feet = "feet", boots = "feet",
+	invtype_finger = "finger", finger = "finger", ring = "finger",
+	invtype_trinket = "trinket", trinket = "trinket",
+	invtype_weapon = "1h", invtype_weaponmainhand = "1h", ["1h"] = "1h", onehand = "1h", mainhand = "1h",
+	invtype_weaponoffhand = "oh", invtype_holdable = "oh", invtype_shield = "oh", oh = "oh", offhand = "oh", shield = "oh",
+	invtype_2hweapon = "2h", ["2h"] = "2h", twohand = "2h",
+	invtype_ranged = "ranged", invtype_rangedright = "ranged", invtype_thrown = "ranged", ranged = "ranged",
+}
+
+C.TWINK_LEVELS = { [19] = true, [29] = true, [39] = true, [49] = true }
+
 C.TIER_SOURCE_CODE = {
 	[1] = "P",
 	[2] = "H",
@@ -148,17 +201,21 @@ C.QUALITY_HEX_LIGHT = {
 
 C.DEFAULT_FILTERS = {
 	maxBuyCopper = 500000,   -- 50g
-	minProfitCopper = 10000, -- 1g
+	minProfitCopper = 15000, -- 1g50s
 	minRoiPct = 25,          -- 25%
 	hideDepositTraps = true,
 	hideCraftedGlut = true,
-	maxStock = 5,            -- 0 = Unlimited
+	maxStock = 3,            -- 0 = Unlimited
+	maxDmr = 0.20,           -- 0.20 strict default | 0.35 relaxed | 0 all
+	durationHours = 8,       -- 8 | 2
 	listFilter = "all",      -- "all" | "good" | "bad" | "any"
 	sweepMode = false,
 	bracketFilter = "all",
 	categoryFilter = "all",
+	slotFilter = "all",
 	extensionFilter = "all",
 	tierFilter = "all",
+	presetFilter = "all",    -- "all" | "safe" | "high_profit"
 	testStatusFilter = "all",
 }
 
@@ -178,40 +235,40 @@ C.OVERVIEW_COLS = {
 	  hint = "Median lowest live AH ask price across active variants in this group." },
 	{ key = "avgSellCopper",  label = "Avg Sell",       width = 96,  minWidth = 82,  grow = 0.4, align = "RIGHT", defaultAsc = false, currencySection = C.CURRENCY_SECTION,
 	  hint = "Median resolved Average Sell Price across Tier 1-3 variants ('-' when all variants are Tier 4)." },
-	{ key = "suffixPremium",  label = "Suffix x",       width = 68,  minWidth = 58,  grow = 0,   align = "RIGHT", defaultAsc = false,
-	  hint = "Median suffix sell multiplier versus base-item anchor (1.00x for No Suffix)." },
+	{ key = "medSellOddsPct", label = "Med Odds %",     width = 68,  minWidth = 58,  grow = 0,   align = "RIGHT", defaultAsc = false,
+	  hint = "Median calibrated sell-through odds percentage across variants in this group." },
 	{ key = "trapSharePct",   label = "Trap %",         width = 64,  minWidth = 54,  grow = 0,   align = "RIGHT", defaultAsc = false,
-	  hint = "Share of active variants flagged as Deposit Traps (DMR > 35% or uncached vendor sell)." },
+	  hint = "Share of active variants flagged as Deposit Traps (DMR > 20% caution / > 35% trap or uncached vendor sell). Hover for Est Burn %." },
 	{ key = "readyFlips",     label = "Ready",          width = 58,  minWidth = 48,  grow = 0,   align = "RIGHT", defaultAsc = false,
-	  hint = "Active variants passing Tier 1-3, profit, ROI, deposit trap, and crafted glut gates." },
+	  hint = "safeExitCap-gated variants passing Tier 1-3, profit, ROI, deposit trap, and crafted glut gates." },
 	{ key = "goldPotential",  label = "Gold Potential", width = 112, minWidth = 96,  grow = 0.6, align = "RIGHT", defaultAsc = false, currencySection = C.CURRENCY_SECTION,
-	  hint = "Sum of estimated net profit across Ready Flips (depth-verified multi-unit sweeps use Sweep Net; Browse-only rows count 1 unit)." },
+	  hint = "Sum of estimated net profit across safeExitCap-gated Ready Flips (depth-verified multi-unit sweeps use Sweep Net; Browse-only rows count 1 unit)." },
 }
 
--- Sub-view 2: Flip Opportunities (11 columns: 844px + 59px gaps = 903px <= 936px; min 716 + 59 = 775px <= 776px)
+-- Sub-view 2: Flip Opportunities (11 columns: 820px + 59px gaps = 879px <= 893px; min 692 + 59 = 751px <= 776px)
 C.OPP_COLS = {
-	{ key = "name",            label = "Item",    width = 176, minWidth = 130, grow = 1.6,  align = "LEFT",   defaultAsc = true,  icon = true,
-	  hint = "BoE item and suffix name. Right-click opens actions menu; Alt+Click opens Deep Analysis; Shift-click links in chat." },
-	{ key = "effLv",           label = "Lv",      width = 32,  minWidth = 28,  grow = 0,    align = "RIGHT",  defaultAsc = false,
-	  hint = "Effective required level (derived from item level when reqLv is 0)." },
-	{ key = "catLabel",        label = "Cat",     width = 58,  minWidth = 50,  grow = 0,    align = "LEFT",   defaultAsc = true,
-	  hint = "Equipment category (Cloth, Leather, Mail, Plate, Jewelry, 1H/2H Wpn, Shield, Ranged)." },
-	{ key = "liveCount",       label = "Qty",     width = 36,  minWidth = 32,  grow = 0,    align = "RIGHT",  defaultAsc = false,
-	  hint = "Live AH listing count (in Sweep View shows exact multi-unit sweep quantity or ~1 for Browse-only)." },
-	{ key = "buyCopper",       label = "Min Ask", width = 84,  minWidth = 72,  grow = 0.35, align = "RIGHT",  defaultAsc = true,  currencySection = C.CURRENCY_SECTION,
-	  hint = "Current lowest live AH buyout price (or Total Buyout Cost across qualifying units in Sweep View)." },
-	{ key = "targetEvalPrice", label = "Target",  width = 88,  minWidth = 76,  grow = 0.4,  align = "RIGHT",  defaultAsc = false, currencySection = C.CURRENCY_SECTION,
-	  hint = "Resolved target sell price with tier badge (or Total Sell Value in Sweep View)." },
-	{ key = "demandScore",     label = "Demand",  width = 54,  minWidth = 46,  grow = 0,    align = "RIGHT",  defaultAsc = false,
-	  hint = "Acyclic Demand Score (0-100): Breadth + Stat Strength + Base-Item Liquidity + Deposit Efficiency." },
-	{ key = "empScore",        label = "Score",   width = 44,  minWidth = 38,  grow = 0,    align = "RIGHT",  defaultAsc = false,
-	  hint = "60-day empirical 1-10 reliability score (8/10 item history, ~7/10 cohort estimate, - insufficient history)." },
-	{ key = "dmr",             label = "DMR",     width = 48,  minWidth = 42,  grow = 0,    align = "RIGHT",  defaultAsc = true,
-	  hint = "Deposit-to-Margin Ratio (Expected Deposit Burn / Gross Margin). > 35% is a Deposit Trap; hover for burn & ROI details." },
-	{ key = "netProfit",       label = "Net",     width = 84,  minWidth = 72,  grow = 0.4,  align = "RIGHT",  defaultAsc = false, currencySection = C.CURRENCY_SECTION,
-	  hint = "Estimated net profit after AH cut and expected deposit burn (or Sweep Net in Sweep View); hover for ROI % and Base/d." },
-	{ key = "actions",         label = "Actions", width = 140, minWidth = 130, grow = 0,    align = "CENTER", noSort = true, isAction = true,
-	  hint = "Verify / Buy (Swp in Sweep View) at AH (click-only), start a Market Test, inspect in Armory, or open Deep Analysis." },
+	{ key = "name",            label = "Item",     width = 184, minWidth = 136, grow = 1.6,  align = "LEFT",   defaultAsc = true,  icon = true,
+	  hint = "Quality-colored Base of Suffix. Max 1 status tag ([+]/[!] or [UC]). Right-click: menu; Alt+Click: Deep Analysis; Shift-click: link." },
+	{ key = "effLv",           label = "Lv",       width = 30,  minWidth = 26,  grow = 0,    align = "RIGHT",  defaultAsc = false,
+	  hint = "Effective required level (twink caps 19/29/39/49 shown in tooltip)." },
+	{ key = "catLabel",        label = "Cat",      width = 52,  minWidth = 44,  grow = 0,    align = "LEFT",   defaultAsc = true,
+	  hint = "Equipment category (Cloth, Lthr, Mail, Plte, Jwl, 1H, 2H, Shld, Rng)." },
+	{ key = "liveCount",       label = "Qty",      width = 40,  minWidth = 34,  grow = 0,    align = "RIGHT",  defaultAsc = false,
+	  hint = "Active AH count (green <=3, warn 7+, 2x in Sweep, 1? muted when browse-only unverified)." },
+	{ key = "buyCopper",       label = "Buy",      width = 80,  minWidth = 70,  grow = 0.35, align = "RIGHT",  defaultAsc = true,  currencySection = C.CURRENCY_SECTION,
+	  hint = "Lowest live AH buyout price (or Total Buyout Cost across qualifying units in Sweep View)." },
+	{ key = "safeExitCap",     label = "Exit Cap", width = 88,  minWidth = 76,  grow = 0.4,  align = "RIGHT",  defaultAsc = false, currencySection = C.CURRENCY_SECTION,
+	  hint = "M5 dual-gate exit price: T1-T4 badge + safeExitCap (^ = uncapped fair clear, ~ = suffix-blind prior)." },
+	{ key = "sellOddsPct",     label = "Odds",     width = 48,  minWidth = 42,  grow = 0,    align = "RIGHT",  defaultAsc = false,
+	  hint = "Calibrated sell-through odds percentage (>=80% green, 65-79% blue, <65% warn)." },
+	{ key = "confGrade",       label = "Conf",     width = 40,  minWidth = 34,  grow = 0,    align = "CENTER", defaultAsc = true,
+	  hint = "Confidence grade pill: A (T1/personal or n>=10), B (T2/n>=4), C (T3/clean peer), D (T4/thin)." },
+	{ key = "dmr",             label = "DMR",      width = 46,  minWidth = 40,  grow = 0,    align = "RIGHT",  defaultAsc = true,
+	  hint = "Deposit-to-Margin Ratio (<=15% green, 16-20% blue, 21-35% warn, >35% or ? danger)." },
+	{ key = "netProfit",       label = "Net",      width = 86,  minWidth = 74,  grow = 0.4,  align = "RIGHT",  defaultAsc = false, currencySection = C.CURRENCY_SECTION,
+	  hint = "Estimated net profit after AH cut and expected deposit burn (or Sweep Net in Sweep View)." },
+	{ key = "actions",         label = "Act",      width = 126, minWidth = 116, grow = 0,    align = "CENTER", noSort = true, isAction = true,
+	  hint = "[Buy]/[Swp] AH verify, [Q] pin to session Queue, [T] start Market Test, [...] actions menu." },
 }
 
 C.VALID_OPP_SORT_COLS = {}
@@ -227,15 +284,15 @@ C.TESTS_COLS = {
 	{ key = "name",         label = "Item",         width = 195, minWidth = 140, grow = 1.5,  align = "LEFT",   defaultAsc = true,
 	  hint = "Tracked BoE variant name." },
 	{ key = "status",       label = "Status",       width = 90,  minWidth = 76,  grow = 0,    align = "CENTER", defaultAsc = true,
-	  hint = "Test status: Active, STOP-LOSS (relist or deposit cap reached), Sold, or Stopped." },
+	  hint = "Test status: Active, STOP-LOSS (48h age or 25% gross deposit cap reached), Sold, or Stopped." },
 	{ key = "buyCopper",    label = "Buy Cost",     width = 88,  minWidth = 76,  grow = 0.35, align = "RIGHT",  defaultAsc = true,  currencySection = C.CURRENCY_SECTION,
 	  hint = "Recorded purchase price paid for this test item." },
 	{ key = "targetCopper", label = "Target",       width = 88,  minWidth = 76,  grow = 0.35, align = "RIGHT",  defaultAsc = false, currencySection = C.CURRENCY_SECTION,
 	  hint = "Target AH listing price." },
-	{ key = "relistsText",  label = "Relists",      width = 68,  minWidth = 58,  grow = 0,    align = "RIGHT",  defaultAsc = false,
-	  hint = "Total relists (auto-reconciled + manual) versus stop-loss cap." },
-	{ key = "depositText",  label = "Dep / Budget", width = 104, minWidth = 88,  grow = 0.4,  align = "RIGHT",  defaultAsc = false, currencySection = C.CURRENCY_SECTION,
-	  hint = "Cumulative deposit spent versus stop-loss deposit budget." },
+	{ key = "ageText",      label = "Age / 48h",    width = 72,  minWidth = 62,  grow = 0,    align = "RIGHT",  defaultAsc = false,
+	  hint = "Elapsed listing age versus 48h stop-loss window (warn >=36h, danger >=48h)." },
+	{ key = "depositText",  label = "Dep / 25%",    width = 100, minWidth = 86,  grow = 0.4,  align = "RIGHT",  defaultAsc = false, currencySection = C.CURRENCY_SECTION,
+	  hint = "Cumulative deposit spent versus 25% estimated gross deposit stop-loss budget." },
 	{ key = "netRealized",  label = "Net P/L",      width = 96,  minWidth = 82,  grow = 0.4,  align = "RIGHT",  defaultAsc = false, currencySection = C.CURRENCY_SECTION,
 	  hint = "Realized net profit/loss after AH cut, buy cost, and deposit spend." },
 	{ key = "actions",      label = "Actions",      width = 162, minWidth = 146, grow = 0,    align = "CENTER", noSort = true, isAction = true,
@@ -285,7 +342,19 @@ S._lastScanPillSig = nil
 S._activeBuildSig = nil
 S._justRefreshedOnShow = false
 S.pendingPostBuildPatchIDs = {}
+S.pendingHydrateIDs = {}
 S._cancelListenerEng = nil
+S._ucEpoch = 0
+S._lastUCEpoch = 0
+S._cancelDirty = false
+S._paletteEpoch = 1
+S._renderPal = nil
+S._ttClsParts = {}
+S._ttRoleParts = {}
+S._verifyQueue = {}
+S._verifyQueueByKey = {}
+S._verifyQueueStatus = {}
+S._verifyQueueOpen = false
 
 ---------------------------------------------------------------------------------------------------
 -- Secret-Value, Combat, Theme, Money & Formatting Helpers
@@ -465,8 +534,84 @@ end
 
 function H.setBtnText(btn, txt)
 	if not btn then return end
+	if btn._lastBtnText == txt then return end
+	btn._lastBtnText = txt
 	if btn.SetText then btn:SetText(txt) end
 	if btn.fs and btn.fs.SetText then btn.fs:SetText(txt) end
+end
+
+function H.getHexTokens(pal)
+	local isLight = (pal and pal.mode == "light")
+	local mutedHex = (pal and (pal.hexMutedText or pal.hexMuted)) or (isLight and "5e626a" or "aeaeb2")
+	local okHex = (pal and pal.hexPositive) or (isLight and "007a2b" or "30d158")
+	local warnHex = (pal and (pal.hexWarning or pal.hexOrange)) or (isLight and "9e4b00" or "ff9230")
+	local badHex = (pal and (pal.hexDangerText or pal.hexDanger)) or (isLight and "b8141a" or "ff7074")
+	local blueHex = (pal and pal.hexBlue) or (isLight and "0052b0" or "5ac8fa")
+	return mutedHex, okHex, warnHex, badHex, blueHex
+end
+
+function H.rowMatchesSlot(row, slotF)
+	if not slotF or slotF == "all" or slotF == "" then return true end
+	if not row then return false end
+	local raw = row.slotKey or row.equipLoc or row.slot
+	if type(raw) ~= "string" or raw == "" then return false end
+	local norm = C.SLOT_ALIAS[lower(raw)] or lower(raw)
+	return norm == slotF
+end
+
+function H.applyUiOppFilters(rows)
+	if type(rows) ~= "table" or #rows == 0 then return rows end
+	local slotF = S.filters.slotFilter or "all"
+	local presetF = S.filters.presetFilter or "all"
+	local maxDmr = (S.filters.hideDepositTraps == false) and 0 or (H.safeNum(S.filters.maxDmr, 0) or 0)
+	local sweepOn = (S.filters.sweepMode == true)
+	if slotF == "all" and presetF == "all" and maxDmr <= 0 then
+		return rows
+	end
+	local w = 0
+	for i = 1, #rows do
+		local r = rows[i]
+		local ok = true
+		if ok and slotF ~= "all" then
+			ok = H.rowMatchesSlot(r, slotF)
+		end
+		if ok and maxDmr > 0 then
+			local d = r.dmr
+			if r.depositUnknown == true or d == nil or d > maxDmr + 1e-6 then
+				ok = false
+			end
+		end
+		if ok and presetF == "safe" then
+			local cg = r.confGrade or "D"
+			local odds = H.safeNum(r.sellOddsPct, 0) or 0
+			local d = r.dmr
+			if (cg ~= "A" and cg ~= "B") or odds < 75 or r.depositUnknown == true or d == nil or d > 0.20 + 1e-6 then
+				ok = false
+			end
+		elseif ok and presetF == "high_profit" then
+			local net = sweepOn and (r.sweepNetProfit ~= nil and r.sweepNetProfit or r.netProfit) or r.netProfit
+			if net == nil or net < 50000 then
+				ok = false
+			end
+		end
+		if ok then
+			w = w + 1
+			rows[w] = r
+		end
+	end
+	for i = #rows, w + 1, -1 do
+		rows[i] = nil
+	end
+	return rows
+end
+
+function H.formatAgeHours(startedAt)
+	local st = H.safeNum(startedAt, 0) or 0
+	if st <= 0 then return 0 end
+	local nowFn = _G.time
+	local now = (type(nowFn) == "function") and (H.safeNum(nowFn(), 0) or 0) or 0
+	if now <= st then return 0 end
+	return (now - st) / 3600
 end
 
 function H.setBtnVariant(btn, variant)
@@ -853,12 +998,14 @@ function H.normalizeOppSortCol(col)
 			norm = res
 		end
 	elseif type(col) == "string" then
-		if col == "avgSellCopper" then
-			norm = "targetEvalPrice"
+		if col == "avgSellCopper" or col == "targetEvalPrice" then
+			norm = "safeExitCap"
 		elseif col == "expDepositBurn" then
 			norm = "dmr"
-		elseif col == "baseSalesPerDay" then
-			norm = "demandScore"
+		elseif col == "baseSalesPerDay" or col == "demandScore" then
+			norm = "sellOddsPct"
+		elseif col == "empScore" then
+			norm = "confGrade"
 		elseif col == "roiPct" then
 			norm = "netProfit"
 		end
@@ -866,6 +1013,9 @@ function H.normalizeOppSortCol(col)
 	if type(norm) == "string" and C.VALID_OPP_SORT_COLS[norm] then
 		return norm
 	end
+	if norm == "targetEvalPrice" then return "safeExitCap" end
+	if norm == "demandScore" then return "sellOddsPct" end
+	if norm == "empScore" then return "confGrade" end
 	return C.DEFAULT_SORT.opportunities.col
 end
 
@@ -878,6 +1028,10 @@ function H.savePrefs(dbArg)
 	p.hideDepositTraps = S.filters.hideDepositTraps == true
 	p.hideCraftedGlut = S.filters.hideCraftedGlut == true
 	p.maxStock = S.filters.maxStock
+	p.maxDmr = S.filters.maxDmr
+	p.durationHours = S.filters.durationHours
+	p.slotFilter = S.filters.slotFilter
+	p.presetFilter = S.filters.presetFilter
 	p.listFilter = S.filters.listFilter
 	p.sweepMode = S.filters.sweepMode == true
 	p.maxBuyCopper = S.filters.maxBuyCopper
@@ -914,6 +1068,19 @@ function H.loadPrefs(dbArg)
 	local ms = H.safeNum(p.maxStock, nil)
 	if ms ~= nil and ms >= 0 then
 		S.filters.maxStock = floor(ms)
+	end
+	local md = H.safeNum(p.maxDmr, nil)
+	if md ~= nil and (md == 0 or md == 0.20 or md == 0.35 or (md > 0 and md <= 1)) then
+		S.filters.maxDmr = md
+	end
+	if p.durationHours == 2 or p.durationHours == 8 then
+		S.filters.durationHours = p.durationHours
+	end
+	if type(p.slotFilter) == "string" and p.slotFilter ~= "" then
+		S.filters.slotFilter = p.slotFilter
+	end
+	if p.presetFilter == "all" or p.presetFilter == "safe" or p.presetFilter == "high_profit" then
+		S.filters.presetFilter = p.presetFilter
 	end
 	if p.listFilter == "all" or p.listFilter == "good" or p.listFilter == "bad" or p.listFilter == "any" or p.listFilter == "neutral" then
 		S.filters.listFilter = p.listFilter
@@ -1123,6 +1290,15 @@ end
 function H.tryLinkRowToChat(row)
 	if type(row) ~= "table" then return false end
 	local link = H.safeStr(row.link)
+	if not link or link == "" then
+		local eng = H.getEngine()
+		if eng and type(eng.BuildRowLink) == "function" then
+			local okL, resL = pcall(eng.BuildRowLink, row)
+			if okL and type(resL) == "string" and resL ~= "" then
+				link = resL
+			end
+		end
+	end
 	if not link or link == "" then return false end
 	if type(_G.ChatEdit_InsertLink) == "function" then
 		local ok, inserted = pcall(_G.ChatEdit_InsertLink, link)
@@ -1198,11 +1374,15 @@ function EFUI.SetRowListStatus(row, status)
 end
 
 function H.onCancelEngineChanged()
+	S._ucEpoch = (S._ucEpoch or 0) + 1
+	S._cancelDirty = true
 	if not S.dataset then return end
 	local eng = H.getEngine()
 	if not (eng and type(eng.RefreshUndercutFlags) == "function") then return end
 	local econ = S.dataset.econKey or H.resolveEconKey()
 	local changed = eng.RefreshUndercutFlags(S.dataset, econ)
+	S._lastUCEpoch = S._ucEpoch
+	S._cancelDirty = false
 	if (changed or 0) > 0 and S.view and H.shown(S.view) and S.subView == "opportunities" then
 		H.renderActiveSubView()
 	end
@@ -1219,7 +1399,8 @@ function H.ensureCancelListener()
 end
 
 function H.requestVendorSellHydration(row)
-	if type(row) ~= "table" or (row.depositUnknown ~= true and row.needsLiveHydration ~= true) then return end
+	if type(row) ~= "table" then return end
+	if row.vendorSellSource == "live" or (row.depositUnknown ~= true and row.needsLiveHydration ~= true) then return end
 	local id = floor(H.safeNum(row.itemID, 0) or 0)
 	if id <= 0 or S.requestedItemIDs[id] then return end
 	S.requestedItemIDs[id] = true
@@ -1245,6 +1426,12 @@ function H.showOverviewTooltip(owner, g)
 	if g.suffixPremium ~= nil then
 		gt:AddDoubleLine("Suffix Multiplier", format("%.2fx", g.suffixPremium), 0.78, 0.80, 0.84, 0.65, 0.88, 1)
 	end
+	if g.medSellOddsPct ~= nil then
+		gt:AddDoubleLine("Med Sell Odds", format("%.0f%%", g.medSellOddsPct), 0.78, 0.80, 0.84, 0.45, 0.88, 1)
+	end
+	if g.estBurnPct ~= nil then
+		gt:AddDoubleLine("Est Deposit Burn", format("%.1f%% of gross", g.estBurnPct), 0.78, 0.80, 0.84, 1, 0.72, 0.35)
+	end
 	local tc = g.tierCounts or {}
 	gt:AddDoubleLine(
 		"Tier Breakdown",
@@ -1256,7 +1443,7 @@ function H.showOverviewTooltip(owner, g)
 		format("%d / %d (%.0f%%)", g.trapCount or 0, g.activeVariants or 0, g.trapSharePct or 0),
 		0.78, 0.80, 0.84, 1, 0.65, 0.30
 	)
-	gt:AddDoubleLine("Ready Flips", tostring(g.readyFlips or 0), 0.78, 0.80, 0.84, 0.25, 0.90, 0.45)
+	gt:AddDoubleLine("Ready Flips (safeExitCap)", tostring(g.readyFlips or 0), 0.78, 0.80, 0.84, 0.25, 0.90, 0.45)
 	gt:AddDoubleLine("Gold Potential", H.formatMoney(g.goldPotential), 0.78, 0.80, 0.84, 0.25, 0.90, 0.45)
 	if (g.tier4Count or 0) > 0 and g.avgSellCopper == nil then
 		gt:AddLine(format("All %d variant(s) are Tier 4 (Test the Market); Avg Sell displays '-'.", g.tier4Count), 1, 0.75, 0.30, true)
@@ -1269,208 +1456,96 @@ end
 function H.showOpportunityTooltip(owner, row)
 	local gt = _G.GameTooltip
 	if not (gt and type(row) == "table") then return end
-	H.requestVendorSellHydration(row)
+	if row.vendorSellSource ~= "live" and (row.depositUnknown == true or row.needsLiveHydration == true) then
+		H.requestVendorSellHydration(row)
+	end
 
-	local pal = H.getPalette()
+	local pal = S._renderPal or H.getPalette()
 	local eng = H.getEngine()
 	local qHex = H.qualityHex(row.quality, { mode = "dark" })
 	local tier = row.priceTier or 4
 	local srcCode = C.TIER_SOURCE_CODE[tier] or "T"
-	local tierLbl = row.priceTierLabel or C.TIER_FULL_LABEL[tier] or "Test the Market"
+	local lv = row.effLv or 1
+	local twinkTag = C.TWINK_LEVELS[lv] and " (Twink +2pp)" or ""
+	local depthTag = (row.hasLadder == true or row.hasDepth == true) and "Exact" or "Browse"
 
+	-- Block 1: Header
 	gt:SetOwner(owner, "ANCHOR_RIGHT")
 	gt:AddLine("|cff" .. qHex .. tostring(row.name or "Unknown") .. "|r", 1, 1, 1)
-	gt:AddLine(format("Lv %d  |  %s  |  Bracket %s  |  %s",
-		row.effLv or 1,
-		tostring(row.catFullLabel or row.catLabel or "-"),
-		tostring(row.bracketLabel or "-"),
-		tostring(row.extensionLabel or "No Suffix")), 0.72, 0.76, 0.84)
+	gt:AddLine(format("Lv %d%s | %s | %d active | %s",
+		lv, twinkTag, tostring(row.slotKey or row.catLabel or "-"), row.liveCount or 1, depthTag), 0.72, 0.76, 0.84)
 
-	-- Pricing tier & formula section
+	-- Block 2: Pricing (M5 Dual-Gate)
 	gt:AddLine(" ", 1, 1, 1)
-	gt:AddLine(format("Pricing Source: [%s] T%d - %s", srcCode, tier, tierLbl), 1, 0.84, 0.25)
+	local fairVal = row.fairClearPrice or row.rawAvgSellCopper or row.targetEvalPrice or 0
+	local capVal = row.safeExitCap or row.targetEvalPrice or 0
+	local subNm = H.safeStr(row.compCeilingSubName) or H.safeStr(row.compSubstituteName)
+	local capInfo = ""
+	if row.isCompCapped and subNm then
+		local subAsk = row.compCeilingAsk and (" @ " .. H.formatMoney(row.compCeilingAsk)) or ""
+		capInfo = format(" (95%% of %s%s)", subNm, subAsk)
+	end
+	gt:AddLine(format("Fair Clear: %s  |  Safe Exit Cap: %s%s",
+		H.formatMoney(fairVal), H.formatMoney(capVal), capInfo), 1, 0.84, 0.25, true)
 	local pLines = row.priceTooltipLines
 	if type(pLines) ~= "table" and eng and type(eng.GetPriceTooltipLines) == "function" then
 		pLines = eng.GetPriceTooltipLines(row)
 	end
-	if type(pLines) == "table" then
-		for i = 1, #pLines do
-			local ln = pLines[i]
-			if type(ln) == "string" and ln ~= "" then
-				gt:AddLine(ln, 0.92, 0.94, 0.98, true)
-			end
-		end
-	end
-	if row.peerColdStart or (S.dataset and S.dataset.isColdStart and tier >= 3) then
-		gt:AddLine("Cold-Start Mode: Peer Estimate bootstrapped from live multi-listing peers; scan daily for 2-3 days to upgrade to T2/T1.", 1.0, 0.76, 0.30, true)
-	end
-	if row.singleSellerAsk then
-		gt:AddLine("Single-Seller Ask: max daily listing count is 1; verify against inflated ask bait.", 1.0, 0.58, 0.22, true)
-	end
-	if row.wallClamped then
-		gt:AddLine(format("wallClamped: capped at 98%% of 2nd ask %s -> %s (%d live listings).",
-			H.formatMoney(row.liveSecondC), H.formatMoney(row.wallCap), row.liveCount or 0), 0.98, 0.72, 0.28, true)
-	end
-	if row.isCompCapped then
-		local subNm = H.safeStr(row.compCeilingSubName) or H.safeStr(row.compSubstituteName) or "Comparable Gear"
-		local subAsk = row.compCeilingAsk and (" (" .. H.formatMoney(row.compCeilingAsk) .. ")") or ""
-		gt:AddLine(format("Comp Ceiling: capped at %s via 95%% of %s%s.",
-			H.formatMoney(row.compCeilingCopper or row.targetEvalPrice), subNm, subAsk), 0.55, 0.85, 1.0, true)
-		if row.rawAvgSellCopper and row.rawAvgSellCopper > (row.targetEvalPrice or 0) then
-			gt:AddDoubleLine("Pre-Cap Target", H.formatMoney(row.rawAvgSellCopper), 0.75, 0.78, 0.84, 0.80, 0.84, 0.90)
-		end
-	end
-	if row.isCraftedGlut then
-		gt:AddLine(format("Crafted Glut: recipe exists (1/%d roll craft cost %s, base listed %d).",
-			row.craftPoolCount or 1, H.formatMoney(row.craftCost), row.baseListed or 0), 1.0, 0.50, 0.35, true)
+	local srcDetail = (type(pLines) == "table" and type(pLines[1]) == "string" and pLines[1] ~= "")
+		and pLines[1] or (row.priceTierLabel or C.TIER_FULL_LABEL[tier] or "Test the Market")
+	gt:AddLine(format("Source: [%s] T%d %s", srcCode, tier, srcDetail), 0.92, 0.94, 0.98, true)
+	if row.isBaseAnchorPrior or row.singleSellerAsk or row.wallClamped then
+		local cls = S._ttClsParts
+		for i = #cls, 1, -1 do cls[i] = nil end
+		if row.isBaseAnchorPrior then cls[#cls + 1] = "Base-anchor prior" end
+		if row.singleSellerAsk then cls[#cls + 1] = "1-seller ask" end
+		if row.wallClamped then cls[#cls + 1] = "Wall-clamped" end
+		gt:AddLine("Warn: " .. tconcat(cls, " | "), 1.0, 0.72, 0.30, true)
 	end
 
-	-- Demand breakdown section
+	-- Block 3: Odds & Risk
 	gt:AddLine(" ", 1, 1, 1)
-	gt:AddLine(format("Demand Score: %d / 100 (Breadth %d + Stat %d + Liq %d + Dep %d)",
-		row.demandScore or 0, row.breadthPts or 0, row.statPts or 0, row.liqPts or 0, row.depositBonus or 0), 0.45, 0.82, 1.0)
-	local clsParts = {}
-	if type(row.usableClasses) == "table" then
-		for i = 1, #row.usableClasses do
-			local cf = row.usableClasses[i]
-			clsParts[#clsParts + 1] = C.CLASS_LABEL[cf] or cf
-		end
-	end
-	local roleParts = {}
-	if type(row.usableRoles) == "table" then
-		for i = 1, #row.usableRoles do
-			local rl = row.usableRoles[i]
-			roleParts[#roleParts + 1] = C.ROLE_LABEL[rl] or rl
-		end
-	end
-	gt:AddDoubleLine("Usable Classes", #clsParts > 0 and tconcat(clsParts, ", ") or "None", 0.75, 0.78, 0.84, 0.94, 0.95, 0.98)
-	gt:AddDoubleLine("Matched Roles", #roleParts > 0 and tconcat(roleParts, ", ") or "None", 0.75, 0.78, 0.84, 0.94, 0.95, 0.98)
-	gt:AddDoubleLine(
-		"Base-Item Demand (Base/d)",
-		format("%.2f/day (%d listed, pooled base #%d)", row.baseSalesPerDay or 0, row.baseListed or 0, row.itemID or 0),
-		0.75, 0.78, 0.84, 0.85, 0.92, 1.0
-	)
+	local oddsVal = H.safeNum(row.sellOddsPct, nil)
+	local oddsStr = (oddsVal ~= nil) and format("%.0f%%", oddsVal) or "-"
+	local confStr = tostring(row.confGrade or "D")
+	local ttsStr = (row.personalMedianTtsHours ~= nil) and format("%.0fh", row.personalMedianTtsHours) or "-"
+	gt:AddLine(format("Sell Odds: %s (Conf %s) | Exp Relists: %.1f (%.1f failed) | TTS: %s",
+		oddsStr, confStr, row.expRelists or 1.0, row.expFailedRelists or max(0, (row.expRelists or 1.0) - 1.0), ttsStr), 0.45, 0.85, 1.0, true)
+	local durRec = (row.needsShortDuration == true or (row.dmr or 0) > 0.20) and "2h (DMR > 20%)" or "8h (use 2h if DMR > 20%)"
+	gt:AddLine("List: " .. durRec .. " | Stop-Loss: 48h or 25% gross dep", 0.78, 0.82, 0.88, true)
 
-	-- Sweep & Live Stock Depth section
+	-- Block 4: Net Math
 	gt:AddLine(" ", 1, 1, 1)
-	gt:AddLine("Sweep & Stock Depth", 1, 0.84, 0.25)
-	if row.hasLadder == true and row.sweepExact == true then
-		gt:AddDoubleLine(
-			"Live / Competitive Stock",
-			format("%d listed (%d competitive <= 110%% Target)", row.liveCount or 1, row.competitiveCount or row.liveCount or 1),
-			0.75, 0.78, 0.84, 0.94, 0.95, 0.98
-		)
-		gt:AddDoubleLine(
-			"Qualifying Sweep Qty",
-			format("%dx  |  Tot Buy %s  |  Tot Sell %s",
-				row.sweepQty or 0, H.formatMoney(row.totalBuyCopper), H.formatMoney(row.totalSellCopper)),
-			0.75, 0.78, 0.84, 0.35, 0.92, 0.55
-		)
-		if row.maxBuyableRung ~= nil then
-			gt:AddDoubleLine(
-				"Max Buyable Rung / Sweep Net",
-				format("<= %s  |  %s", H.formatMoney(row.maxBuyableRung), H.formatMoney(row.sweepNetProfit, true)),
-				0.75, 0.78, 0.84, 0.35, 0.92, 0.55
-			)
-		end
-	else
-		gt:AddDoubleLine(
-			"Browse-Only Stock",
-			format(">= %d listed (open item on AH for exact ladder)", row.liveCount or 1),
-			0.75, 0.78, 0.84, 0.85, 0.88, 0.94
-		)
-		gt:AddLine("Sweep Note: Browse-only row counts >= 1 unit until live item depth is loaded.", 0.76, 0.80, 0.86, true)
-	end
-
-	-- Empirical 60d Score & Good/Bad List section
-	gt:AddLine(" ", 1, 1, 1)
-	if row.empScore ~= nil then
-		local scoreStr = (row.empScoreSource == "cohort")
-			and format("~%d/10 (Cohort, %.0f settled)", floor(row.empScore + 0.5), row.empCohortSettled or 0)
-			or format("%d/10 (Item 60d, %.1f settled)", floor(row.empScore + 0.5), row.empEffSettled or 0)
-		gt:AddDoubleLine("Empirical Score (60d)", scoreStr, 0.75, 0.78, 0.84, 0.55, 0.88, 1.0)
-	else
-		gt:AddDoubleLine("Empirical Score (60d)", "- (insufficient history)", 0.75, 0.78, 0.84, 0.68, 0.70, 0.74)
-	end
-	local pSold60 = row.personalSoldCount60 or row.personalSoldCount or 0
-	local pExp60 = row.personalExpireCount or 0
-	local pCan60 = row.personalCancelCount or 0
-	if pSold60 > 0 or pExp60 > 0 or pCan60 > 0 then
-		local ttsStr = (row.personalMedianTtsHours ~= nil) and format("%.1fh", row.personalMedianTtsHours) or "-"
-		gt:AddDoubleLine(
-			"60d Sold / Exp / Can",
-			format("%d / %d / %d  |  TTS %s  |  Net %s",
-				pSold60, pExp60, pCan60, ttsStr, H.formatMoney(row.personalRealizedNetProfit or 0, true)),
-			0.75, 0.78, 0.84, 0.92, 0.94, 0.98
-		)
-	end
-	if row.listStatus ~= nil or row.listOverride ~= nil then
-		local stLbl = (row.listStatus == "good" and "Good List [+]")
-			or (row.listStatus == "bad" and "Bad List [!]")
-			or (row.listOverride == "unbanned" and "Unbanned (Manual)")
-			or "Neutral"
-		local rsn = row.listReason and (" (" .. tostring(row.listReason) .. ")") or ""
-		gt:AddDoubleLine("List Status", stLbl .. rsn, 0.75, 0.78, 0.84, 1.0, 0.88, 0.45)
-	end
-
-	-- WoW: Forever deposit burn & margin section
-	gt:AddLine(" ", 1, 1, 1)
-	local houseLbl = row.isNeutral and "Neutral Blackwater AH (15% cut, 5x deposits)" or "Faction AH (5% cut)"
-	gt:AddLine("WoW: Forever Deposit Burn - " .. houseLbl, 1, 0.84, 0.25)
+	local cutPct = floor((row.ahCutRate or 0.05) * 100 + 0.5)
+	local cutCopper = floor(capVal * (row.ahCutRate or 0.05) + 0.5)
 	if row.depositUnknown then
-		gt:AddLine("Vendor sell uncached: deposit unknown (excluded from Ready Flips until item cache hydrates).", 1.0, 0.45, 0.45, true)
-		gt:AddDoubleLine("Gross Margin (pre-deposit)", H.formatMoney(row.grossMargin, true), 0.75, 0.78, 0.84, 0.95, 0.95, 0.95)
+		gt:AddLine(format("Buy: %s | Cut (%d%%): -%s | Dep: ? (uncached)",
+			H.formatMoney(row.buyCopper), cutPct, H.formatMoney(cutCopper)), 1.0, 0.55, 0.45, true)
 	else
-		local vsTag = (row.vendorSellSource == "live" and "Live")
-			or (row.vendorSellSource == "db2" and "DB2")
-			or (row.vendorSellSource == "est" and "Est")
-			or "Live"
-		gt:AddDoubleLine(
-			"Per-Relist Deposit",
-			format("%s (Vendor %s, %s)", H.formatMoney(row.depPerRelist), H.formatMoney(row.vendorSell), vsTag),
-			0.75, 0.78, 0.84, 1, 1, 1
-		)
-		gt:AddDoubleLine(
-			"Exp. Deposit Burn",
-			format("%s x %.2f failed (%s) = %s",
-				H.formatMoney(row.depPerRelist),
-				row.expFailedRelists or max(0, (row.expRelists or 1.0) - 1.0),
-				tostring(row.expRelistsSource or "model"),
-				H.formatMoney(row.expDepositBurn)),
-			0.75, 0.78, 0.84, 1.0, 0.78, 0.45
-		)
-		local dmrPctStr = (row.dmr ~= nil) and format("%.1f%%", row.dmr * 100) or "-"
-		gt:AddDoubleLine(
-			"Gross Margin / DMR",
-			format("%s  |  DMR %s", H.formatMoney(row.grossMargin, true), dmrPctStr),
-			0.75, 0.78, 0.84, 0.95, 0.95, 0.98
-		)
 		local profR, profG, profB = 0.25, 0.90, 0.45
-		if (row.netProfit or 0) <= 0 then profR, profG, profB = 1.0, 0.42, 0.42 end
+		if (row.netProfit or 0) <= 0 then profR, profG, profB = 1.0, 0.44, 0.45 end
+		local dmrPctStr = (row.dmr ~= nil) and format("%.0f%%", row.dmr * 100) or "-"
+		gt:AddLine(format("Buy: %s | Cut (%d%%): -%s | Burn: -%s | DMR: %s",
+			H.formatMoney(row.buyCopper), cutPct, H.formatMoney(cutCopper), H.formatMoney(row.expDepositBurn or 0), dmrPctStr), 0.92, 0.94, 0.98, true)
 		gt:AddDoubleLine(
-			"Net Profit / ROI %",
-			format("%s  (ROI %.1f%%)", H.formatMoney(row.netProfit, true), row.roiPct or 0),
+			"Net Profit (ROI %)",
+			format("%s (%+.0f%%)", H.formatMoney(row.netProfit, true), row.roiPct or 0),
 			0.75, 0.78, 0.84, profR, profG, profB
 		)
-		if row.isDepositTrap then
-			gt:AddLine("DEPOSIT TRAP: DMR exceeds 35% gate or single relist exceeds 25% of gross margin.", 1.0, 0.36, 0.38, true)
-		end
 	end
-
-	if row.isUndercut == true then
-		gt:AddLine(" ", 1, 1, 1)
-		local uci = type(row.undercutInfo) == "table" and row.undercutInfo or nil
-		if uci and (uci.myBuyout or 0) > 0 then
-			gt:AddLine(format("[UC] UNDERCUT ON AH: Yours %s vs Min %s (-%s). Click [UC] or Right-Click -> Jump to MM Cancel.",
-				H.formatMoney(uci.myBuyout), H.formatMoney(uci.marketMin), H.formatMoney(uci.undercutBy)), 1.0, 0.42, 0.44, true)
-		else
-			gt:AddLine("[UC] UNDERCUT ON AH: Click [UC] or Right-Click -> Jump to MM Cancel.", 1.0, 0.42, 0.44, true)
-		end
+	local flags = S._ttRoleParts
+	for i = #flags, 1, -1 do flags[i] = nil end
+	if row.isCompCapped then flags[#flags + 1] = "[CompCap]" end
+	if row.isCraftedGlut then flags[#flags + 1] = "[Glut]" end
+	if row.isDepositTrap then flags[#flags + 1] = "[Trap]" end
+	if row.listStatus == "good" then flags[#flags + 1] = "[GoodList]" end
+	if row.listStatus == "bad" then flags[#flags + 1] = "[BadList]" end
+	if row.isUndercut == true then flags[#flags + 1] = "[UC]" end
+	if #flags > 0 then
+		gt:AddLine("Flags: " .. tconcat(flags, " "), 0.82, 0.84, 0.88, true)
 	end
-
-	gt:AddLine(" ", 1, 1, 1)
 	local ac = (pal and pal.accentBlue) or { 0.36, 0.72, 1.0 }
-	gt:AddLine("Right-click: Actions Menu  |  Alt+Click: Deep Analysis  |  Shift-click: Link in chat", ac[1], ac[2], ac[3], true)
+	gt:AddLine("Right-click: Menu | Alt+Click: Deep | Shift-click: Link", ac[1], ac[2], ac[3], true)
 	H.liftAndShowTooltip()
 end
 
@@ -1572,25 +1647,25 @@ end
 
 function H.layoutOppActionCell(cell, colW)
 	if not (cell and cell.buyBtn) then return end
-	local w = max(92, floor(H.safeNum(colW, 140) or 140))
+	local w = max(92, floor(H.safeNum(colW, 126) or 126))
 	local gap = 2
 	local avail = w - gap * 3 - 2
-	local buyW = max(24, floor(avail * 0.26))
-	local testW = max(24, floor(avail * 0.25))
-	local armW = max(22, floor(avail * 0.23))
-	local deepW = max(22, avail - buyW - testW - armW)
+	local buyW = max(28, floor(avail * 0.31))
+	local qW = max(22, floor(avail * 0.22))
+	local testW = max(22, floor(avail * 0.22))
+	local moreW = max(22, avail - buyW - qW - testW)
 	cell.buyBtn:SetSize(buyW, 18)
+	cell.queueBtn:SetSize(qW, 18)
 	cell.testBtn:SetSize(testW, 18)
-	cell.armoryBtn:SetSize(armW, 18)
-	cell.deepBtn:SetSize(deepW, 18)
+	cell.moreBtn:SetSize(moreW, 18)
 	cell.buyBtn:ClearAllPoints()
 	cell.buyBtn:SetPoint("LEFT", cell, "LEFT", 1, 0)
+	cell.queueBtn:ClearAllPoints()
+	cell.queueBtn:SetPoint("LEFT", cell.buyBtn, "RIGHT", gap, 0)
 	cell.testBtn:ClearAllPoints()
-	cell.testBtn:SetPoint("LEFT", cell.buyBtn, "RIGHT", gap, 0)
-	cell.armoryBtn:ClearAllPoints()
-	cell.armoryBtn:SetPoint("LEFT", cell.testBtn, "RIGHT", gap, 0)
-	cell.deepBtn:ClearAllPoints()
-	cell.deepBtn:SetPoint("LEFT", cell.armoryBtn, "RIGHT", gap, 0)
+	cell.testBtn:SetPoint("LEFT", cell.queueBtn, "RIGHT", gap, 0)
+	cell.moreBtn:ClearAllPoints()
+	cell.moreBtn:SetPoint("LEFT", cell.testBtn, "RIGHT", gap, 0)
 end
 
 function H.layoutTestActionCell(cell, colW)
@@ -1639,54 +1714,54 @@ function H.bindOverviewRow(r, data, tbl)
 	end
 	if not data then return end
 
-	local pal = H.getPalette()
-	local isLight = (pal and pal.mode == "light")
-	local mutedHex = (pal and pal.hexMuted) or (isLight and "5e626a" or "98989d")
-	local okHex = (pal and pal.hexPositive) or (isLight and "007a2b" or "30d158")
-	local warnHex = (pal and (pal.hexWarning or pal.hexOrange)) or (isLight and "9e4b00" or "ff9230")
-	local badHex = (pal and pal.hexDanger) or (isLight and "b8141a" or "ff6165")
-	local blueHex = (pal and pal.hexBlue) or (isLight and "0052b0" or "5ac8fa")
+	local pal = S._renderPal or H.getPalette()
+	local mutedHex, okHex, warnHex, badHex, blueHex = H.getHexTokens(pal)
 	local dash = "|cff" .. mutedHex .. "-|r"
 
 	local c = r.cellsByKey
+	local palEpoch = S._paletteEpoch or 1
+	if r._lastPaletteEpoch ~= palEpoch then
+		r._lastPaletteEpoch = palEpoch
+		if c.label and c.label.fs then H.setTextColor(c.label.fs, pal.text) end
+		if c.activeVariants and c.activeVariants.fs then H.setTextColor(c.activeVariants.fs, pal.textSecondary or pal.text) end
+		if c.medianAsk and c.medianAsk.fs then H.setTextColor(c.medianAsk.fs, pal.text) end
+		if c.avgSellCopper and c.avgSellCopper.fs then H.setTextColor(c.avgSellCopper.fs, pal.text) end
+		if c.medSellOddsPct and c.medSellOddsPct.fs then H.setTextColor(c.medSellOddsPct.fs, pal.text) end
+		if c.trapSharePct and c.trapSharePct.fs then H.setTextColor(c.trapSharePct.fs, pal.text) end
+		if c.readyFlips and c.readyFlips.fs then H.setTextColor(c.readyFlips.fs, pal.text) end
+		if c.goldPotential and c.goldPotential.fs then H.setTextColor(c.goldPotential.fs, pal.text) end
+	end
 	if c.label and c.label.fs then
-		H.setTextColor(c.label.fs, pal.text)
 		c.label.fs:SetText(tostring(data.label or "-"))
 	end
 	if c.activeVariants and c.activeVariants.fs then
-		H.setTextColor(c.activeVariants.fs, pal.textSecondary or pal.text)
 		c.activeVariants.fs:SetText(tostring(data.activeVariants or 0))
 	end
 	if c.medianAsk and c.medianAsk.fs then
-		H.setTextColor(c.medianAsk.fs, pal.text)
 		c.medianAsk.fs:SetText(data.medianAsk and H.formatMoney(data.medianAsk) or dash)
 	end
 	if c.avgSellCopper and c.avgSellCopper.fs then
-		H.setTextColor(c.avgSellCopper.fs, pal.text)
 		c.avgSellCopper.fs:SetText(data.avgSellCopper and H.formatMoney(data.avgSellCopper) or dash)
 	end
-	if c.suffixPremium and c.suffixPremium.fs then
-		H.setTextColor(c.suffixPremium.fs, pal.text)
-		if data.suffixPremium ~= nil then
-			local multHex = (data.suffixPremium >= 1.5) and okHex or ((data.suffixPremium < 0.85) and warnHex or blueHex)
-			c.suffixPremium.fs:SetText(format("|cff%s%.2fx|r", multHex, data.suffixPremium))
+	if c.medSellOddsPct and c.medSellOddsPct.fs then
+		if data.medSellOddsPct ~= nil then
+			local mo = H.safeNum(data.medSellOddsPct, 0) or 0
+			local oHex = (mo >= 80) and okHex or ((mo >= 65) and blueHex or warnHex)
+			c.medSellOddsPct.fs:SetText(format("|cff%s%.0f%%|r", oHex, mo))
 		else
-			c.suffixPremium.fs:SetText(dash)
+			c.medSellOddsPct.fs:SetText(dash)
 		end
 	end
 	if c.trapSharePct and c.trapSharePct.fs then
-		H.setTextColor(c.trapSharePct.fs, pal.text)
 		local tp = H.safeNum(data.trapSharePct, 0) or 0
-		local tHex = (tp <= 15) and okHex or ((tp <= 40) and warnHex or badHex)
+		local tHex = (tp <= 15) and okHex or ((tp <= 35) and warnHex or badHex)
 		c.trapSharePct.fs:SetText(format("|cff%s%.0f%%|r", tHex, tp))
 	end
 	if c.readyFlips and c.readyFlips.fs then
-		H.setTextColor(c.readyFlips.fs, pal.text)
 		local rf = data.readyFlips or 0
 		c.readyFlips.fs:SetText((rf > 0) and format("|cff%s%d|r", okHex, rf) or ("|cff" .. mutedHex .. "0|r"))
 	end
 	if c.goldPotential and c.goldPotential.fs then
-		H.setTextColor(c.goldPotential.fs, pal.text)
 		local gp = data.goldPotential or 0
 		c.goldPotential.fs:SetText((gp > 0) and H.formatMoney(gp) or dash)
 	end
@@ -1714,29 +1789,44 @@ function H.syncOppHeaders()
 	if not (tbl and tbl.columns) then return end
 	local sweepOn = (S.filters.sweepMode == true)
 	local cBuy = H.getColByKey(tbl, "buyCopper")
-	local cTgt = H.getColByKey(tbl, "targetEvalPrice")
+	local cTgt = H.getColByKey(tbl, "safeExitCap")
 	local cNet = H.getColByKey(tbl, "netProfit")
-	if cBuy then cBuy.label = sweepOn and "Tot Buy" or "Min Ask" end
-	if cTgt then cTgt.label = sweepOn and "Tot Sell" or "Target" end
+	if cBuy then cBuy.label = sweepOn and "Tot Buy" or "Buy" end
+	if cTgt then cTgt.label = sweepOn and "Tot Sell" or "Exit Cap" end
 	if cNet then cNet.label = sweepOn and "Sweep Net" or "Net" end
 	if type(tbl.updateHeaders) == "function" then
 		pcall(tbl.updateHeaders)
+	end
+	local v = S.view
+	if v and v.sweepBanner then
+		v.sweepBanner:SetShown(sweepOn)
+		if v.oppBarTopTint then v.oppBarTopTint:SetShown(sweepOn) end
+		if type(tbl.setTopOffset) == "function" then
+			local topOff = -(C.FILTER_H_OPP + 2 + (sweepOn and 20 or 0))
+			if tbl._lastTopOff ~= topOff then
+				tbl._lastTopOff = topOff
+				tbl.setTopOffset(topOff)
+			end
+		end
 	end
 end
 
 function B.openOppRowMenu(anchor, row)
 	if type(row) ~= "table" then return false end
 	local opts = {
-		{ key = "deep",  label = "Open Deep Analysis" },
-		{ key = "good",  label = "+Good List" },
-		{ key = "bad",   label = "Ban (Bad List)" },
-		{ key = "clear", label = "Clear List Override" },
+		{ key = "armory", label = "Open in Armory" },
+		{ key = "deep",   label = "Open Deep Analysis" },
+		{ key = "good",   label = "+Good List" },
+		{ key = "bad",    label = "Ban (Bad List)" },
+		{ key = "clear",  label = "Clear List Override" },
 	}
 	if row.isUndercut == true then
 		opts[#opts + 1] = { key = "cancel", label = "Jump to MM Cancel" }
 	end
 	B.openDropdown(anchor, opts, row.listOverride, function(choice)
-		if choice == "deep" then
+		if choice == "armory" then
+			H.openArmoryForRow(row)
+		elseif choice == "deep" then
 			H.openDeepAnalysisForRow(row)
 		elseif choice == "good" then
 			EFUI.SetRowListStatus(row, "good")
@@ -1795,26 +1885,26 @@ function H.bindOppRow(r, data, tbl)
 			actCell.buyBtn._ownerRow = r
 			H.attachTooltip(actCell.buyBtn, "Verify / Buy", "Synchronous click-only AH lookup via MM Buy or standard AH Buy tab. Never auto-buys.", "ANCHOR_TOP")
 
-			actCell.testBtn = H.makeBtn(actCell, "Test", 34, 18, "secondary", function(self)
+			actCell.queueBtn = H.makeBtn(actCell, "Q", 24, 18, "secondary", function(self)
+				local row = self._ownerRow
+				if row and row.data then EFUI.ToggleQueueRow(row.data) end
+			end, { pill = true, fontSize = 9 })
+			actCell.queueBtn._ownerRow = r
+			H.attachTooltip(actCell.queueBtn, "Pin to Queue", "Pin or unpin this item in the session Verify Queue drawer.", "ANCHOR_TOP")
+
+			actCell.testBtn = H.makeBtn(actCell, "T", 24, 18, "secondary", function(self)
 				local row = self._ownerRow
 				if row and row.data then H.openTestPopover(row.data) end
 			end, { pill = true, fontSize = 9 })
 			actCell.testBtn._ownerRow = r
-			H.attachTooltip(actCell.testBtn, "Start Market Test", "Track buy cost, target sell price, and stop-loss deposit budget in Market Tests.", "ANCHOR_TOP")
+			H.attachTooltip(actCell.testBtn, "Start Market Test", "Track buy cost, target sell price, and 48h / 25% gross deposit stop-loss.", "ANCHOR_TOP")
 
-			actCell.armoryBtn = H.makeBtn(actCell, "Arm", 30, 18, "secondary", function(self)
+			actCell.moreBtn = H.makeBtn(actCell, "...", 24, 18, "secondary", function(self)
 				local row = self._ownerRow
-				if row and row.data then H.openArmoryForRow(row.data) end
+				if row and row.data then B.openOppRowMenu(self, row.data) end
 			end, { pill = true, fontSize = 9 })
-			actCell.armoryBtn._ownerRow = r
-			H.attachTooltip(actCell.armoryBtn, "Open in Armory", "Inspect this base item in Armory.", "ANCHOR_TOP")
-
-			actCell.deepBtn = H.makeBtn(actCell, "Deep", 34, 18, "secondary", function(self)
-				local row = self._ownerRow
-				if row and row.data then H.openDeepAnalysisForRow(row.data) end
-			end, { pill = true, fontSize = 9 })
-			actCell.deepBtn._ownerRow = r
-			H.attachTooltip(actCell.deepBtn, "Deep Analysis", "Open Deep Analysis price and demand history (/mm deep).", "ANCHOR_TOP")
+			actCell.moreBtn._ownerRow = r
+			H.attachTooltip(actCell.moreBtn, "More Actions", "Armory, Deep Analysis, +Good List, Ban, Clear, or Jump to Cancel.", "ANCHOR_TOP")
 		end
 		r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 		r:SetScript("OnClick", function(self, button)
@@ -1837,24 +1927,35 @@ function H.bindOppRow(r, data, tbl)
 		H.positionRowCells(r, t)
 	end
 	local actCol = H.getColByKey(t, "actions")
-	local actColW = (actCol and actCol.width) or 140
+	local actColW = (actCol and actCol.width) or 126
 	if r.cellsByKey.actions and r._lastActW ~= actColW then
 		r._lastActW = actColW
 		H.layoutOppActionCell(r.cellsByKey.actions, actColW)
 	end
 	if not data then return end
 
-	local pal = H.getPalette()
-	local isLight = (pal and pal.mode == "light")
-	local mutedHex = (pal and pal.hexMuted) or (isLight and "5e626a" or "98989d")
-	local okHex = (pal and pal.hexPositive) or (isLight and "007a2b" or "30d158")
-	local warnHex = (pal and (pal.hexWarning or pal.hexOrange)) or (isLight and "9e4b00" or "ff9230")
-	local badHex = (pal and pal.hexDanger) or (isLight and "b8141a" or "ff6165")
-	local blueHex = (pal and pal.hexBlue) or (isLight and "0052b0" or "5ac8fa")
+	local pal = S._renderPal or H.getPalette()
+	local mutedHex, okHex, warnHex, badHex, blueHex = H.getHexTokens(pal)
 	local dash = "|cff" .. mutedHex .. "-|r"
 	local sweepOn = (S.filters.sweepMode == true)
+	local palEpoch = S._paletteEpoch or 1
 
 	local c = r.cellsByKey
+	if r._lastPaletteEpoch ~= palEpoch then
+		r._lastPaletteEpoch = palEpoch
+		if c.name and c.name.fs then H.setTextColor(c.name.fs, pal.text) end
+		if c.name and c.name.ucBtn and c.name.ucBtn.fs then H.setTextColor(c.name.ucBtn.fs, pal.accentRed or { 1.0, 0.44, 0.45, 1 }) end
+		if c.effLv and c.effLv.fs then H.setTextColor(c.effLv.fs, pal.textSecondary or pal.text) end
+		if c.catLabel and c.catLabel.fs then H.setTextColor(c.catLabel.fs, pal.textSecondary or pal.text) end
+		if c.liveCount and c.liveCount.fs then H.setTextColor(c.liveCount.fs, pal.text) end
+		if c.buyCopper and c.buyCopper.fs then H.setTextColor(c.buyCopper.fs, pal.text) end
+		if c.safeExitCap and c.safeExitCap.fs then H.setTextColor(c.safeExitCap.fs, pal.text) end
+		if c.sellOddsPct and c.sellOddsPct.fs then H.setTextColor(c.sellOddsPct.fs, pal.text) end
+		if c.confGrade and c.confGrade.fs then H.setTextColor(c.confGrade.fs, pal.text) end
+		if c.dmr and c.dmr.fs then H.setTextColor(c.dmr.fs, pal.text) end
+		if c.netProfit and c.netProfit.fs then H.setTextColor(c.netProfit.fs, pal.text) end
+	end
+
 	if c.name then
 		if c.name.icon then
 			local tex = data.icon
@@ -1869,139 +1970,112 @@ function H.bindOppRow(r, data, tbl)
 				end
 				if tex and tex ~= 0 then data.icon = tex end
 			end
-			c.name.icon:SetTexture((tex and tex ~= 0) and tex or ns.QUESTION_ICON or "Interface\\Icons\\INV_Misc_QuestionMark")
-			c.name.icon:Show()
+			local iconTex = (tex and tex ~= 0) and tex or ns.QUESTION_ICON or "Interface\\Icons\\INV_Misc_QuestionMark"
+			if r._lastIconTex ~= iconTex then
+				r._lastIconTex = iconTex
+				c.name.icon:SetTexture(iconTex)
+				c.name.icon:Show()
+			end
 		end
 		if c.name.ucBtn then
 			local showUC = (data.isUndercut == true)
-			c.name.ucBtn:SetShown(showUC)
-			if showUC and c.name.ucBtn.fs then
-				H.setTextColor(c.name.ucBtn.fs, pal.accentRed or { 1.0, 0.38, 0.40, 1 })
-				c.name.ucBtn.fs:SetText("|cff" .. badHex .. "[UC]|r")
-			end
-			if c.name.fs then
-				c.name.fs:ClearAllPoints()
-				c.name.fs:SetPoint("LEFT", c.name, "LEFT", 19, 0)
-				c.name.fs:SetPoint("RIGHT", c.name, "RIGHT", showUC and -32 or -3, 0)
+			if r._lastShowUC ~= showUC then
+				r._lastShowUC = showUC
+				c.name.ucBtn:SetShown(showUC)
+				if showUC and c.name.ucBtn.fs then
+					c.name.ucBtn.fs:SetText("|cff" .. badHex .. "[UC]|r")
+				end
+				if c.name.fs then
+					c.name.fs:ClearAllPoints()
+					c.name.fs:SetPoint("LEFT", c.name, "LEFT", 19, 0)
+					c.name.fs:SetPoint("RIGHT", c.name, "RIGHT", showUC and -32 or -3, 0)
+				end
 			end
 		end
 		if c.name.fs then
-			H.setTextColor(c.name.fs, pal.text)
 			local qHex = H.qualityHex(data.quality, pal)
-			local tags = ""
-			if data.listStatus == "good" then
-				tags = tags .. " |cff" .. okHex .. "[+]|r"
+			local prefix = ""
+			if data.isUndercut == true then
+				prefix = ""
+			elseif data.listStatus == "good" then
+				prefix = "|cff" .. okHex .. "[+]|r "
 			elseif data.listStatus == "bad" then
-				tags = tags .. " |cff" .. badHex .. "[!]|r"
+				prefix = "|cff" .. badHex .. "[!]|r "
 			end
-			if data.depositUnknown then
-				tags = tags .. " |cff" .. warnHex .. "[DEP?]|r"
-			elseif data.isDepositTrap then
-				tags = tags .. " |cff" .. badHex .. "[TRAP]|r"
-			end
-			if data.isCompCapped then
-				tags = tags .. " |cff" .. blueHex .. "[C]|r"
-			end
-			if data.isCraftedGlut then
-				tags = tags .. " |cff" .. mutedHex .. "[G]|r"
-			end
-			if data.singleSellerAsk then
-				tags = tags .. " |cff" .. warnHex .. "[1-S]|r"
-			end
-			if data.wallClamped then
-				tags = tags .. " |cff" .. warnHex .. "[WALL]|r"
-			end
-			c.name.fs:SetText("|cff" .. qHex .. tostring(data.name or "-") .. "|r" .. tags)
+			c.name.fs:SetText(prefix .. "|cff" .. qHex .. tostring(data.name or "-") .. "|r")
 		end
 	end
 	if c.effLv and c.effLv.fs then
-		H.setTextColor(c.effLv.fs, pal.textSecondary or pal.text)
 		c.effLv.fs:SetText(tostring(data.effLv or "-"))
 	end
 	if c.catLabel and c.catLabel.fs then
-		H.setTextColor(c.catLabel.fs, pal.textSecondary or pal.text)
 		c.catLabel.fs:SetText(tostring(data.catLabel or "-"))
 	end
 	if c.liveCount and c.liveCount.fs then
+		local hasDepth = (data.hasDepth == true or data.hasLadder == true)
 		if sweepOn then
 			if data.sweepExact == true then
 				local sq = floor(H.safeNum(data.sweepQty, 0) or 0)
-				if sq >= 2 then
-					H.setTextColor(c.liveCount.fs, pal.text)
-					c.liveCount.fs:SetText(format("|cff%s%dx|r", okHex, sq))
-				else
-					H.setTextColor(c.liveCount.fs, pal.textSecondary or pal.text)
-					c.liveCount.fs:SetText(format("%dx", sq))
-				end
+				local qHex = (sq >= 2) and okHex or mutedHex
+				c.liveCount.fs:SetText(format("|cff%s%dx|r", qHex, sq))
 			else
-				H.setTextColor(c.liveCount.fs, pal.text)
-				c.liveCount.fs:SetText("|cff" .. mutedHex .. "~1|r")
+				c.liveCount.fs:SetText("|cff" .. mutedHex .. "1?|r")
 			end
+		elseif not hasDepth then
+			c.liveCount.fs:SetText("|cff" .. mutedHex .. "1?|r")
 		else
 			local cnt = floor(H.safeNum(data.liveCount, 1) or 1)
-			if data.sweepExact == true and (H.safeNum(data.sweepQty, 0) or 0) >= 2 then
-				H.setTextColor(c.liveCount.fs, pal.text)
-				c.liveCount.fs:SetText(format("|cff%s%d|r", okHex, cnt))
-			else
-				H.setTextColor(c.liveCount.fs, pal.textSecondary or pal.text)
-				c.liveCount.fs:SetText(tostring(cnt))
-			end
+			local qHex = (cnt <= 3) and okHex or ((cnt >= 7) and warnHex or blueHex)
+			c.liveCount.fs:SetText(format("|cff%s%d|r", qHex, cnt))
 		end
 	end
 	if c.buyCopper and c.buyCopper.fs then
-		H.setTextColor(c.buyCopper.fs, pal.text)
 		local buyVal = sweepOn and (data.totalBuyCopper or data.buyCopper) or data.buyCopper
 		c.buyCopper.fs:SetText(H.formatMoney(buyVal))
 	end
-	if c.targetEvalPrice and c.targetEvalPrice.fs then
-		H.setTextColor(c.targetEvalPrice.fs, pal.text)
+	if c.safeExitCap and c.safeExitCap.fs then
 		local tier = data.priceTier or 4
 		local tHex = H.tierHex(tier, pal)
 		local badge = format("|cff%sT%d|r ", tHex, tier)
-		local tgtVal
-		if sweepOn then
-			tgtVal = data.totalSellCopper
-		end
-		if tgtVal == nil then
-			tgtVal = data.targetEvalPrice
-		end
-		if tgtVal == nil or tgtVal == 0 then
-			tgtVal = data.avgSellCopper or data.testTargetCopper
-		end
+		local tgtVal = sweepOn and data.totalSellCopper or nil
+		if tgtVal == nil then tgtVal = data.safeExitCap end
+		if tgtVal == nil then tgtVal = data.targetEvalPrice end
+		if tgtVal == nil or tgtVal == 0 then tgtVal = data.avgSellCopper or data.testTargetCopper end
 		if tgtVal ~= nil and tgtVal > 0 then
-			c.targetEvalPrice.fs:SetText(badge .. H.formatMoney(tgtVal))
+			local suf = ""
+			if not sweepOn then
+				if data.isBaseAnchorPrior then
+					suf = "|cff" .. mutedHex .. "~|r"
+				elseif not data.isCompCapped and data.fairClearPrice and data.fairClearPrice > 0 and tgtVal >= data.fairClearPrice then
+					suf = "|cff" .. mutedHex .. "^|r"
+				end
+			end
+			c.safeExitCap.fs:SetText(badge .. H.formatMoney(tgtVal) .. suf)
 		else
-			c.targetEvalPrice.fs:SetText(badge .. dash)
+			c.safeExitCap.fs:SetText(badge .. dash)
 		end
 	end
-	if c.demandScore and c.demandScore.fs then
-		H.setTextColor(c.demandScore.fs, pal.text)
-		local ds = H.safeNum(data.demandScore, 0) or 0
-		local dHex = (ds >= 70) and okHex or ((ds >= 45) and blueHex or mutedHex)
-		c.demandScore.fs:SetText(format("|cff%s%d|r", dHex, floor(ds + 0.5)))
-	end
-	if c.empScore and c.empScore.fs then
-		H.setTextColor(c.empScore.fs, pal.text)
-		local es = H.safeNum(data.empScore, nil)
-		if es ~= nil then
-			local ei = floor(es + 0.5)
-			local sHex = (ei >= 7) and okHex or ((ei <= 3) and badHex or ((ei >= 5) and blueHex or warnHex))
-			local prefix = (data.empScoreSource == "cohort") and "~" or ""
-			c.empScore.fs:SetText(format("|cff%s%s%d/10|r", sHex, prefix, ei))
+	if c.sellOddsPct and c.sellOddsPct.fs then
+		local ov = H.safeNum(data.sellOddsPct, nil)
+		if ov ~= nil then
+			local oHex = (ov >= 80) and okHex or ((ov >= 65) and blueHex or warnHex)
+			c.sellOddsPct.fs:SetText(format("|cff%s%.0f%%|r", oHex, ov))
 		else
-			c.empScore.fs:SetText(dash)
+			c.sellOddsPct.fs:SetText(dash)
 		end
+	end
+	if c.confGrade and c.confGrade.fs then
+		local cg = H.safeStr(data.confGrade) or "D"
+		local gHex = (cg == "A") and okHex or ((cg == "B") and blueHex or ((cg == "C") and warnHex or mutedHex))
+		c.confGrade.fs:SetText(format("|cff%s%s|r", gHex, cg))
 	end
 	if c.dmr and c.dmr.fs then
-		H.setTextColor(c.dmr.fs, pal.text)
-		if data.depositUnknown then
-			c.dmr.fs:SetText("|cff" .. warnHex .. "?|r")
-		elseif data.dmr == nil then
-			c.dmr.fs:SetText(dash)
+		if data.depositUnknown or data.dmr == nil then
+			c.dmr.fs:SetText(data.depositUnknown and ("|cff" .. badHex .. "?|r") or dash)
 		else
 			local pct = data.dmr * 100
-			local dHex = (data.isDepositTrap == true) and badHex
-				or ((data.dmr <= 0.15) and okHex or ((data.dmr <= 0.35) and warnHex or badHex))
+			local dHex = (data.isDepositTrap == true or data.dmr > 0.35) and badHex
+				or ((data.dmr <= 0.15) and okHex or ((data.dmr <= 0.20) and blueHex or warnHex))
 			if pct > 99 then
 				c.dmr.fs:SetText("|cff" .. badHex .. ">99%|r")
 			else
@@ -2010,17 +2084,23 @@ function H.bindOppRow(r, data, tbl)
 		end
 	end
 	if c.netProfit and c.netProfit.fs then
-		H.setTextColor(c.netProfit.fs, pal.text)
 		local netVal = sweepOn and (data.sweepNetProfit ~= nil and data.sweepNetProfit or data.netProfit) or data.netProfit
 		if data.depositUnknown or netVal == nil then
-			c.netProfit.fs:SetText("|cff" .. warnHex .. "?|r")
+			c.netProfit.fs:SetText("|cff" .. badHex .. "?|r")
 		else
 			c.netProfit.fs:SetText(H.formatMoney(netVal, true))
 		end
 	end
-	if c.actions and c.actions.buyBtn then
-		local isSwpBtn = sweepOn and ((H.safeNum(data.sweepQty, 0) or 0) >= 2)
-		H.setBtnText(c.actions.buyBtn, isSwpBtn and "Swp" or "Buy")
+	if c.actions then
+		if c.actions.buyBtn then
+			local isSwpBtn = sweepOn and ((H.safeNum(data.sweepQty, 0) or 0) >= 2)
+			H.setBtnText(c.actions.buyBtn, isSwpBtn and "Swp" or "Buy")
+		end
+		if c.actions.queueBtn then
+			local qKey = data.variantKey or tostring(data.itemID or "")
+			local isQueued = (S._verifyQueueByKey[qKey] ~= nil)
+			H.setBtnText(c.actions.queueBtn, isQueued and "Q*" or "Q")
+		end
 	end
 end
 
@@ -2078,27 +2158,30 @@ function H.bindTestRow(r, data, tbl)
 	end
 	if not data then return end
 
-	local pal = H.getPalette()
-	local isLight = (pal and pal.mode == "light")
-	local mutedHex = (pal and pal.hexMuted) or (isLight and "5e626a" or "98989d")
-	local okHex = (pal and pal.hexPositive) or (isLight and "007a2b" or "30d158")
-	local warnHex = (pal and (pal.hexWarning or pal.hexOrange)) or (isLight and "9e4b00" or "ff9230")
-	local badHex = (pal and pal.hexDanger) or (isLight and "b8141a" or "ff6165")
-	local blueHex = (pal and pal.hexBlue) or (isLight and "0052b0" or "5ac8fa")
+	local pal = S._renderPal or H.getPalette()
+	local mutedHex, okHex, warnHex, badHex, blueHex = H.getHexTokens(pal)
 	local dash = "|cff" .. mutedHex .. "-|r"
 
 	local c = r.cellsByKey
 	local isActive = (data.status == "active")
-	local totalRelists = (H.safeNum(data.relistCount, 0) or 0) + (H.safeNum(data.manualRelists, 0) or 0)
-	local maxRel = H.safeNum(data.maxRelists, 0) or 0
+	local ageHrs = H.formatAgeHours(data.startedAt)
+	local palEpoch = S._paletteEpoch or 1
+	if r._lastPaletteEpoch ~= palEpoch then
+		r._lastPaletteEpoch = palEpoch
+		if c.name and c.name.fs then H.setTextColor(c.name.fs, pal.text) end
+		if c.status and c.status.fs then H.setTextColor(c.status.fs, pal.text) end
+		if c.buyCopper and c.buyCopper.fs then H.setTextColor(c.buyCopper.fs, pal.text) end
+		if c.targetCopper and c.targetCopper.fs then H.setTextColor(c.targetCopper.fs, pal.text) end
+		if c.ageText and c.ageText.fs then H.setTextColor(c.ageText.fs, pal.text) end
+		if c.depositText and c.depositText.fs then H.setTextColor(c.depositText.fs, pal.text) end
+		if c.netRealized and c.netRealized.fs then H.setTextColor(c.netRealized.fs, pal.text) end
+	end
 
 	if c.name and c.name.fs then
-		H.setTextColor(c.name.fs, pal.text)
 		c.name.fs:SetText(tostring(data.name or "-"))
 	end
 	if c.status and c.status.fs then
-		H.setTextColor(c.status.fs, pal.text)
-		if isActive and data.stopLossHit then
+		if isActive and (data.stopLossHit or ageHrs >= 48) then
 			c.status.fs:SetText("|cff" .. badHex .. "STOP-LOSS|r")
 		elseif isActive then
 			c.status.fs:SetText("|cff" .. blueHex .. "Active|r")
@@ -2109,24 +2192,19 @@ function H.bindTestRow(r, data, tbl)
 		end
 	end
 	if c.buyCopper and c.buyCopper.fs then
-		H.setTextColor(c.buyCopper.fs, pal.text)
 		c.buyCopper.fs:SetText(H.formatMoney(data.buyCopper))
 	end
 	if c.targetCopper and c.targetCopper.fs then
-		H.setTextColor(c.targetCopper.fs, pal.text)
 		c.targetCopper.fs:SetText(H.formatMoney(data.targetCopper))
 	end
-	if c.relistsText and c.relistsText.fs then
-		H.setTextColor(c.relistsText.fs, pal.text)
-		local rHex = (data.stopLossHit or totalRelists >= maxRel) and badHex or ((totalRelists > 0) and warnHex or mutedHex)
-		c.relistsText.fs:SetText(format("|cff%s%d / %d|r", rHex, totalRelists, maxRel))
+	if c.ageText and c.ageText.fs then
+		local aHex = (ageHrs >= 48) and badHex or ((ageHrs >= 36) and warnHex or mutedHex)
+		c.ageText.fs:SetText(format("|cff%s%.0fh/48h|r", aHex, floor(ageHrs + 0.5)))
 	end
 	if c.depositText and c.depositText.fs then
-		H.setTextColor(c.depositText.fs, pal.text)
 		c.depositText.fs:SetText(format("%s / %s", H.formatMoney(data.depositSpent or 0), H.formatMoney(data.depositBudget or 0)))
 	end
 	if c.netRealized and c.netRealized.fs then
-		H.setTextColor(c.netRealized.fs, pal.text)
 		if data.status == "sold" and data.netRealized ~= nil then
 			c.netRealized.fs:SetText(H.formatMoney(data.netRealized, true))
 		else
@@ -2344,6 +2422,13 @@ function H.layoutOneTable(tbl, availW, deferScrollRefresh)
 		end
 	end
 
+	if tbl._lastAvailW == tblW and tbl._lastColCount == #cols and tbl._lastLayoutEpoch == tbl._layoutEpoch and not tbl._layoutForceDirty then
+		return
+	end
+	tbl._lastAvailW = tblW
+	tbl._lastColCount = #cols
+	tbl._layoutForceDirty = false
+
 	if ns.Window and type(ns.Window.LayoutTable) == "function" then
 		tbl._layoutDirty = true
 		ns.Window.LayoutTable(tbl, tblW, 1, deferScrollRefresh == true)
@@ -2367,14 +2452,15 @@ function H.layoutOneTable(tbl, availW, deferScrollRefresh)
 			end)
 		end
 	end
+	tbl._lastLayoutEpoch = tbl._layoutEpoch
 
-	-- Re-layout action button strips when action column width changes
+	-- Re-layout action button strips only when action column width changes
 	if tbl.scrollBox and type(tbl.scrollBox.ForEachFrame) == "function" then
 		if tbl._efSubKey == "opportunities" then
 			local actCol = H.getColByKey(tbl, "actions")
-			local actW = (actCol and actCol.width) or 140
+			local actW = (actCol and actCol.width) or 126
 			tbl.scrollBox:ForEachFrame(function(r)
-				if r.cellsByKey and r.cellsByKey.actions then
+				if r.cellsByKey and r.cellsByKey.actions and r._lastActW ~= actW then
 					r._lastActW = actW
 					H.layoutOppActionCell(r.cellsByKey.actions, actW)
 				end
@@ -2383,7 +2469,7 @@ function H.layoutOneTable(tbl, availW, deferScrollRefresh)
 			local actCol = H.getColByKey(tbl, "actions")
 			local actW = (actCol and actCol.width) or 160
 			tbl.scrollBox:ForEachFrame(function(r)
-				if r.cellsByKey and r.cellsByKey.actions then
+				if r.cellsByKey and r.cellsByKey.actions and r._lastActW ~= actW then
 					r._lastActW = actW
 					H.layoutTestActionCell(r.cellsByKey.actions, actW)
 				end
@@ -2488,7 +2574,14 @@ function H.makeMoneyEditBox(parent, w, h, defaultText, onCommit, placeholder)
 	end
 	eb._lastCommitted = tostring(defaultText or "")
 	eb:SetText(defaultText or "")
+	local function cancelDebounce(self)
+		if self._debounceTimer and type(self._debounceTimer.Cancel) == "function" then
+			pcall(self._debounceTimer.Cancel, self._debounceTimer)
+		end
+		self._debounceTimer = nil
+	end
 	local function commit(self)
+		cancelDebounce(self)
 		local txt = tostring(self:GetText() or "")
 		if txt == self._lastCommitted then return end
 		self._lastCommitted = txt
@@ -2499,8 +2592,18 @@ function H.makeMoneyEditBox(parent, w, h, defaultText, onCommit, placeholder)
 		self:UpdatePlaceholder()
 		if self.HighlightText then self:HighlightText() end
 	end)
-	eb:SetScript("OnTextChanged", function(self)
+	eb:SetScript("OnTextChanged", function(self, userInput)
 		self:UpdatePlaceholder()
+		if userInput == true or self._isFocused then
+			cancelDebounce(self)
+			local tm = _G.C_Timer
+			if tm and type(tm.NewTimer) == "function" then
+				self._debounceTimer = tm.NewTimer(0.12, function()
+					self._debounceTimer = nil
+					commit(self)
+				end)
+			end
+		end
 	end)
 	eb:SetScript("OnEnterPressed", function(self)
 		self._isFocused = false
@@ -2509,6 +2612,7 @@ function H.makeMoneyEditBox(parent, w, h, defaultText, onCommit, placeholder)
 		commit(self)
 	end)
 	eb:SetScript("OnEscapePressed", function(self)
+		cancelDebounce(self)
 		self._isFocused = false
 		self:SetText(self._lastCommitted or "")
 		if self.ClearFocus then self:ClearFocus() end
@@ -2832,8 +2936,25 @@ function H.themePopovers()
 	local v = S.view
 	if not v then return end
 	local pal = H.getPalette()
+	S._paletteEpoch = (S._paletteEpoch or 1) + 1
+	S._renderPal = pal
 	local isLight = (pal and pal.mode == "light")
 	local isCustom = H.isCustomSkin()
+	local ab = pal.accentBlue or { 0.20, 0.62, 1.00, 1 }
+	if v.oppBarTopTint and v.oppBarTopTint.SetColorTexture then
+		v.oppBarTopTint:SetColorTexture(ab[1], ab[2], ab[3], 0.90)
+	end
+	if v.sweepBanner then
+		if v.sweepBanner._bgTex and v.sweepBanner._bgTex.SetColorTexture then
+			v.sweepBanner._bgTex:SetColorTexture(ab[1], ab[2], ab[3], isLight and 0.16 or 0.26)
+		end
+		if v.sweepBanner.fs then H.setTextColor(v.sweepBanner.fs, pal.text) end
+	end
+	if v.queueDrawer then
+		if v.queueDrawer._bg and v.queueDrawer._bg.UpdateTheme then v.queueDrawer._bg:UpdateTheme() end
+		if v.queueDrawer.titleFs then H.setTextColor(v.queueDrawer.titleFs, pal.text) end
+		if v.queueDrawer.listFs then H.setTextColor(v.queueDrawer.listFs, pal.textSecondary or pal.text) end
+	end
 	for _, pop in ipairs({ v.testPopover, v.soldPopover }) do
 		if pop then
 			if pop._bg and pop._bg.UpdateTheme then pop._bg:UpdateTheme() end
@@ -2930,8 +3051,8 @@ function B.buildTopBar(body, v)
 		prevTab = btn
 	end
 
-	-- Right controls: Scan Equipment AH | Scan Age Pill | Hide Deposit Traps
-	v.scanBtn = H.makeBtn(bar, "Scan Equipment AH", 122, 24, "primary", function()
+	-- Right controls: Scan Equipment AH | Scan Age Pill | Queue (N) | Hide Deposit Traps
+	v.scanBtn = H.makeBtn(bar, "Scan Equipment AH", 118, 24, "primary", function()
 		H.runEquipmentScanClick()
 	end, { pill = true, fontSize = 10 })
 	v.scanBtn:SetPoint("RIGHT", bar, "RIGHT", -6, 0)
@@ -2939,16 +3060,206 @@ function B.buildTopBar(body, v)
 
 	local T = H.getTheme()
 	if T and type(T.CreateBadgePill) == "function" then
-		v.scanAgePill = T.CreateBadgePill(bar, "No Scan", "neutral", { height = 20, fontSize = 10, padX = 12, minWidth = 64 })
+		v.scanAgePill = T.CreateBadgePill(bar, "No Scan", "neutral", { height = 20, fontSize = 10, padX = 10, minWidth = 60 })
 		v.scanAgePill.frame:SetPoint("RIGHT", v.scanBtn, "LEFT", -6, 0)
 	end
 
-	local rightAnchor = (v.scanAgePill and v.scanAgePill.frame) or v.scanBtn
-	v.hideTrapsBtn = H.makeBtn(bar, "Hide Traps: ON", 96, 22, "primary", function()
+	local queueAnchor = (v.scanAgePill and v.scanAgePill.frame) or v.scanBtn
+	v.queuePillBtn = H.makeBtn(bar, "Queue (0)", 76, 22, "secondary", function()
+		EFUI.ToggleQueueDrawer()
+	end, { pill = true, fontSize = 10 })
+	v.queuePillBtn:SetPoint("RIGHT", queueAnchor, "LEFT", -6, 0)
+	H.attachTooltip(v.queuePillBtn, "Verify Queue", "Open the compact Queue slide-over drawer to step through pinned items with Verify Next.", "ANCHOR_BOTTOM")
+
+	v.hideTrapsBtn = H.makeBtn(bar, "Hide Traps: ON", 92, 22, "primary", function()
 		EFUI.SetFilterOption("hideDepositTraps", not S.filters.hideDepositTraps)
 	end, { pill = true, fontSize = 10 })
-	v.hideTrapsBtn:SetPoint("RIGHT", rightAnchor, "LEFT", -8, 0)
+	v.hideTrapsBtn:SetPoint("RIGHT", v.queuePillBtn, "LEFT", -6, 0)
 	H.attachTooltip(v.hideTrapsBtn, "Hide Deposit Traps", "Hide high-deposit traps (DMR > 35% or uncached vendor sell). Toggle OFF to inspect traps with badges.", "ANCHOR_BOTTOM")
+
+	B.buildQueueDrawer(body, v, T)
+end
+
+function B.buildQueueDrawer(body, v, T)
+	local d = _G.CreateFrame("Frame", nil, body)
+	d:SetSize(250, 220)
+	d:SetPoint("TOPRIGHT", body, "TOPRIGHT", -6, -(C.TOP_BAR_H + 4))
+	if d.SetFrameLevel then d:SetFrameLevel((body.GetFrameLevel and body:GetFrameLevel() or 1) + 25) end
+	if T and type(T.NineApple) == "function" then
+		d._bg = T.NineApple(d, "glass_r10", "cardBg", "borderStrong", { noSpecular = true, noRegister = true })
+	else
+		local bg = d:CreateTexture(nil, "BACKGROUND")
+		bg:SetAllPoints()
+		bg:SetColorTexture(0.11, 0.12, 0.14, 0.98)
+		d._bgTex = bg
+	end
+	d:Hide()
+	v.queueDrawer = d
+
+	d.titleFs = H.makeFS(d, 11, "semibold", "LEFT")
+	d.titleFs:SetPoint("TOPLEFT", d, "TOPLEFT", 10, -8)
+	d.titleFs:SetText("Verify Queue (0)")
+
+	d.closeBtn = H.makeBtn(d, "X", 20, 18, "secondary", function()
+		EFUI.ToggleQueueDrawer(false)
+	end, { pill = true, fontSize = 9 })
+	d.closeBtn:SetPoint("TOPRIGHT", d, "TOPRIGHT", -8, -6)
+
+	v.queueVerifyNextBtn = H.makeBtn(d, "Verify Next", 92, 22, "primary", function()
+		EFUI.VerifyNextQueued()
+	end, { pill = true, fontSize = 10 })
+	v.queueVerifyNextBtn:SetPoint("BOTTOMLEFT", d, "BOTTOMLEFT", 10, 8)
+	H.attachTooltip(v.queueVerifyNextBtn, "Verify Next", "Runs synchronous click-only TriggerVerifyBuy on the next pending item in the queue. Never auto-buys.", "ANCHOR_TOP")
+
+	v.queueClearBtn = H.makeBtn(d, "Clear", 56, 22, "secondary", function()
+		S._verifyQueue = {}
+		S._verifyQueueByKey = {}
+		S._verifyQueueStatus = {}
+		H.renderQueueDrawer()
+		if S.subView == "opportunities" and S.tables.opportunities and S.tables.opportunities.scrollBox then
+			S.tables.opportunities.scrollBox:ForEachFrame(function(fr)
+				if fr.data then H.bindOppRow(fr, fr.data, S.tables.opportunities) end
+			end)
+		end
+	end, { pill = true, fontSize = 10 })
+	v.queueClearBtn:SetPoint("BOTTOMRIGHT", d, "BOTTOMRIGHT", -10, 8)
+
+	d.listFs = H.makeFS(d, 10, "regular", "LEFT")
+	if d.listFs.SetWordWrap then d.listFs:SetWordWrap(true) end
+	if d.listFs.SetMaxLines then d.listFs:SetMaxLines(10) end
+	d.listFs:SetPoint("TOPLEFT", d, "TOPLEFT", 10, -30)
+	d.listFs:SetPoint("BOTTOMRIGHT", d, "BOTTOMRIGHT", -10, 36)
+	d.listFs:SetText("Pin items with [Q] to batch-verify them.")
+end
+
+function H.renderQueueDrawer()
+	local v = S.view
+	if not v then return end
+	local count = #S._verifyQueue
+	if v.queuePillBtn then
+		H.setBtnText(v.queuePillBtn, format("Queue (%d)", count))
+		H.styleSegButton(v.queuePillBtn, count > 0 or S._verifyQueueOpen, H.getPalette())
+	end
+	local d = v.queueDrawer
+	if not d then return end
+	if d.titleFs then d.titleFs:SetText(format("Verify Queue (%d)", count)) end
+	if d.listFs then
+		if count == 0 then
+			d.listFs:SetText("Pin items with [Q] to batch-verify them.")
+		else
+			local lines = {}
+			local maxShow = min(count, 8)
+			for i = 1, maxShow do
+				local item = S._verifyQueue[i]
+				local k = item.variantKey or tostring(item.itemID or "")
+				local st = S._verifyQueueStatus[k] or "PENDING"
+				local nm = tostring(item.name or "?")
+				if #nm > 22 then nm = sub(nm, 1, 21) .. "." end
+				lines[i] = format("[%s] %s", st, nm)
+			end
+			if count > maxShow then
+				lines[#lines + 1] = format("... +%d more", count - maxShow)
+			end
+			d.listFs:SetText(tconcat(lines, "\n"))
+		end
+	end
+end
+
+function EFUI.ToggleQueueRow(row)
+	if type(row) ~= "table" then return false end
+	local key = row.variantKey or tostring(row.itemID or "")
+	if key == "" then return false end
+	if S._verifyQueueByKey[key] ~= nil then
+		S._verifyQueueByKey[key] = nil
+		S._verifyQueueStatus[key] = nil
+		for i = #S._verifyQueue, 1, -1 do
+			local it = S._verifyQueue[i]
+			local ik = it.variantKey or tostring(it.itemID or "")
+			if ik == key then
+				table.remove(S._verifyQueue, i)
+			end
+		end
+	else
+		S._verifyQueueByKey[key] = row
+		S._verifyQueueStatus[key] = "PENDING"
+		S._verifyQueue[#S._verifyQueue + 1] = row
+	end
+	H.renderQueueDrawer()
+	if S.subView == "opportunities" and S.tables.opportunities and S.tables.opportunities.scrollBox then
+		S.tables.opportunities.scrollBox:ForEachFrame(function(fr)
+			if fr.data and (fr.data.variantKey or tostring(fr.data.itemID or "")) == key then
+				H.bindOppRow(fr, fr.data, S.tables.opportunities)
+			end
+		end)
+	end
+	return S._verifyQueueByKey[key] ~= nil
+end
+
+function EFUI.ToggleQueueDrawer(openState)
+	if openState ~= nil then
+		S._verifyQueueOpen = (openState == true)
+	else
+		S._verifyQueueOpen = not S._verifyQueueOpen
+	end
+	H.renderQueueDrawer()
+	if S.view and S.view.queueDrawer then
+		S.view.queueDrawer:SetShown(S._verifyQueueOpen)
+	end
+	return S._verifyQueueOpen
+end
+
+function EFUI.GetQueue()
+	return S._verifyQueue, S._verifyQueueStatus
+end
+
+function EFUI.VerifyNextQueued()
+	local target, targetKey = nil, nil
+	for i = 1, #S._verifyQueue do
+		local it = S._verifyQueue[i]
+		local k = it.variantKey or tostring(it.itemID or "")
+		if (S._verifyQueueStatus[k] or "PENDING") == "PENDING" then
+			target = it
+			targetKey = k
+			break
+		end
+	end
+	if not target then
+		H.showToast("Queue has no pending items left.", "info")
+		return false, "empty"
+	end
+	local fresh = S.dataset and S.dataset.byVariantKey and S.dataset.byVariantKey[targetKey]
+	if fresh then
+		target = fresh
+		S._verifyQueueByKey[targetKey] = fresh
+		for i = 1, #S._verifyQueue do
+			local it = S._verifyQueue[i]
+			if (it.variantKey or tostring(it.itemID or "")) == targetKey then
+				S._verifyQueue[i] = fresh
+				break
+			end
+		end
+	end
+	local ok, err = EFUI.TriggerVerifyBuy(target)
+	if ok then
+		S._verifyQueueStatus[targetKey] = "OK"
+	elseif err == "gone" or err == "not_found" then
+		S._verifyQueueStatus[targetKey] = "GONE"
+	elseif err == "over_cap" or err == "over" then
+		S._verifyQueueStatus[targetKey] = "OVER"
+	else
+		S._verifyQueueStatus[targetKey] = "PENDING"
+		if err == "ah_closed" then
+			H.showToast("Open the Auction House to verify queued item.", "warn")
+		elseif err == "busy" then
+			H.showToast("Auction House is busy; retry Verify Next.", "warn")
+		elseif err == "combat" then
+			H.showToast("Cannot verify while in combat.", "warn")
+		elseif err == "no_target" then
+			H.showToast("Item unavailable to verify right now.", "warn")
+		end
+	end
+	H.renderQueueDrawer()
+	return ok, err
 end
 
 function B.buildKpiStrip(body, v, T)
@@ -3094,8 +3405,30 @@ function B.buildSubViewPanes(body, v)
 	oppBar:SetHeight(C.FILTER_H_OPP)
 	v.oppBar = oppBar
 
-	-- Filter Row A: Bracket | Category | Suffix | Price Tier | Drill-down pill | Reset
-	v.bracketBtn = H.makeBtn(oppBar, "Bracket: All", 96, 22, "secondary", function(self)
+	local oppBarTopTint = oppBar:CreateTexture(nil, "OVERLAY")
+	oppBarTopTint:SetPoint("TOPLEFT", oppBar, "TOPLEFT", 0, 0)
+	oppBarTopTint:SetPoint("TOPRIGHT", oppBar, "TOPRIGHT", 0, 0)
+	oppBarTopTint:SetHeight(2)
+	oppBarTopTint:SetColorTexture(0.20, 0.62, 1.00, 0.90)
+	oppBarTopTint:Hide()
+	v.oppBarTopTint = oppBarTopTint
+
+	local sweepBanner = _G.CreateFrame("Frame", nil, oppPane)
+	sweepBanner:SetPoint("TOPLEFT", oppBar, "BOTTOMLEFT", 6, 0)
+	sweepBanner:SetPoint("TOPRIGHT", oppBar, "BOTTOMRIGHT", -6, 0)
+	sweepBanner:SetHeight(18)
+	local sbBg = sweepBanner:CreateTexture(nil, "BACKGROUND")
+	sbBg:SetAllPoints()
+	sbBg:SetColorTexture(0.16, 0.42, 0.72, 0.28)
+	sweepBanner._bgTex = sbBg
+	sweepBanner.fs = H.makeFS(sweepBanner, 10, "semibold", "CENTER")
+	sweepBanner.fs:SetAllPoints()
+	sweepBanner.fs:SetText("SWEEP VIEW: Tot Buy / Tot Sell / Sweep Net")
+	sweepBanner:Hide()
+	v.sweepBanner = sweepBanner
+
+	-- Filter Row A: Bracket | Cat | Slot | Suffix | Tier | List | Sweep | MaxDMR | Drill-down | Reset
+	v.bracketBtn = H.makeBtn(oppBar, "Brk: All", 74, 22, "secondary", function(self)
 		local eng = H.getEngine()
 		local opts = { { key = "all", label = "All Brackets" } }
 		local list = (eng and eng.LEVEL_BRACKETS) or {}
@@ -3108,7 +3441,7 @@ function B.buildSubViewPanes(body, v)
 	end, { pill = true, fontSize = 10 })
 	v.bracketBtn:SetPoint("TOPLEFT", oppBar, "TOPLEFT", 6, -3)
 
-	v.categoryBtn = H.makeBtn(oppBar, "Cat: All", 98, 22, "secondary", function(self)
+	v.categoryBtn = H.makeBtn(oppBar, "Cat: All", 66, 22, "secondary", function(self)
 		local eng = H.getEngine()
 		local opts = { { key = "all", label = "All Categories" } }
 		local list = (eng and eng.CATEGORIES) or {}
@@ -3119,9 +3452,17 @@ function B.buildSubViewPanes(body, v)
 			EFUI.SetFilterOption("categoryFilter", k)
 		end, 165)
 	end, { pill = true, fontSize = 10 })
-	v.categoryBtn:SetPoint("LEFT", v.bracketBtn, "RIGHT", 4, 0)
+	v.categoryBtn:SetPoint("LEFT", v.bracketBtn, "RIGHT", 3, 0)
 
-	v.extensionBtn = H.makeBtn(oppBar, "Suffix: All", 104, 22, "secondary", function(self)
+	v.slotBtn = H.makeBtn(oppBar, "Slot: All", 64, 22, "secondary", function(self)
+		B.openDropdown(self, C.SLOT_OPTIONS, S.filters.slotFilter, function(k)
+			EFUI.SetFilterOption("slotFilter", k)
+		end, 140)
+	end, { pill = true, fontSize = 10 })
+	v.slotBtn:SetPoint("LEFT", v.categoryBtn, "RIGHT", 3, 0)
+	H.attachTooltip(v.slotBtn, "Equipment Slot", "Filter opportunities by equipment slot (Head, Neck, Shoulder, Back, Chest, Wrist, Hands, Waist, Legs, Feet, Finger, Trinket, 1H, OH, 2H, Ranged).", "ANCHOR_BOTTOM")
+
+	v.extensionBtn = H.makeBtn(oppBar, "Suf: All", 74, 22, "secondary", function(self)
 		local opts = {
 			{ key = "all", label = "All Suffixes" },
 			{ key = "no_suffix", label = "No Suffix" },
@@ -3145,16 +3486,16 @@ function B.buildSubViewPanes(body, v)
 			EFUI.SetFilterOption("extensionFilter", k)
 		end, 185)
 	end, { pill = true, fontSize = 10 })
-	v.extensionBtn:SetPoint("LEFT", v.categoryBtn, "RIGHT", 4, 0)
+	v.extensionBtn:SetPoint("LEFT", v.slotBtn, "RIGHT", 3, 0)
 
-	v.tierBtn = H.makeBtn(oppBar, "Tier: All", 98, 22, "secondary", function(self)
+	v.tierBtn = H.makeBtn(oppBar, "Tier: All", 66, 22, "secondary", function(self)
 		B.openDropdown(self, C.TIER_OPTIONS, S.filters.tierFilter, function(k)
 			EFUI.SetFilterOption("tierFilter", k)
 		end, 175)
 	end, { pill = true, fontSize = 10 })
-	v.tierBtn:SetPoint("LEFT", v.extensionBtn, "RIGHT", 4, 0)
+	v.tierBtn:SetPoint("LEFT", v.extensionBtn, "RIGHT", 3, 0)
 
-	v.drilldownPill = H.makeBtn(oppBar, "", 100, 22, "primary", function()
+	v.drilldownPill = H.makeBtn(oppBar, "", 82, 22, "primary", function()
 		S.drilldown = nil
 		S.filters.bracketFilter = "all"
 		S.filters.categoryFilter = "all"
@@ -3162,35 +3503,48 @@ function B.buildSubViewPanes(body, v)
 		H.syncFilterControls()
 		H.renderActiveSubView()
 	end, { pill = true, fontSize = 10 })
-	v.drilldownPill:SetPoint("LEFT", v.tierBtn, "RIGHT", 6, 0)
+	v.drilldownPill:SetPoint("LEFT", v.tierBtn, "RIGHT", 3, 0)
 	v.drilldownPill:Hide()
 	H.attachTooltip(v.drilldownPill, "Clear Drill-Down Filter", "Click to clear the active Market Overview drill-down filter.", "ANCHOR_BOTTOM")
 
-	v.listFilterBtn = H.makeBtn(oppBar, "List: All", 88, 22, "secondary", function(self)
+	v.listFilterBtn = H.makeBtn(oppBar, "List: All", 64, 22, "secondary", function(self)
 		B.openDropdown(self, C.LIST_FILTER_OPTIONS, S.filters.listFilter, function(k)
 			EFUI.SetFilterOption("listFilter", k)
 		end, 160)
 	end, { pill = true, fontSize = 10 })
-	v.listFilterBtn:SetPoint("LEFT", v.tierBtn, "RIGHT", 6, 0)
+	v.listFilterBtn:SetPoint("LEFT", v.tierBtn, "RIGHT", 3, 0)
 	H.attachTooltip(v.listFilterBtn, "Good / Bad List Filter", "Filter opportunities by empirical Good/Bad list status (default hides Bad List items).", "ANCHOR_BOTTOM")
 
-	v.sweepViewBtn = H.makeBtn(oppBar, "Sweep: OFF", 86, 22, "secondary", function()
+	v.sweepViewBtn = H.makeBtn(oppBar, "Sweep: OFF", 74, 22, "secondary", function()
 		EFUI.SetFilterOption("sweepMode", not S.filters.sweepMode)
 	end, { pill = true, fontSize = 10 })
-	v.sweepViewBtn:SetPoint("LEFT", v.listFilterBtn, "RIGHT", 4, 0)
+	v.sweepViewBtn:SetPoint("LEFT", v.listFilterBtn, "RIGHT", 3, 0)
 	H.attachTooltip(v.sweepViewBtn, "Sweep View", "Toggle multi-unit Sweep View (Tot Buy, Tot Sell, Sweep Net, Swp action) for depth-verified ladders.", "ANCHOR_BOTTOM")
 
-	v.oppResetBtn = H.makeBtn(oppBar, "Reset", 54, 22, "secondary", function()
+	v.maxDmrBtn = H.makeBtn(oppBar, "DMR <=20%", 70, 22, "primary", function()
+		local cur = H.safeNum(S.filters.maxDmr, 0.20) or 0.20
+		local nextVal = 0.20
+		if abs(cur - 0.20) < 0.005 then
+			nextVal = 0.35
+		elseif abs(cur - 0.35) < 0.005 then
+			nextVal = 0
+		end
+		EFUI.SetFilterOption("maxDmr", nextVal)
+	end, { pill = true, fontSize = 10 })
+	v.maxDmrBtn:SetPoint("LEFT", v.sweepViewBtn, "RIGHT", 3, 0)
+	H.attachTooltip(v.maxDmrBtn, "Max DMR Gate (3-State)", "Cycles Deposit-to-Margin Ratio gate: <=20% (Strict default) -> <=35% (Relaxed) -> All.", "ANCHOR_BOTTOM")
+
+	v.oppResetBtn = H.makeBtn(oppBar, "Reset", 48, 22, "secondary", function()
 		EFUI.ResetFilters()
 	end, { pill = true, fontSize = 10 })
 	v.oppResetBtn:SetPoint("TOPRIGHT", oppBar, "TOPRIGHT", -6, -3)
 
-	-- Filter Row B: Max Buy | Min Profit | Min ROI % | Hide Craft Glut | Max Stock | Count
+	-- Filter Row B: Max Buy | Min Profit | ROI % | Hide Glut | Stock | Preset Chips | Count
 	v.maxBuyLbl = H.makeFS(oppBar, 10, "regular", "LEFT")
 	v.maxBuyLbl:SetPoint("TOPLEFT", oppBar, "TOPLEFT", 6, -35)
-	v.maxBuyLbl:SetText("Max Buy:")
+	v.maxBuyLbl:SetText("Buy<=")
 
-	v.maxBuyBox = H.makeMoneyEditBox(oppBar, 68, 22, H.formatMoneyPlain(S.filters.maxBuyCopper), function(txt)
+	v.maxBuyBox = H.makeMoneyEditBox(oppBar, 56, 22, H.formatMoneyPlain(S.filters.maxBuyCopper), function(txt)
 		local trimmed = lower(match(tostring(txt or ""), "^%s*(.-)%s*$") or "")
 		if trimmed == "" or trimmed == "0" or trimmed == "0g" or trimmed == "0s" or trimmed == "0c" then
 			EFUI.SetFilterOption("maxBuyCopper", 0)
@@ -3204,13 +3558,13 @@ function B.buildSubViewPanes(body, v)
 			H.syncFilterControls()
 		end
 	end, "50g")
-	v.maxBuyBox:SetPoint("LEFT", v.maxBuyLbl, "RIGHT", 4, 0)
+	v.maxBuyBox:SetPoint("LEFT", v.maxBuyLbl, "RIGHT", 3, 0)
 
 	v.minProfitLbl = H.makeFS(oppBar, 10, "regular", "LEFT")
-	v.minProfitLbl:SetPoint("LEFT", v.maxBuyBox, "RIGHT", 10, 0)
-	v.minProfitLbl:SetText("Min Profit:")
+	v.minProfitLbl:SetPoint("LEFT", v.maxBuyBox, "RIGHT", 6, 0)
+	v.minProfitLbl:SetText("Net>=")
 
-	v.minProfitBox = H.makeMoneyEditBox(oppBar, 68, 22, H.formatMoneyPlain(S.filters.minProfitCopper), function(txt)
+	v.minProfitBox = H.makeMoneyEditBox(oppBar, 58, 22, H.formatMoneyPlain(S.filters.minProfitCopper), function(txt)
 		local trimmed = lower(match(tostring(txt or ""), "^%s*(.-)%s*$") or "")
 		if trimmed == "" or trimmed == "0" or trimmed == "0g" or trimmed == "0s" or trimmed == "0c" then
 			EFUI.SetFilterOption("minProfitCopper", 0)
@@ -3220,17 +3574,17 @@ function B.buildSubViewPanes(body, v)
 		if val then
 			EFUI.SetFilterOption("minProfitCopper", val)
 		else
-			H.showToast("Invalid Min Profit amount (use e.g. 1g or 50s).", "warning")
+			H.showToast("Invalid Min Profit amount (use e.g. 1g50s or 50s).", "warning")
 			H.syncFilterControls()
 		end
-	end, "1g")
-	v.minProfitBox:SetPoint("LEFT", v.minProfitLbl, "RIGHT", 4, 0)
+	end, "1g50s")
+	v.minProfitBox:SetPoint("LEFT", v.minProfitLbl, "RIGHT", 3, 0)
 
 	v.minRoiLbl = H.makeFS(oppBar, 10, "regular", "LEFT")
-	v.minRoiLbl:SetPoint("LEFT", v.minProfitBox, "RIGHT", 10, 0)
-	v.minRoiLbl:SetText("Min ROI %:")
+	v.minRoiLbl:SetPoint("LEFT", v.minProfitBox, "RIGHT", 6, 0)
+	v.minRoiLbl:SetText("ROI%:")
 
-	v.minRoiBox = H.makeMoneyEditBox(oppBar, 44, 22, tostring(S.filters.minRoiPct), function(txt)
+	v.minRoiBox = H.makeMoneyEditBox(oppBar, 36, 22, tostring(S.filters.minRoiPct), function(txt)
 		local trimmed = match(tostring(txt or ""), "^%s*(.-)%s*$") or ""
 		if trimmed == "" then
 			EFUI.SetFilterOption("minRoiPct", 0)
@@ -3244,20 +3598,20 @@ function B.buildSubViewPanes(body, v)
 		end
 	end, "25")
 	if v.minRoiBox.SetNumeric then v.minRoiBox:SetNumeric(true) end
-	v.minRoiBox:SetPoint("LEFT", v.minRoiLbl, "RIGHT", 4, 0)
+	v.minRoiBox:SetPoint("LEFT", v.minRoiLbl, "RIGHT", 3, 0)
 
-	v.hideGlutBtn = H.makeBtn(oppBar, "Hide Glut: ON", 92, 22, "primary", function()
+	v.hideGlutBtn = H.makeBtn(oppBar, "Hide Glut: ON", 80, 22, "primary", function()
 		EFUI.SetFilterOption("hideCraftedGlut", not S.filters.hideCraftedGlut)
 	end, { pill = true, fontSize = 10 })
-	v.hideGlutBtn:SetPoint("LEFT", v.minRoiBox, "RIGHT", 10, 0)
+	v.hideGlutBtn:SetPoint("LEFT", v.minRoiBox, "RIGHT", 6, 0)
 	H.attachTooltip(v.hideGlutBtn, "Hide Crafted Gluts", "Hide craftable items with heavy supply or cheap craft traps (keeps true steals and rare 1/N rolls).", "ANCHOR_BOTTOM")
 
 	v.maxStockLbl = H.makeFS(oppBar, 10, "regular", "LEFT")
-	v.maxStockLbl:SetWidth(54)
-	v.maxStockLbl:SetPoint("LEFT", v.hideGlutBtn, "RIGHT", 8, 0)
-	v.maxStockLbl:SetText("Max Stock:")
+	v.maxStockLbl:SetWidth(34)
+	v.maxStockLbl:SetPoint("LEFT", v.hideGlutBtn, "RIGHT", 6, 0)
+	v.maxStockLbl:SetText("Stock:")
 
-	v.maxStockBox = H.makeMoneyEditBox(oppBar, 36, 22, tostring(S.filters.maxStock), function(txt)
+	v.maxStockBox = H.makeMoneyEditBox(oppBar, 30, 22, tostring(S.filters.maxStock), function(txt)
 		local trimmed = match(tostring(txt or ""), "^%s*(.-)%s*$") or ""
 		if trimmed == "" then
 			EFUI.SetFilterOption("maxStock", 0)
@@ -3269,10 +3623,33 @@ function B.buildSubViewPanes(body, v)
 		else
 			H.syncFilterControls()
 		end
-	end, "5")
+	end, "3")
 	if v.maxStockBox.SetNumeric then v.maxStockBox:SetNumeric(true) end
-	v.maxStockBox:SetPoint("LEFT", v.maxStockLbl, "RIGHT", 4, 0)
-	H.attachTooltip(v.maxStockBox, "Max Competitive Stock", "Max competitive listings (<= 110% Target) before hiding as oversupplied. 0 = Unlimited. Multi-unit sweeps and deep <= 0.35x snipes are exempt.", "ANCHOR_BOTTOM")
+	v.maxStockBox:SetPoint("LEFT", v.maxStockLbl, "RIGHT", 3, 0)
+	H.attachTooltip(v.maxStockBox, "Max Competitive Stock", "Max competitive listings (<= 110% Target) before hiding as oversupplied (default 3). 0 = Unlimited.", "ANCHOR_BOTTOM")
+
+	v.presetBtns = {}
+	local prevPreset = v.maxStockBox
+	for i = 1, #C.PRESET_OPTIONS do
+		local pr = C.PRESET_OPTIONS[i]
+		local pw = (pr.key == "all") and 34 or ((pr.key == "safe") and 66 or 68)
+		local pbtn = H.makeBtn(oppBar, pr.label, pw, 22, (S.filters.presetFilter == pr.key) and "primary" or "secondary", function()
+			EFUI.SetFilterOption("presetFilter", pr.key)
+		end, { pill = true, fontSize = 10 })
+		pbtn:SetPoint("LEFT", prevPreset, "RIGHT", (i == 1) and 8 or 3, 0)
+		local tipTxt = (pr.key == "safe") and "Conf A/B + Odds >= 75% + DMR <= 20%."
+			or ((pr.key == "high_profit") and "Net Profit >= 5g." or "Show all rows passing active filters.")
+		H.attachTooltip(pbtn, "Preset: " .. pr.label, tipTxt, "ANCHOR_BOTTOM")
+		v.presetBtns[pr.key] = pbtn
+		prevPreset = pbtn
+	end
+
+	v.durationBtn = H.makeBtn(oppBar, "8h", 28, 22, "secondary", function()
+		local nxt = (S.filters.durationHours == 2) and 8 or 2
+		EFUI.SetFilterOption("durationHours", nxt)
+	end, { pill = true, fontSize = 10 })
+	v.durationBtn:SetPoint("LEFT", prevPreset, "RIGHT", 4, 0)
+	H.attachTooltip(v.durationBtn, "Listing Duration", "Target listing duration cue (8h default, 2h recommended when DMR > 20%).", "ANCHOR_BOTTOM")
 
 	v.oppCountFs = H.makeFS(oppBar, 10, "regular", "RIGHT")
 	v.oppCountFs:SetPoint("BOTTOMRIGHT", oppBar, "BOTTOMRIGHT", -6, 6)
@@ -3464,6 +3841,43 @@ function H.syncFilterControls()
 		H.setBtnText(v.categoryBtn, lbl)
 		H.styleSegButton(v.categoryBtn, cf ~= "all", pal)
 	end
+	if v.slotBtn then
+		local sf = S.filters.slotFilter or "all"
+		local lbl = "Slot: All"
+		if sf ~= "all" then
+			for i = 1, #C.SLOT_OPTIONS do
+				if C.SLOT_OPTIONS[i].key == sf then
+					lbl = "Slot: " .. C.SLOT_OPTIONS[i].short
+					break
+				end
+			end
+		end
+		H.setBtnText(v.slotBtn, lbl)
+		H.styleSegButton(v.slotBtn, sf ~= "all", pal)
+	end
+	if v.maxDmrBtn then
+		local md = H.safeNum(S.filters.maxDmr, 0.20) or 0.20
+		local lbl = "DMR: All"
+		if md > 0 then
+			lbl = format("DMR <=%.0f%%", md * 100)
+		end
+		H.setBtnText(v.maxDmrBtn, lbl)
+		H.styleSegButton(v.maxDmrBtn, md > 0, pal)
+	end
+	if v.presetBtns then
+		local pf = S.filters.presetFilter or "all"
+		for k, btn in pairs(v.presetBtns) do
+			H.styleSegButton(btn, pf == k, pal)
+		end
+	end
+	if v.durationBtn then
+		local dh = (S.filters.durationHours == 2) and 2 or 8
+		H.setBtnText(v.durationBtn, dh .. "h")
+		H.styleSegButton(v.durationBtn, dh == 2, pal)
+	end
+	if v.queuePillBtn then
+		H.renderQueueDrawer()
+	end
 	if v.extensionBtn then
 		local ef = S.filters.extensionFilter or "all"
 		local lbl = "Suffix: All"
@@ -3642,8 +4056,25 @@ function H.applyTheme()
 	S._lastScanBtnSig = nil
 	S._lastScanPillSig = nil
 	local pal = H.getPalette()
+	S._paletteEpoch = (S._paletteEpoch or 1) + 1
+	S._renderPal = pal
 	local isLight = (pal and pal.mode == "light")
 	local isCustom = H.isCustomSkin()
+	local ab = pal.accentBlue or { 0.20, 0.62, 1.00, 1 }
+	if v.oppBarTopTint and v.oppBarTopTint.SetColorTexture then
+		v.oppBarTopTint:SetColorTexture(ab[1], ab[2], ab[3], 0.90)
+	end
+	if v.sweepBanner then
+		if v.sweepBanner._bgTex and v.sweepBanner._bgTex.SetColorTexture then
+			v.sweepBanner._bgTex:SetColorTexture(ab[1], ab[2], ab[3], isLight and 0.16 or 0.26)
+		end
+		if v.sweepBanner.fs then H.setTextColor(v.sweepBanner.fs, pal.text) end
+	end
+	if v.queueDrawer then
+		if v.queueDrawer._bg and v.queueDrawer._bg.UpdateTheme then v.queueDrawer._bg:UpdateTheme() end
+		if v.queueDrawer.titleFs then H.setTextColor(v.queueDrawer.titleFs, pal.text) end
+		if v.queueDrawer.listFs then H.setTextColor(v.queueDrawer.listFs, pal.textSecondary or pal.text) end
+	end
 
 	if v.workspaceBar and v.workspaceBar._bg and v.workspaceBar._bg.UpdateTheme then
 		v.workspaceBar._bg:UpdateTheme()
@@ -3740,7 +4171,9 @@ function H.sortTestRows(list, sortOpts)
 	for i = 1, #list do out[i] = list[i] end
 
 	local function valFor(t)
-		if col == "relistsText" then
+		if col == "ageText" then
+			return H.formatAgeHours(t.startedAt)
+		elseif col == "relistsText" then
 			return (H.safeNum(t.relistCount, 0) or 0) + (H.safeNum(t.manualRelists, 0) or 0)
 		elseif col == "depositText" then
 			return H.safeNum(t.depositSpent, 0) or 0
@@ -3848,6 +4281,7 @@ function H.renderActiveSubView()
 	local econ = (ds and ds.econKey) or H.resolveEconKey()
 
 	H.syncSubViewContainers(v)
+	S._renderPal = H.getPalette()
 
 	if S.subView == "overview" then
 		local groups = {}
@@ -3887,18 +4321,18 @@ function H.renderActiveSubView()
 				search = H.resolveSearchText(),
 			}, S.sortByView.opportunities)
 		end
-		S.opportunityRows = rows
+		S.opportunityRows = H.applyUiOppFilters(rows)
 		if v.oppCountFs then
 			local totVars = (ds and ds.activeVariants) or 0
 			if S.lastWidth and S.lastWidth < 900 then
-				v.oppCountFs:SetText(format("%d/%d vars", #rows, totVars))
+				v.oppCountFs:SetText(format("%d/%d vars", #S.opportunityRows, totVars))
 			else
-				v.oppCountFs:SetText(format("Showing %d of %d live variants", #rows, totVars))
+				v.oppCountFs:SetText(format("Showing %d of %d live variants", #S.opportunityRows, totVars))
 			end
 		end
 		H.syncOppHeaders()
 		if S.tables.opportunities and S.tables.opportunities.setRows then
-			S.tables.opportunities.setRows(rows)
+			S.tables.opportunities.setRows(S.opportunityRows)
 		end
 	else
 		local rawTests = (eng and type(eng.GetTests) == "function") and eng.GetTests(econ, S.filters.testStatusFilter) or {}
@@ -3960,6 +4394,19 @@ function H.applyBuiltDataset(ds)
 	S.isBuilding = false
 	S.dataset = ds
 	S.dirty = false
+	S._lastUCEpoch = S._ucEpoch
+	S._cancelDirty = false
+	local hyd = {}
+	if ds and type(ds.rows) == "table" then
+		local rows = ds.rows
+		for i = 1, #rows do
+			local r = rows[i]
+			if r and (r.depositUnknown == true or r.needsLiveHydration == true) and r.itemID then
+				hyd[r.itemID] = true
+			end
+		end
+	end
+	S.pendingHydrateIDs = hyd
 	H.restoreTableEmptyTexts()
 	if ds ~= nil and next(S.pendingPostBuildPatchIDs) ~= nil then
 		local ids = S.pendingPostBuildPatchIDs
@@ -4001,7 +4448,16 @@ function H.applyBuiltDataset(ds)
 end
 
 function H.makeBuildSig(econ)
-	return tostring(econ or "")
+	local db = H.getDB()
+	local scannedAt = 0
+	local adb = ns.ArmoryDB
+	if type(adb) == "table" and type(adb.GetLastScanTime) == "function" then
+		local okT, ts = pcall(adb.GetLastScanTime, econ)
+		if okT and type(ts) == "number" then scannedAt = ts end
+	elseif db and type(db.ahPrices) == "table" and type(db.ahPrices[econ]) == "table" then
+		scannedAt = db.ahPrices[econ]._scannedAt or 0
+	end
+	return tostring(econ or "") .. "|" .. tostring(db) .. "|" .. tostring(scannedAt)
 end
 
 function H.refreshDataAndRender(opts)
@@ -4024,6 +4480,8 @@ function H.refreshDataAndRender(opts)
 		H.syncScanControls()
 		if S.dataset == nil then
 			H.setPendingStatus("Updating after AH scan completes...")
+		else
+			H.setPendingStatus("Updating...")
 		end
 		return
 	end
@@ -4373,6 +4831,24 @@ function EFUI.SetFilterOption(key, value)
 		if S.drilldown and S.drilldown.groupBy == "categories" and S.filters.categoryFilter == "all" then
 			S.drilldown = nil
 		end
+	elseif key == "slotFilter" then
+		S.filters.slotFilter = H.safeStr(value, "all") or "all"
+	elseif key == "presetFilter" then
+		if value == "all" or value == "safe" or value == "high_profit" then
+			S.filters.presetFilter = value
+		else
+			return false
+		end
+	elseif key == "maxDmr" then
+		local n = H.safeNum(value, nil)
+		if n == nil or n < 0 or n > 1 then return false end
+		S.filters.maxDmr = n
+	elseif key == "durationHours" then
+		if value == 2 or value == 8 then
+			S.filters.durationHours = value
+		else
+			return false
+		end
 	elseif key == "extensionFilter" then
 		S.filters.extensionFilter = H.safeStr(value, "all") or "all"
 		if S.drilldown and S.drilldown.groupBy == "extensions" and S.filters.extensionFilter == "all" then
@@ -4483,10 +4959,15 @@ function EFUI.Layout(w, h, deferScrollRefresh)
 	if v.scanAgePill and v.scanAgePill.frame and v.scanAgePill.frame.SetShown then
 		local showPill = (width >= 860)
 		v.scanAgePill.frame:SetShown(showPill)
-		local rightAnchor = showPill and v.scanAgePill.frame or v.scanBtn
+		local qAnchor = showPill and v.scanAgePill.frame or v.scanBtn
+		if v.queuePillBtn and qAnchor then
+			v.queuePillBtn:ClearAllPoints()
+			v.queuePillBtn:SetPoint("RIGHT", qAnchor, "LEFT", -6, 0)
+		end
+		local rightAnchor = v.queuePillBtn or qAnchor
 		if v.hideTrapsBtn and rightAnchor then
 			v.hideTrapsBtn:ClearAllPoints()
-			v.hideTrapsBtn:SetPoint("RIGHT", rightAnchor, "LEFT", -8, 0)
+			v.hideTrapsBtn:SetPoint("RIGHT", rightAnchor, "LEFT", -6, 0)
 		end
 	end
 
@@ -4530,6 +5011,11 @@ function EFUI.Refresh(ctx)
 	end
 	local buildSig = H.makeBuildSig(H.resolveEconKey())
 	if reason ~= "item_prices" and reason ~= "armory_db" then
+		if not S.dirty and not S.isBuilding and S.dataset ~= nil and S._activeBuildSig == buildSig then
+			S._justRefreshedOnShow = false
+			H.syncScanControls()
+			return
+		end
 		if S._justRefreshedOnShow and S._activeBuildSig == buildSig then
 			S._justRefreshedOnShow = false
 			H.syncScanControls()
@@ -4689,20 +5175,31 @@ function EFUI.Create(parent, ctx)
 		if S.dataset ~= nil and type(S.dataset.rows) == "table" and #S.dataset.rows > 0 then
 			local eng = H.getEngine()
 			local needsRender = false
-			if eng and type(eng.RefreshUndercutFlags) == "function" then
+			if (S._cancelDirty or S._lastUCEpoch ~= S._ucEpoch) and eng and type(eng.RefreshUndercutFlags) == "function" then
 				local ucChanged = eng.RefreshUndercutFlags(S.dataset, S.dataset.econKey or H.resolveEconKey())
+				S._lastUCEpoch = S._ucEpoch
+				S._cancelDirty = false
 				if (ucChanged or 0) > 0 then needsRender = true end
 			end
 			if eng and type(eng.PatchHydratedVendorSell) == "function" then
-				local hydrateIDs = {}
-				local rows = S.dataset.rows
-				for i = 1, #rows do
-					local r = rows[i]
-					if r and (r.depositUnknown == true or r.needsLiveHydration == true) and r.itemID then
-						hydrateIDs[r.itemID] = true
+				local patchIDs = nil
+				if next(S.pendingItemInfoIDs) ~= nil then
+					patchIDs = S.pendingItemInfoIDs
+					S.pendingItemInfoIDs = {}
+				elseif next(S.pendingHydrateIDs) ~= nil then
+					local vsFn = ns.GetLinkVerifiedVendorSell or (ns.SniperEngine and ns.SniperEngine.GetLinkVerifiedVendorSell)
+					if type(vsFn) == "function" then
+						for id in pairs(S.pendingHydrateIDs) do
+							local okV, val, _, isEst = pcall(vsFn, id, nil, false)
+							if okV and type(val) == "number" and val > 0 and isEst ~= true then
+								if not patchIDs then patchIDs = {} end
+								patchIDs[id] = true
+								S.pendingHydrateIDs[id] = nil
+							end
+						end
 					end
 				end
-				if next(hydrateIDs) ~= nil and (eng.PatchHydratedVendorSell(S.dataset, hydrateIDs) or 0) > 0 then
+				if patchIDs and (eng.PatchHydratedVendorSell(S.dataset, patchIDs) or 0) > 0 then
 					needsRender = true
 				end
 			end
@@ -4764,11 +5261,21 @@ function EFUI.Create(parent, ctx)
 		overviewGroupBtns = v.overviewGroupBtns,
 		bracketBtn = v.bracketBtn,
 		categoryBtn = v.categoryBtn,
+		slotBtn = v.slotBtn,
 		extensionBtn = v.extensionBtn,
 		tierBtn = v.tierBtn,
 		drilldownPill = v.drilldownPill,
 		listFilterBtn = v.listFilterBtn,
 		sweepViewBtn = v.sweepViewBtn,
+		maxDmrBtn = v.maxDmrBtn,
+		presetBtns = v.presetBtns,
+		durationBtn = v.durationBtn,
+		sweepBanner = v.sweepBanner,
+		oppBarTopTint = v.oppBarTopTint,
+		queuePillBtn = v.queuePillBtn,
+		queueDrawer = v.queueDrawer,
+		queueVerifyNextBtn = v.queueVerifyNextBtn,
+		queueClearBtn = v.queueClearBtn,
 		oppResetBtn = v.oppResetBtn,
 		oppBar = v.oppBar,
 		maxBuyBox = v.maxBuyBox,

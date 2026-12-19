@@ -75,6 +75,15 @@ local C = {
         { key = "turnover", label = "24H VOL",  w = 66,      align = "RIGHT",  tip = "Estimated 24-hour AH gold volume (lowest price times estimated daily units sold)." },
         { key = "edge",     label = "BUY EDGE", w = 122,     align = "CENTER", tip = "Verified buying reason after the 5% AH cut, 1H technical trend, and NPC price caps (Flip, Below Mats, Event Buy, Tech Trend, Vendor Floor, or Dip)." },
     },
+    PROVEN_BUY_COLS = {
+        { key = "name",       label = "#  ITEM",    flex = true, align = "LEFT",   tip = "Rank and item name. Hover any row to read the plain-English Why it passes breakdown." },
+        { key = "invGrade",   label = "GRADE",      w = 58,      align = "CENTER", tip = "OOS-verified InvAlpha tier and track: A+ (97%), A (95%), or B (92%), Dip or Craft." },
+        { key = "invBuy",     label = "BUY <=",     w = 60,      align = "RIGHT",  tip = "Maximum buy price per unit (live spot for Dip, or 1.05x craft mats cost for Craft)." },
+        { key = "invSell",    label = "SELL AT",    w = 60,      align = "RIGHT",  tip = "Target exit price per unit (+15% net after cut and 8h deposit for Dip, or 0.97x floor for Craft)." },
+        { key = "invQtyHold", label = "QTY/HOLD",   w = 68,      align = "RIGHT",  tip = "Demand-capped max lot quantity (<= 12h demand) and estimated hours to fill." },
+        { key = "invOddsNet", label = "ODDS / NET", w = 108,     align = "CENTER", tip = "Calibrated BLIND_TEST win odds and net profit after 5% AH cut and relist deposits." },
+    },
+    EMPTY_PROVEN_BUY_TEXT = "No A+/A/B InvAlpha setups found right now (all items failed liquidity, deposit, mania, or edge filters).",
     SELL_COLS = {
         { key = "name",     label = "#  ITEM",  flex = true, align = "LEFT",   tip = "Rank and tradable item name from your stock. Click to sort by name; right-click any header to restore default Top 20 rank." },
         { key = "qty",      label = "QTY",      w = 48,      align = "RIGHT",  tip = "Tradable owned count across bags, bank, mail, in-transit, and active AH (excludes soulbound, equipped, and guild)." },
@@ -373,6 +382,15 @@ function H.buyEdgeStyle(kind)
     return C.COLORS.tealTagBg, C.COLORS.tealTagBrd, C.COLORS.posBright
 end
 
+function H.invGradeStyle(grade)
+    if grade == "A+" then
+        return C.COLORS.posTagBg, C.COLORS.posTagBrd, C.COLORS.posBright
+    elseif grade == "A" then
+        return C.COLORS.tealTagBg, C.COLORS.tealTagBrd, C.COLORS.textMint
+    end
+    return C.COLORS.infoTagBg, C.COLORS.infoTagBrd, C.COLORS.infoBright
+end
+
 function H.sellQty(r)
     if type(r) ~= "table" then return 0 end
     local v = r.sellableQty
@@ -620,6 +638,29 @@ function H.buySortCmp(a, b)
             end
         end
         return H.cmpNullableNum(tonumber(a.score), tonumber(b.score), sd, a, b, H.buyTieBreak)
+    elseif sk == "invGrade" then
+        local ga = (type(a.invAlpha) == "table" and tonumber(a.invAlpha.gradeRank)) or 0
+        local gb = (type(b.invAlpha) == "table" and tonumber(b.invAlpha.gradeRank)) or 0
+        if ga ~= gb then
+            if sd == 1 then return ga < gb else return ga > gb end
+        end
+        return H.buyTieBreak(a, b)
+    elseif sk == "invBuy" then
+        local va = (type(a.invAlpha) == "table" and tonumber(a.invAlpha.buyAtG)) or nil
+        local vb = (type(b.invAlpha) == "table" and tonumber(b.invAlpha.buyAtG)) or nil
+        return H.cmpNullableNum(va, vb, sd, a, b, H.buyTieBreak)
+    elseif sk == "invSell" then
+        local va = (type(a.invAlpha) == "table" and tonumber(a.invAlpha.sellAtG)) or nil
+        local vb = (type(b.invAlpha) == "table" and tonumber(b.invAlpha.sellAtG)) or nil
+        return H.cmpNullableNum(va, vb, sd, a, b, H.buyTieBreak)
+    elseif sk == "invQtyHold" then
+        local va = (type(a.invAlpha) == "table" and tonumber(a.invAlpha.maxQty)) or nil
+        local vb = (type(b.invAlpha) == "table" and tonumber(b.invAlpha.maxQty)) or nil
+        return H.cmpNullableNum(va, vb, sd, a, b, H.buyTieBreak)
+    elseif sk == "invOddsNet" then
+        local va = (type(a.invAlpha) == "table" and tonumber(a.invAlpha.netProfitG)) or nil
+        local vb = (type(b.invAlpha) == "table" and tonumber(b.invAlpha.netProfitG)) or nil
+        return H.cmpNullableNum(va, vb, sd, a, b, H.buyTieBreak)
     end
     return H.cmpNullableNum(tonumber(a.score), tonumber(b.score), sd, a, b, H.buyTieBreak)
 end
@@ -819,6 +860,20 @@ function H.buyRowEnter(btn)
     if not view or type(row) ~= "table" then return end
 
     local name = tostring(row.name or row.sym or "Item")
+    local ia = (type(row.invAlpha) == "table") and row.invAlpha or nil
+    if view._provenOnly and ia then
+        local _, _, gCol = H.invGradeStyle(ia.grade)
+        local rightTitle = format("Why it passes | %s %s (%d%%)", tostring(ia.grade or ""), tostring(ia.kind or ""), tonumber(ia.winOddsPct) or 0)
+        local foot = "Hold stop: 120h (5d) max | Click row to open Deep Dive."
+        local lines = (type(ia.whyLines) == "table" and #ia.whyLines > 0) and ia.whyLines or row.tipLines
+        if type(lines) == "table" and #lines > 0 then
+            H.showLinesTooltip(btn, name, rightTitle, gCol, lines, foot)
+            return
+        end
+        H.showDoubleTooltip(btn, name, rightTitle, gCol, nil, 0, ia.whyText or foot)
+        return
+    end
+
     local score = tonumber(row.score) or 0
     local edgeText = H.buyEdgeText(row)
     local _, _, edgeCol = H.buyEdgeStyle(H.buyEdgeKind(row))
@@ -959,6 +1014,89 @@ function H.narrowTabEnter(btn)
             or "Show full-width Sell Windows table for your tradable stock on narrow windows.")
 end
 
+function H.syncProvenToggleVisuals(view)
+    if not view or not view._buyCard then return end
+    local card = view._buyCard
+    local pBtn = card._provenBtn
+    local bBtn = card._boeBtn
+    if not pBtn or not bBtn then return end
+    local isProven = (view._provenOnly == true)
+    local isBoe = (view._includeBoE == true)
+    if isProven then
+        H.setSurfaceColor(pBtn._bg, C.COLORS.posTagBg)
+        H.setSurfaceColor(pBtn._brd, C.COLORS.posTagBrd)
+        H.setSurfaceShown(pBtn._brd, true)
+        H.setTextColor(pBtn._txt, C.COLORS.posBright)
+        bBtn:Show()
+        if isBoe then
+            H.setSurfaceColor(bBtn._bg, C.COLORS.infoTagBg)
+            H.setSurfaceColor(bBtn._brd, C.COLORS.infoTagBrd)
+            H.setSurfaceShown(bBtn._brd, true)
+            H.setTextColor(bBtn._txt, C.COLORS.infoBright)
+            bBtn._txt:SetText("+BoE")
+        else
+            H.setSurfaceColor(bBtn._bg, C.COLORS.chipIdle)
+            H.setSurfaceColor(bBtn._brd, C.COLORS.borderStrong)
+            H.setSurfaceShown(bBtn._brd, true)
+            H.setTextColor(bBtn._txt, C.COLORS.textSecondary)
+            bBtn._txt:SetText("Strict")
+        end
+        card._subFs:ClearAllPoints()
+        card._subFs:SetPoint("LEFT", card._titleFs, "RIGHT", 8, 0)
+        card._subFs:SetPoint("RIGHT", bBtn, "LEFT", -6, 0)
+    else
+        H.setSurfaceColor(pBtn._bg, C.COLORS.chipIdle)
+        H.setSurfaceColor(pBtn._brd, C.COLORS.borderStrong)
+        H.setSurfaceShown(pBtn._brd, true)
+        H.setTextColor(pBtn._txt, C.COLORS.textSecondary)
+        bBtn:Hide()
+        card._subFs:ClearAllPoints()
+        card._subFs:SetPoint("LEFT", card._titleFs, "RIGHT", 8, 0)
+        card._subFs:SetPoint("RIGHT", pBtn, "LEFT", -6, 0)
+    end
+end
+
+function H.provenBtnClick(btn)
+    local view = btn and btn._view
+    if not view then return end
+    view._provenOnly = not (view._provenOnly == true)
+    view._buySortKey = "score"
+    view._buySortDir = -1
+    view._isDirectSnap = false
+    view._dirty = true
+    H.syncProvenToggleVisuals(view)
+    view:Layout(view._w, view._h)
+    view:Render()
+end
+
+function H.provenBtnEnter(btn)
+    H.showDoubleTooltip(btn, "Proven Buys (90%+)", "InvAlpha Filter", C.COLORS.posBright, nil, 0,
+        "Show only OOS-verified InvAlpha A+/A/B setups (Dip Mean-Reversion and Craft Arbitrage) with true 8h deposit deductions and mania cap.")
+end
+
+function H.boeBtnClick(btn)
+    local view = btn and btn._view
+    if not view then return end
+    view._includeBoE = not (view._includeBoE == true)
+    if view._includeBoE == true then
+        if ns.BoECatalog and type(ns.BoECatalog.EnsureLoaded) == "function" then
+            pcall(ns.BoECatalog.EnsureLoaded)
+        end
+    end
+    view._isDirectSnap = false
+    view._dirty = true
+    H.syncProvenToggleVisuals(view)
+    view:Render()
+end
+
+function H.boeBtnEnter(btn)
+    local view = btn and btn._view
+    local isBoe = view and view._includeBoE == true
+    H.showDoubleTooltip(btn, isBoe and "BoE Mode: +BoE" or "BoE Mode: Strict", "Toggle", C.COLORS.infoBright, nil, 0,
+        isBoe and "Full DB2 mode: includes BoE gear ONLY when BoECatalog sellPrice is loaded for true 8h deposit."
+            or "Strict Non-Equip mode: consumables, trade goods, bags, gems, and misc tradeables only.")
+end
+
 function H.narrowTabLeave(btn)
     btn._hovered = false
     H.syncNarrowVisuals(btn._view)
@@ -1070,6 +1208,38 @@ function H.buildTableCard(view, isSell)
     sub:SetPoint("RIGHT", hdr, "RIGHT", -10, 0)
     if sub.SetWordWrap then sub:SetWordWrap(false) end
 
+    local provenBtn, boeBtn = nil, nil
+    if not isSell then
+        provenBtn = CreateFrame("Button", nil, hdr)
+        provenBtn:SetSize(112, 20)
+        provenBtn:SetPoint("RIGHT", hdr, "RIGHT", -8, 0)
+        provenBtn._bg, provenBtn._brd = H.createPillSurface(provenBtn, C.COLORS.chipIdle, C.COLORS.borderStrong, "BACKGROUND", 2)
+        provenBtn._txt = H.mkFS(provenBtn, 7.5, "bold", "CENTER", C.COLORS.textSecondary)
+        provenBtn._txt:SetAllPoints(provenBtn)
+        provenBtn._txt:SetText("Proven Buys (90%+)")
+        provenBtn._view = view
+        provenBtn:SetScript("OnClick", H.provenBtnClick)
+        provenBtn:SetScript("OnEnter", H.provenBtnEnter)
+        provenBtn:SetScript("OnLeave", H.hideTooltip)
+
+        boeBtn = CreateFrame("Button", nil, hdr)
+        boeBtn:SetSize(44, 20)
+        boeBtn:SetPoint("RIGHT", provenBtn, "LEFT", -4, 0)
+        boeBtn._bg, boeBtn._brd = H.createPillSurface(boeBtn, C.COLORS.chipIdle, C.COLORS.borderStrong, "BACKGROUND", 2)
+        boeBtn._txt = H.mkFS(boeBtn, 7.5, "bold", "CENTER", C.COLORS.textSecondary)
+        boeBtn._txt:SetAllPoints(boeBtn)
+        boeBtn._txt:SetText("Strict")
+        boeBtn._view = view
+        boeBtn:SetScript("OnClick", H.boeBtnClick)
+        boeBtn:SetScript("OnEnter", H.boeBtnEnter)
+        boeBtn:SetScript("OnLeave", H.hideTooltip)
+        boeBtn:Hide()
+
+        sub:ClearAllPoints()
+        sub:SetPoint("LEFT", ttl, "RIGHT", 8, 0)
+        sub:SetPoint("RIGHT", provenBtn, "LEFT", -6, 0)
+    end
+
     local body = CreateFrame("Frame", nil, card)
     body:SetPoint("TOPLEFT", card, "TOPLEFT", 1, -(C.CARD_HDR_H + 1))
     body:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", -1, 1)
@@ -1154,6 +1324,8 @@ function H.buildTableCard(view, isSell)
     card._hdr = hdr
     card._titleFs = ttl
     card._subFs = sub
+    card._provenBtn = provenBtn
+    card._boeBtn = boeBtn
     card._body = body
     card._thead = thead
     card._colBtns = colBtns
@@ -1293,6 +1465,8 @@ function H.layoutTableCard(card, cols, colX, colW, cardW, cardH, rowH)
         colX[i] = cx
         colW[i] = cw
         local b = card._colBtns[i]
+        b._colDef = cols[i]
+        if b._txt and b._txt.SetJustifyH then b._txt:SetJustifyH(cols[i].align) end
         b:ClearAllPoints()
         b:SetPoint("TOPLEFT", card._thead, "TOPLEFT", cx, 0)
         b:SetSize(cw, theadH)
@@ -1421,9 +1595,13 @@ function H.renderBuyCard(view, snap)
     end
     H.updateHeaderArrows(card, sk, sd)
 
+    local isProven = (view._provenOnly == true)
     local scanned = tonumber(meta.totalRealmItems or meta.totalScanned or meta.scannedCount or meta.realmItemsTracked or meta.itemCount) or 0
     local dataMode = meta.dataMode or (type(snap) == "table" and snap.dataMode) or "live"
-    if dataMode == "anchored" then
+    if isProven then
+        local boeTag = (view._includeBoE == true) and "+BoE" or "Strict"
+        card._subFs:SetText(format("%d InvAlpha (%s)", n, boeTag))
+    elseif dataMode == "anchored" then
         card._subFs:SetText(format("%d anchored opportunities", n))
     elseif scanned > 0 then
         card._subFs:SetText(format("%d qualified | %s AH items scanned", n, H.fmtComma(scanned)))
@@ -1440,7 +1618,7 @@ function H.renderBuyCard(view, snap)
             r._hover:Hide()
             r:Hide()
         end
-        card._emptyFs:SetText(C.EMPTY_BUY_TEXT)
+        card._emptyFs:SetText(isProven and C.EMPTY_PROVEN_BUY_TEXT or C.EMPTY_BUY_TEXT)
         card._emptyFs:Show()
     else
         card._emptyFs:Hide()
@@ -1465,41 +1643,64 @@ function H.renderBuyCard(view, snap)
 
                 r._nameFs:SetText(tostring(d.name or d.sym or ""))
 
-                r._c2Fs:SetText(H.fmtGold(H.buySpot(d)))
-                H.setTextColor(r._c2Fs, C.COLORS.textBright)
+                local ia = (isProven and type(d.invAlpha) == "table") and d.invAlpha or nil
+                if ia then
+                    local gBg, gBrd, gTxtCol = H.invGradeStyle(ia.grade)
+                    r._c2Fs:SetText(format("%s %s", tostring(ia.grade or ""), tostring(ia.kind or "")))
+                    H.setTextColor(r._c2Fs, gTxtCol)
 
-                local vs7d = H.buyVs7d(d)
-                r._c3Fs:SetText(H.fmtSignedPct(vs7d, 1))
-                if vs7d == nil or abs(vs7d) < 0.05 then
-                    H.setTextColor(r._c3Fs, C.COLORS.textMuted)
-                elseif vs7d > 0 then
-                    H.setTextColor(r._c3Fs, C.COLORS.posBright)
-                else
-                    H.setTextColor(r._c3Fs, C.COLORS.negBright)
-                end
+                    r._c3Fs:SetText(H.fmtGold(ia.buyAtG or 0))
+                    H.setTextColor(r._c3Fs, C.COLORS.textBright)
 
-                local flow = H.buyFlow(d)
-                r._c4Fs:SetText(H.fmtFlow(flow))
-                if flow == nil or flow <= 0 then
-                    H.setTextColor(r._c4Fs, C.COLORS.textMuted)
-                elseif flow >= 1.40 then
-                    H.setTextColor(r._c4Fs, C.COLORS.infoBright)
-                elseif flow >= 0.70 then
+                    r._c4Fs:SetText(H.fmtGold(ia.sellAtG or 0))
                     H.setTextColor(r._c4Fs, C.COLORS.textPrimary)
+
+                    r._c5Fs:SetText(format("%d / ~%dh", tonumber(ia.maxQty) or 0, tonumber(ia.estHoldH) or 0))
+                    H.setTextColor(r._c5Fs, C.COLORS.textSecondary)
+
+                    local netG = tonumber(ia.netProfitG) or 0
+                    local netSign = (netG > 0) and "+" or ""
+                    r._pill._txt:SetText(format("%d%% %s%s", tonumber(ia.winOddsPct) or 0, netSign, H.fmtVolGold(abs(netG)) == "--" and "0g" or (netG < 0 and ("-" .. H.fmtVolGold(abs(netG))) or H.fmtVolGold(netG))))
+                    H.setSurfaceColor(r._pill._bg, gBg)
+                    H.setSurfaceColor(r._pill._brd, gBrd)
+                    H.setTextColor(r._pill._txt, gTxtCol)
                 else
-                    H.setTextColor(r._c4Fs, C.COLORS.textSecondary)
+                    r._c2Fs:SetText(H.fmtGold(H.buySpot(d)))
+                    H.setTextColor(r._c2Fs, C.COLORS.textBright)
+
+                    local vs7d = H.buyVs7d(d)
+                    r._c3Fs:SetText(H.fmtSignedPct(vs7d, 1))
+                    if vs7d == nil or abs(vs7d) < 0.05 then
+                        H.setTextColor(r._c3Fs, C.COLORS.textMuted)
+                    elseif vs7d > 0 then
+                        H.setTextColor(r._c3Fs, C.COLORS.posBright)
+                    else
+                        H.setTextColor(r._c3Fs, C.COLORS.negBright)
+                    end
+
+                    local flow = H.buyFlow(d)
+                    r._c4Fs:SetText(H.fmtFlow(flow))
+                    if flow == nil or flow <= 0 then
+                        H.setTextColor(r._c4Fs, C.COLORS.textMuted)
+                    elseif flow >= 1.40 then
+                        H.setTextColor(r._c4Fs, C.COLORS.infoBright)
+                    elseif flow >= 0.70 then
+                        H.setTextColor(r._c4Fs, C.COLORS.textPrimary)
+                    else
+                        H.setTextColor(r._c4Fs, C.COLORS.textSecondary)
+                    end
+
+                    local turnG = H.buyTurnover(d)
+                    r._c5Fs:SetText(H.fmtVolGold(turnG))
+                    H.setTextColor(r._c5Fs, turnG >= 500 and C.COLORS.textPrimary or C.COLORS.textSecondary)
+
+                    local edgeTxt = H.buyEdgeText(d)
+                    local pBg, pBrd, pTxtCol = H.buyEdgeStyle(H.buyEdgeKind(d))
+                    H.setSurfaceColor(r._pill._bg, pBg)
+                    H.setSurfaceColor(r._pill._brd, pBrd)
+                    H.setTextColor(r._pill._txt, pTxtCol)
+                    r._pill._txt:SetText(edgeTxt)
                 end
-
-                local turnG = H.buyTurnover(d)
-                r._c5Fs:SetText(H.fmtVolGold(turnG))
-                H.setTextColor(r._c5Fs, turnG >= 500 and C.COLORS.textPrimary or C.COLORS.textSecondary)
-
-                local edgeTxt = H.buyEdgeText(d)
-                local pBg, pBrd, pTxtCol = H.buyEdgeStyle(H.buyEdgeKind(d))
-                H.setSurfaceColor(r._pill._bg, pBg)
-                H.setSurfaceColor(r._pill._brd, pBrd)
-                H.setTextColor(r._pill._txt, pTxtCol)
-                r._pill._txt:SetText(edgeTxt)
 
                 r:Show()
             else
@@ -1511,7 +1712,11 @@ function H.renderBuyCard(view, snap)
     end
 
     local buyCutPct = H.snapCutPct(snap, nil)
-    card._ftLeft:SetText(format("%d%% AH cut & NPC caps applied | Click row for Deep Dive", buyCutPct))
+    if isProven then
+        card._ftLeft:SetText(format("InvAlpha: %d%% cut + 8h deposit + mania cap | Hover for Why it passes", buyCutPct))
+    else
+        card._ftLeft:SetText(format("%d%% AH cut & NPC caps applied | Click row for Deep Dive", buyCutPct))
+    end
     if sk ~= "score" or sd ~= -1 then
         card._ftRight:Hide()
         card._resetBtn:Show()
@@ -1684,17 +1889,30 @@ end
 -- 7. Public Instance Methods (Prototype) & Factory M.Create
 ---------------------------------------------------------------------------------------------------
 function H.resolveSnapOpts(view)
+    local base = nil
     if type(view._snapshotOpts) == "table" then
-        return view._snapshotOpts
-    end
-    local fn = view.opts and view.opts.getSnapshotOpts
-    if type(fn) == "function" then
-        local ok, res = pcall(fn)
-        if ok and type(res) == "table" then
-            return res
+        base = view._snapshotOpts
+    else
+        local fn = view.opts and view.opts.getSnapshotOpts
+        if type(fn) == "function" then
+            local ok, res = pcall(fn)
+            if ok and type(res) == "table" then
+                base = res
+            end
         end
     end
-    return nil
+    local merged = view._mergedOpts
+    if type(merged) ~= "table" then
+        merged = {}
+        view._mergedOpts = merged
+    end
+    for k in pairs(merged) do merged[k] = nil end
+    if base then
+        for k, v in pairs(base) do merged[k] = v end
+    end
+    merged.provenOnly = (view._provenOnly == true)
+    merged.includeBoE = (view._includeBoE == true)
+    return merged
 end
 
 function Proto:GetFrame()
@@ -1762,6 +1980,7 @@ function Proto:Layout(w, h)
     local isNarrow = (fw < C.NARROW_BREAKPOINT)
     self._isNarrow = isNarrow
 
+    local buyCols = (self._provenOnly == true) and C.PROVEN_BUY_COLS or C.BUY_COLS
     if isNarrow then
         local topPad = 8
         local barGap = 8
@@ -1777,7 +1996,7 @@ function Proto:Layout(w, h)
         self._buyCard:ClearAllPoints()
         self._buyCard:SetPoint("TOPLEFT", self.frame, "TOPLEFT", padX, -cardTop)
         self._buyCard:SetSize(innerW, cardH)
-        H.layoutTableCard(self._buyCard, C.BUY_COLS, self._buyColX, self._buyColW, innerW, cardH, rowH)
+        H.layoutTableCard(self._buyCard, buyCols, self._buyColX, self._buyColW, innerW, cardH, rowH)
 
         self._sellCard:ClearAllPoints()
         self._sellCard:SetPoint("TOPLEFT", self.frame, "TOPLEFT", padX, -cardTop)
@@ -1795,13 +2014,14 @@ function Proto:Layout(w, h)
         self._buyCard:ClearAllPoints()
         self._buyCard:SetPoint("TOPLEFT", self.frame, "TOPLEFT", padX, -padY)
         self._buyCard:SetSize(leftW, cardH)
-        H.layoutTableCard(self._buyCard, C.BUY_COLS, self._buyColX, self._buyColW, leftW, cardH, rowH)
+        H.layoutTableCard(self._buyCard, buyCols, self._buyColX, self._buyColW, leftW, cardH, rowH)
 
         self._sellCard:ClearAllPoints()
         self._sellCard:SetPoint("TOPLEFT", self.frame, "TOPLEFT", rightX, -padY)
         self._sellCard:SetSize(rightW, cardH)
         H.layoutTableCard(self._sellCard, C.SELL_COLS, self._sellColX, self._sellColW, rightW, cardH, rowH)
     end
+    H.syncProvenToggleVisuals(self)
 
     H.applyNarrowVisibility(self)
     H.syncNarrowVisuals(self)
@@ -1912,6 +2132,9 @@ function M.Create(parent, opts)
         _rowH = 29,
         _isNarrow = false,
         _narrowTab = "buy",
+        _provenOnly = false,
+        _includeBoE = false,
+        _mergedOpts = {},
         _buySortKey = "score",
         _buySortDir = -1,
         _sellSortKey = "score",
@@ -1939,6 +2162,8 @@ function M.Create(parent, opts)
     view.narrowBar = view._narrowBar
     view.narrowBuyBtn = view._narrowBuyBtn
     view.narrowSellBtn = view._narrowSellBtn
+    view.provenBtn = view._buyCard._provenBtn
+    view.boeBtn = view._buyCard._boeBtn
 
     f:SetScript("OnSizeChanged", H.onRootSizeChanged)
     f:SetScript("OnHide", H.onRootHide)

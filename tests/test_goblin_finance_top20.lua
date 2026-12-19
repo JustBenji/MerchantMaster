@@ -2477,4 +2477,224 @@ do
         "UI-108: scrolled row 1 shifts upward by offset * rowH (y=" .. tostring(r1Pt and r1Pt[5]) .. ")")
 end
 
+---------------------------------------------------------------------------------------------------
+-- 8. InvAlpha (Group 2 Phase 4): Exclusions, A+ Dip & Craft, BoE Toggle, UI & Tooltip
+---------------------------------------------------------------------------------------------------
+do
+    local invEcon = "Top20-InvAlpha-Test"
+    resetInventoryState(invEcon)
+    local INV_NOW = 1797163200 -- 2026-12-13 12:00 UTC
+
+    local DIP_APLUS_ID   = 299401
+    local CRAFT_APLUS_ID = 299402
+    local REAGENT_ID     = 299403
+    local MANIA_ID       = 299404
+    local DEP_TRAP_ID    = 299405 -- Bottled Screams style: dep_8h > 2% of spot
+    local PRISTINE_ID    = 249427
+    local BOTTLED_ID     = 273131
+    local ESS_AIR_ID     = 7082
+
+    local savedItems, savedCls, savedSell, savedRec = {}, {}, {}, {}
+    local function regInv(id, name, sell, cls)
+        savedItems[id] = ns.ITEMS[id]
+        savedCls[id] = ns.ITEM_CLASS[id]
+        savedSell[id] = ns.ITEM_VENDOR_SELL[id]
+        savedRec[id] = ns.RECIPES_BY_OUTPUT and ns.RECIPES_BY_OUTPUT[id]
+        ns.ITEMS[id] = { id = id, name = name, sell = sell, classID = cls or 7 }
+        ns.ITEM_CLASS[id] = cls or 7
+        ns.ITEM_VENDOR_SELL[id] = sell
+    end
+    regInv(DIP_APLUS_ID,   "InvAlpha A+ Dip Herb",   100,   7) -- 1s vendor sell -> 100c min dep (0.67% of 1.50g)
+    regInv(CRAFT_APLUS_ID, "InvAlpha A+ Craft Elix", 100,   0) -- 1s vendor sell
+    regInv(REAGENT_ID,     "InvAlpha Cheap Reagent", 50,    7)
+    regInv(MANIA_ID,       "InvAlpha Mania Spike",   100,   7)
+    regInv(DEP_TRAP_ID,    "InvAlpha Dep Trap",      50000, 7) -- 5g vendor sell -> 1g dep_8h (> 2% of 2g spot!)
+    regInv(PRISTINE_ID,    "Pristine Leather",       50000, 7)
+    regInv(BOTTLED_ID,     "Bottled Screams",        50000, 0)
+
+    ns.RECIPES_BY_OUTPUT[CRAFT_APLUS_ID] = {
+        { prof = "alchemy", name = "InvAlpha Craft Elix", outputItemID = CRAFT_APLUS_ID, cd = 0,
+          reagents = { { itemID = REAGENT_ID, qty = 2 } } },
+    }
+
+    -- Build 65+ realm items so full-realm rules apply
+    local items = {
+        -- A+ Dip fixture: spot=1.50g (15000c), 8 daily bars = ~2.00g -> anchor=2.00g, disc=25% (>=20%), slope_7d=0%, slope_72h=0% (even with bearish h24 skipped!), dailySold=40
+        { id = DIP_APLUS_ID, spot = 15000, mkt = 20000, hist = 20000, qty = 20, vel = 40, obsHours = 168,
+          h7d = { 20000, 20000, 20000, 20000, 20000, 20000, 20000, 20000 },
+          h24 = mkBearishH24(15000) }, -- Even bearish h24 shouldn't be hard-vetoed by tech1H!
+        -- Wait: mkBearishH24 gives negative slope_72h, so give DIP_APLUS_ID steady h24 for clean A+ test + separate BEAR_DIP test!
+        -- A+ Craft fixture: reagent spot=0.50g (5000c) * 2 = 1.00g craft cost; *1.05 = 1.05g (10500c).
+        --   output spot=1.40g (14000c), med_24h=1.40g, med_7d=1.40g -> sellAt=floor(0.97*14000)=13580c;
+        --   margin=(0.95*13580 - 10500 - 100)/10500 = 2301/10500 = 21.9% >= 12%, dailySold=50 >= 10, cv_7d=0 <= 0.50!
+        { id = REAGENT_ID, spot = 5000, mkt = 5000, hist = 5000, qty = 200, vel = 200, obsHours = 168,
+          h7d = { 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000 },
+          h24 = mkSteadyH24(5000) },
+        { id = CRAFT_APLUS_ID, spot = 14000, mkt = 14000, hist = 14000, qty = 20, vel = 50, obsHours = 168,
+          h7d = { 14000, 14000, 14000, 14000, 14000, 14000, 14000, 14000 },
+          h24 = mkSteadyH24(14000) },
+        -- Mania spike fixture: early median=1.00g, late median=1.80g -> slope_7d = +80% > +50% cap!
+        { id = MANIA_ID, spot = 12000, mkt = 18000, hist = 18000, qty = 20, vel = 40, obsHours = 168,
+          h7d = { 10000, 10000, 10000, 10000, 18000, 18000, 18000, 18000 },
+          h24 = mkSteadyH24(12000) },
+        -- Real ledger traps: Pristine Leather (249427), Bottled Screams (273131), Essence of Air (7082), Dep Trap
+        { id = DEP_TRAP_ID, spot = 20000, mkt = 30000, hist = 30000, qty = 20, vel = 40, obsHours = 168,
+          h7d = { 30000, 30000, 30000, 30000, 30000, 30000, 30000, 30000 },
+          h24 = mkSteadyH24(20000) },
+        { id = PRISTINE_ID, spot = 20000, mkt = 30000, hist = 30000, qty = 20, vel = 40, obsHours = 168,
+          h7d = { 30000, 30000, 30000, 30000, 30000, 30000, 30000, 30000 },
+          h24 = mkSteadyH24(20000) },
+        { id = BOTTLED_ID, spot = 10000, mkt = 20000, hist = 20000, qty = 20, vel = 40, obsHours = 168,
+          h7d = { 20000, 20000, 20000, 20000, 20000, 20000, 20000, 20000 },
+          h24 = mkSteadyH24(10000) },
+        { id = ESS_AIR_ID, spot = 150000, mkt = 220000, hist = 220000, qty = 20, vel = 40, obsHours = 168,
+          h7d = { 220000, 220000, 220000, 220000, 220000, 220000, 220000, 220000 },
+          h24 = mkSteadyH24(150000) },
+        -- Excluded Writ (264011), BoP (12662), NPC reagent (14341)
+        { id = 264011, spot = 80000, mkt = 140000, hist = 140000, qty = 20, vel = 40, obsHours = 168,
+          h7d = { 140000, 140000, 140000, 140000, 140000, 140000, 140000, 140000 }, h24 = mkSteadyH24(80000) },
+        { id = 12662, spot = 100000, mkt = 160000, hist = 160000, qty = 20, vel = 40, obsHours = 168,
+          h7d = { 160000, 160000, 160000, 160000, 160000, 160000, 160000, 160000 }, h24 = mkSteadyH24(100000) },
+        { id = 14341, spot = 4600, mkt = 8000, hist = 8000, qty = 200, vel = 600, obsHours = 168,
+          h7d = { 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000 }, h24 = mkSteadyH24(4600) },
+    }
+    -- Switch DIP_APLUS_ID to steady h24 for clean A+ assertion (slope_72h = 0%)
+    items[1].h24 = mkSteadyH24(15000)
+
+    -- Also add a Grade B dip with bearish h24 to verify NO tech1H veto blocks InvAlpha Dip!
+    local DIP_BEAR_ID = 299406
+    regInv(DIP_BEAR_ID, "InvAlpha BearH24 Dip", 100, 7)
+    items[#items + 1] = { id = DIP_BEAR_ID, spot = 15000, mkt = 20000, hist = 20000, qty = 20, vel = 40, obsHours = 168,
+        h7d = { 20000, 20000, 20000, 20000, 20000, 20000, 20000, 20000 },
+        h24 = mkBearishH24(15000) }
+
+    -- Pad to 65+ items
+    for k = 1, 55 do
+        local pid = 299500 + k
+        savedItems[pid] = ns.ITEMS[pid]
+        savedCls[pid] = ns.ITEM_CLASS[pid]
+        ns.ITEMS[pid] = { id = pid, name = "InvAlpha Pad " .. k, sell = 10, classID = 7 }
+        ns.ITEM_CLASS[pid] = 7
+        items[#items + 1] = { id = pid, spot = 10000, mkt = 10000, hist = 10000, qty = 50, vel = 5, obsHours = 168 }
+    end
+
+    ingestCustomSnapshot(invEcon, INV_NOW, { items = items })
+
+    local iaSnap = Top20.GetBuySnapshot(invEcon, { provenOnly = true, includeBoE = false, now = INV_NOW, force = true })
+    check(type(iaSnap) == "table" and iaSnap.meta.provenOnly == true and iaSnap.meta.includeBoE == false,
+        "InvAlpha: GetBuySnapshot returns provenOnly=true, includeBoE=false metadata")
+
+    -- Verify ALL ledger traps & exclusions are strictly rejected
+    local iaExcluded = {
+        { PRISTINE_ID, "Pristine Leather dep_8h > 2%" },
+        { BOTTLED_ID,  "Bottled Screams dep_8h > 2%" },
+        { ESS_AIR_ID,  "Essence of Air cooldown/transmute" },
+        { DEP_TRAP_ID, "Generic high vendorSell dep trap" },
+        { MANIA_ID,    "Mania spike slope_7d > +0.50" },
+        { 264011,      "Writ" },
+        { 12662,       "BoP" },
+        { 14341,       "NPC reagent >= 90% buy" },
+    }
+    for _, ex in ipairs(iaExcluded) do
+        check(findRowByID(iaSnap.buyRows, ex[1]) == nil,
+            "InvAlpha rejects #" .. tostring(ex[1]) .. " (" .. ex[2] .. ")")
+    end
+
+    -- Verify A+ Dip fixture
+    local rDip = findRowByID(iaSnap.buyRows, DIP_APLUS_ID)
+    check(rDip ~= nil and type(rDip.invAlpha) == "table", "InvAlpha includes A+ Dip fixture")
+    check(rDip.invAlpha.grade == "A+" and rDip.invAlpha.kind == "Dip",
+        "InvAlpha Dip fixture graded A+ Dip (got " .. tostring(rDip.invAlpha.grade) .. " " .. tostring(rDip.invAlpha.kind) .. ")")
+    check(approxEq(rDip.invAlpha.buyAtG, 1.50, 0.01) and rDip.invAlpha.sellAtG >= 1.82 and rDip.invAlpha.maxQty == 10,
+        string.format("InvAlpha A+ Dip buyAtG/sellAtG/maxQty (got buy=%s sell=%s qty=%s)",
+            tostring(rDip.invAlpha.buyAtG), tostring(rDip.invAlpha.sellAtG), tostring(rDip.invAlpha.maxQty)))
+    check(rDip.invAlpha.winOddsPct == 97 and type(rDip.invAlpha.whyText) == "string" and rDip.invAlpha.whyText:find("Dip %-25%%", 1, false) ~= nil,
+        "InvAlpha A+ Dip has 97% odds and plain-English whyText")
+    verifyCleanTipLines(rDip.invAlpha.whyLines, "InvAlpha A+ Dip whyLines")
+
+    -- Verify A+ Craft fixture & Craft priority over Dip
+    local rCft = findRowByID(iaSnap.buyRows, CRAFT_APLUS_ID)
+    check(rCft ~= nil and type(rCft.invAlpha) == "table", "InvAlpha includes A+ Craft fixture")
+    check(rCft.invAlpha.grade == "A+" and rCft.invAlpha.kind == "Craft",
+        "InvAlpha Craft fixture graded A+ Craft (got " .. tostring(rCft.invAlpha.grade) .. " " .. tostring(rCft.invAlpha.kind) .. ")")
+    check(approxEq(rCft.invAlpha.buyAtG, 1.05, 0.01) and approxEq(rCft.invAlpha.sellAtG, 1.358, 0.01) and rCft.invAlpha.maxQty == 5,
+        string.format("InvAlpha A+ Craft buyAtG/sellAtG/maxQty (got buy=%s sell=%s qty=%s)",
+            tostring(rCft.invAlpha.buyAtG), tostring(rCft.invAlpha.sellAtG), tostring(rCft.invAlpha.maxQty)))
+    check(iaSnap.buyRows[1].itemID == CRAFT_APLUS_ID,
+        "InvAlpha ranks A+ Craft ahead of A+ Dip on grade tie")
+    verifyCleanTipLines(rCft.invAlpha.whyLines, "InvAlpha A+ Craft whyLines")
+
+    -- Verify bearish h24 dip is NOT hard-vetoed by legacy tech1H (grades B!)
+    local rBearDip = findRowByID(iaSnap.buyRows, DIP_BEAR_ID)
+    check(rBearDip ~= nil and rBearDip.invAlpha and rBearDip.invAlpha.kind == "Dip" and rBearDip.invAlpha.grade == "B",
+        "InvAlpha keeps deep dip even with bearish 1H h24 (no tech1H veto; got "
+        .. tostring(rBearDip and rBearDip.invAlpha and rBearDip.invAlpha.grade) .. ")")
+
+    -- Verify UI toggle: Proven Buys (90%+) + Strict/+BoE + Why it passes tooltip + zero frame leaks
+    local uiHost = CreateFrame("Frame", nil, _G.UIParent)
+    uiHost:SetSize(1320, 740)
+    local iaView = Top20UI.Create(uiHost, {})
+    iaView:SetData({ econKey = invEcon, now = INV_NOW })
+    iaView:Show()
+    local framesBefore = #createdFrames
+    local regionsBefore = countAllRegions()
+    check(iaView.provenBtn ~= nil and iaView.boeBtn ~= nil, "InvAlpha UI exposes provenBtn and boeBtn")
+    check(iaView._provenOnly == false, "InvAlpha UI defaults to legacy mode (_provenOnly == false)")
+    iaView.provenBtn:GetScript("OnClick")(iaView.provenBtn)
+    check(iaView._provenOnly == true, "InvAlpha UI clicking Proven Buys toggles _provenOnly == true")
+    check(iaView._buyCard._colBtns[2]._txt:GetText():find("GRADE", 1, true) ~= nil,
+        "InvAlpha UI swaps Buy column header to GRADE")
+    check(iaView.boeBtn:IsShown() and iaView.boeBtn._txt:GetText() == "Strict",
+        "InvAlpha UI shows Strict/BoE chip when Proven Buys is ON")
+    iaView._buyCard._rows[1]:GetScript("OnEnter")(iaView._buyCard._rows[1])
+    iaView.boeBtn:GetScript("OnClick")(iaView.boeBtn)
+    check(iaView._includeBoE == true and iaView.boeBtn._txt:GetText() == "+BoE",
+        "InvAlpha UI clicking Strict chip switches to +BoE")
+    -- Toggle back to legacy and verify zero frame/region leaks
+    iaView.provenBtn:GetScript("OnClick")(iaView.provenBtn)
+    check(iaView._provenOnly == false and not iaView.boeBtn:IsShown(),
+        "InvAlpha UI toggles cleanly back to legacy mode")
+    check(#createdFrames == framesBefore and countAllRegions() == regionsBefore,
+        string.format("InvAlpha UI zero frame/region leaks on toggle/hover (frames %d->%d, regions %d->%d)",
+            framesBefore, #createdFrames, regionsBefore, countAllRegions()))
+
+    -- Verify P1-1 (boeLoaded invalidates cacheKey) and P1-2 (boeBtnClick lazy-loads BoECatalog on ON only)
+    local savedBoECat = ns.BoECatalog
+    local mockLoaded = false
+    local ensureCalls = 0
+    ns.BoECatalog = {
+        IsLoaded = function() return mockLoaded end,
+        EnsureLoaded = function()
+            ensureCalls = ensureCalls + 1
+            mockLoaded = true
+        end,
+        GetItemIfLoaded = function() return nil end,
+    }
+    Top20.Invalidate()
+    local boeSnap1 = Top20.GetBuySnapshot(invEcon, { provenOnly = true, includeBoE = true, now = INV_NOW })
+    local boeSnap1Warm = Top20.GetBuySnapshot(invEcon, { provenOnly = true, includeBoE = true, now = INV_NOW })
+    check(boeSnap1 == boeSnap1Warm, "P1-1: Top20 caches +BoE snapshot while BoECatalog IsLoaded stays false")
+    mockLoaded = true
+    local boeSnap2 = Top20.GetBuySnapshot(invEcon, { provenOnly = true, includeBoE = true, now = INV_NOW })
+    check(boeSnap2 ~= boeSnap1, "P1-1: BoECatalog IsLoaded false->true invalidates stale Top20 cache immediately")
+    -- Reset mockLoaded to false and test H.boeBtnClick
+    mockLoaded = false
+    ensureCalls = 0
+    iaView._provenOnly = true
+    iaView._includeBoE = false
+    iaView.boeBtn:GetScript("OnClick")(iaView.boeBtn)
+    check(iaView._includeBoE == true and ensureCalls == 1 and mockLoaded == true,
+        "P1-2: Clicking +BoE ON calls BoECatalog.EnsureLoaded exactly once")
+    iaView.boeBtn:GetScript("OnClick")(iaView.boeBtn)
+    check(iaView._includeBoE == false and ensureCalls == 1,
+        "P1-2: Clicking +BoE OFF does not call BoECatalog.EnsureLoaded")
+    ns.BoECatalog = savedBoECat
+
+    -- Cleanup synthetic catalog entries
+    for id, v in pairs(savedItems) do ns.ITEMS[id] = v end
+    for id, v in pairs(savedCls) do ns.ITEM_CLASS[id] = v end
+    for id, v in pairs(savedSell) do ns.ITEM_VENDOR_SELL[id] = v end
+    for id, v in pairs(savedRec) do ns.RECIPES_BY_OUTPUT[id] = v end
+end
+
 print(string.format("Goblin Finance Top 20 suite: PASSED (%d assertions)", assertions))

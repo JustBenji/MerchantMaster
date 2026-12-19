@@ -5180,11 +5180,30 @@ do
 				end
 				local m20 = ArmoryDB.GetScanMeta("P20-Rep")
 				local p873 = ArmoryDB.GetPrice("873:0:0", "P20-Rep")
-				check(m20.isPartial == false and m20.completeSeq == 2 and m20.unresolvedCount == 1,
-					string.format("AH-020: Unresolved suffix does not downgrade full replicate scan (isPartial=%s, completeSeq=%s, unresolved=%s)",
+				check(m20.isPartial == true and m20.completeSeq == 1 and m20.unresolvedCount == 1,
+					string.format("AH-020/P0-4: Unresolved suffix keeps replicate scan partial and completeSeq unadvanced (isPartial=%s, completeSeq=%s, unresolved=%s)",
 						tostring(m20.isPartial), tostring(m20.completeSeq), tostring(m20.unresolvedCount)))
-				check(p873 == 120000,
-					"AH-020: Same-day upward price update commits cleanly (50000 -> 120000, got " .. tostring(p873) .. ")")
+				check(p873 == 50000,
+					"AH-020/P0-4: Partial same-day replicate retains lower existing min (50000, got " .. tostring(p873) .. ")")
+
+				-- Now resolve 10025 link and re-run replicate: complete scan advances completeSeq=2, updates 873 -> 120000, and caches lastReplicateSig
+				_G.C_AuctionHouse.GetReplicateItemLink = function(idx)
+					if idx == 0 then return "|cffa335ee|Hitem:873::::::::|h[Staff of Jordan]|h|r" end
+					return "|cff1eff00|Hitem:10025::::::::|h[Shadoweave Mask]|h|r"
+				end
+				repFrame20._scripts.OnEvent(repFrame20, "REPLICATE_ITEM_LIST_UPDATE")
+				local dGuard2 = 0
+				while #q20 > 0 and dGuard2 < 200 do
+					dGuard2 = dGuard2 + 1
+					table.remove(q20, 1).fn()
+				end
+				local m20Done = ArmoryDB.GetScanMeta("P20-Rep")
+				local p873Done = ArmoryDB.GetPrice("873:0:0", "P20-Rep")
+				check(m20Done.isPartial == false and m20Done.completeSeq == 2 and m20Done.unresolvedCount == 0,
+					string.format("AH-020: Resolved full replicate scan advances completeSeq=2 (isPartial=%s, completeSeq=%s, unresolved=%s)",
+						tostring(m20Done.isPartial), tostring(m20Done.completeSeq), tostring(m20Done.unresolvedCount)))
+				check(p873Done == 120000,
+					"AH-020: Complete replicate scan updates 873 to 120000 (got " .. tostring(p873Done) .. ")")
 
 				-- Second identical REPLICATE_ITEM_LIST_UPDATE hits saved lastReplicateSig without re-draining
 				local qBeforeDup = #q20
@@ -6208,23 +6227,33 @@ do
 
 		-- Fire with ahOpen=true: merges multi-listing depth into today's browse bucket (flags 2 -> 3)
 		local epochBeforeDepth = efDBMod.GetPricesEpoch(efEcon)
+		local histEpochBeforeDepth = efDBMod.GetHistEpoch(efEcon)
+		local ladderEpochBeforeDepth = efDBMod.GetLadderEpoch(efEcon)
 		listenerFrame._scripts.OnEvent(listenerFrame, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 10025, itemLevel = 0, itemSuffix = 0 })
 		local epochAfterDepth = efDBMod.GetPricesEpoch(efEcon)
+		local histEpochAfterDepth = efDBMod.GetHistEpoch(efEcon)
+		local ladderEpochAfterDepth = efDBMod.GetLadderEpoch(efEcon)
 		local afterDepth = efDBMod.GetVariantHistory("10025", efEcon)
 		check(afterDepth and afterDepth.latest.minC == 100000 and afterDepth.latest.medC == 120000
 			and afterDepth.latest.secondC == 120000 and afterDepth.latest.count == 5
 			and afterDepth.latest.flags == 3 and afterDepth.latest.hasDepth == true,
 			"EF-P1: ITEM_SEARCH_RESULTS_UPDATED captures real medC=120000, secondC=120000, flags=3 and ignores 0 buyout")
-		check(epochAfterDepth > epochBeforeDepth, "EF-P1: Depth change bumps pricesEpoch")
+		check(epochAfterDepth == epochBeforeDepth, "EF-P1/S2: Depth-only change does NOT bump pricesEpoch")
+		check(histEpochAfterDepth > histEpochBeforeDepth and ladderEpochAfterDepth > ladderEpochBeforeDepth,
+			"EF-P1/S2: Depth change bumps histEpoch and ladderEpoch")
 
-		-- Re-firing identical search results must NOT bump epoch
+		-- Re-firing identical search results must NOT bump any epoch
 		listenerFrame._scripts.OnEvent(listenerFrame, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 10025, itemLevel = 0, itemSuffix = 0 })
-		check(efDBMod.GetPricesEpoch(efEcon) == epochAfterDepth,
-			"EF-P1: Identical ITEM_SEARCH_RESULTS_UPDATED does not bump pricesEpoch")
+		check(efDBMod.GetPricesEpoch(efEcon) == epochAfterDepth
+			and efDBMod.GetHistEpoch(efEcon) == histEpochAfterDepth
+			and efDBMod.GetLadderEpoch(efEcon) == ladderEpochAfterDepth,
+			"EF-P1: Identical ITEM_SEARCH_RESULTS_UPDATED does not bump pricesEpoch/histEpoch/ladderEpoch")
 
-		-- Cheaper listing updates armoryMinPrices AND updates medC/secondC (even-length median: floor((95000+105000)/2)=100000)
+		-- Cheaper listing updates armoryMinPrices AND bumps pricesEpoch AND updates medC/secondC (even-length median: floor((95000+105000)/2)=100000)
 		mockSearchBuyouts = { 85000, 95000, 105000, 140000 }
 		listenerFrame._scripts.OnEvent(listenerFrame, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 10025, itemLevel = 0, itemSuffix = 0 })
+		check(efDBMod.GetPricesEpoch(efEcon) > epochAfterDepth,
+			"EF-P1/S2: Cheaper ITEM_SEARCH_RESULTS_UPDATED bumps pricesEpoch")
 		check(efDB.armoryMinPrices[efEcon]["10025"] == ("85000:1:" .. tostring(efDay)),
 			"EF-P1: Cheaper ITEM_SEARCH_RESULTS_UPDATED updates armoryMinPrices to 85000")
 		local liveAfterCheap = efDBMod.GetVariantLiveStats("10025", efEcon)
@@ -6526,19 +6555,19 @@ do
 			elseif k:sub(1, 4) == "new_" then newSurv = newSurv + 1
 			end
 		end
-		check(totalSurv == 10000 and expSurv == 0 and newSurv == 9900 and oldSurv == 99 and evHist["10025"] ~= nil,
-			string.format("EF-P1: 22-bucket eviction caps at 10000 keys, drops 100 expired + oldest age-20 bucket (total=%d exp=%d old=%d new=%d)",
+		check(totalSurv == 10201 and expSurv == 0 and newSurv == 9900 and oldSurv == 300 and evHist["10025"] ~= nil,
+			string.format("EF-P1/S2: Chunked deferred prune drops 100 expired keys and preserves all 10201 live keys under 50k cap (total=%d exp=%d old=%d new=%d)",
 				totalSurv, expSurv, oldSurv, newSurv))
 
-		-- Synchronous PruneStale also enforces 10,000-key 22-bucket eviction
+		-- Synchronous PruneStale with explicit histMaxKeysOverride=10000 enforces 10,000-key 22-bucket eviction
 		for i = 1, 150 do
 			evHist["sync_old_" .. tostring(i)] = "v1:" .. tostring(efDay - 21) .. ",1500,0,0,1,2"
 		end
-		local spP, spH = efDBMod.PruneStale(evEcon, 14)
+		local spP, spH = efDBMod.PruneStale(evEcon, 14, 10000)
 		local totalAfterSync = 0
 		for _ in pairs(evHist) do totalAfterSync = totalAfterSync + 1 end
-		check(spP == 0 and spH == 150 and totalAfterSync == 10000 and evHist["sync_old_1"] == nil and evHist["10025"] ~= nil,
-			string.format("EF-P1: Synchronous PruneStale evicts 150 oldest age-21 keys to stay at 10000 (spH=%s total=%d)", tostring(spH), totalAfterSync))
+		check(spP == 0 and spH == 351 and totalAfterSync == 10000 and evHist["sync_old_1"] == nil and evHist["10025"] ~= nil,
+			string.format("EF-P1/S2: Synchronous PruneStale(econ, 14, 10000) evicts 351 oldest age-21/20 keys to stay at 10000 (spH=%s total=%d)", tostring(spH), totalAfterSync))
 
 		-- 4F. F17 Ephemeral sessionLadders: per-variant info.itemKey partitioning, ResolveSuffixFromLink,
 		--     owner/account exclusion, HasFullItemSearchResults, 16-rung cap, two-sided +-2% staleness,
@@ -6611,8 +6640,8 @@ do
 			}
 			listenerFrame._scripts.OnEvent(listenerFrame, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 10025, itemLevel = 0, itemSuffix = 0 })
 			local mkt10025 = efDBMod.GetVariantHistory("10025", ladEcon)
-			check(mkt10025 and mkt10025.latest.minC == 180000 and mkt10025.latest.count == 5,
-				"F17: Market-wide armoryVariantHist keeps owner/account listings intact (minC=180000, count=5)")
+			check(mkt10025 and mkt10025.latest.minC == 200001 and mkt10025.latest.count == 3,
+				"F17/P0-3: armoryVariantHist excludes owner/account listings (minC=200001, count=3)")
 			local ladOwn = efDBMod.GetVariantLiveLadder("10025", ladEcon, 200001, 5)
 			check(ladOwn and ladOwn.minC == 200001 and ladOwn.totalCount == 5 and #ladOwn.prices == 3
 				and ladOwn.prices[1] == 200001 and ladOwn.prices[2] == 200001 and ladOwn.prices[3] == 250000,
@@ -6787,6 +6816,168 @@ do
 	ArmoryData.IsLoaded = origADIsLoaded
 	ArmoryData.GetBaseItemLevel = origADGetBase
 	ns.BoECatalog = origBC
+end
+
+---------------------------------------------------------------------------------------------------
+-- Wave 2 Slice S2 Regression Tests: Dedup, Owner Exclusion, Zero-Alloc Helpers & Epoch Split
+---------------------------------------------------------------------------------------------------
+do
+	_G.time = function() return FIXED_TS end
+	local s2Day = FIXED_DAY
+	local s2Econ = "W2-S2"
+	local s2DB = {
+		armoryMinPrices = {
+			[s2Econ] = {
+				["10504:0:14340"] = "50000:5:" .. tostring(s2Day - 1),
+				["10504:49:14340"] = "75000:6:" .. tostring(s2Day),   -- higher seenSeq wins
+				["10025"] = "40000:6:" .. tostring(s2Day),
+				["10025:55:0"] = "35000:6:" .. tostring(s2Day),      -- equal seenSeq -> lower copper wins
+				["18407:0:0"] = "25000:6:" .. tostring(s2Day),       -- legacy :0:0 -> bare id
+			},
+		},
+		armoryVariantHist = {
+			[s2Econ] = {
+				["10504:0:14340"] = "v1:" .. tostring(s2Day - 1) .. ",50000,0,0,1,2",
+				["10504:49:14340"] = "v1:" .. tostring(s2Day) .. ",75000,80000,78000,3,3",
+				["10025"] = "v1:" .. tostring(s2Day) .. ",40000,42000,41000,2,3",
+				["10025:55:0"] = "v1:" .. tostring(s2Day) .. ",35000,0,0,1,0",
+			},
+		},
+		armoryMeta = {
+			[s2Econ] = { completeSeq = 6, lastScanAt = FIXED_TS, isPartial = false },
+		},
+		armoryWishlist = {},
+	}
+	_G.MerchantMasterDB = s2DB
+	ArmoryDB.Init(s2DB)
+
+	-- 1. DeduplicateCanonicalKeys
+	local cp, ch = ArmoryDB.DeduplicateCanonicalKeys(s2Econ)
+	check(cp == 3 and ch >= 2, "S2: DeduplicateCanonicalKeys collapses 3 price dups and merges hist (cp=" .. tostring(cp) .. ", ch=" .. tostring(ch) .. ")")
+	check(s2DB.armoryMinPrices[s2Econ]["10504:49:14340"] == nil and s2DB.armoryMinPrices[s2Econ]["10504:0:14340"] == "75000:6:" .. tostring(s2Day),
+		"S2: Dedup keeps highest seenSeq (6 -> 75000)")
+	check(s2DB.armoryMinPrices[s2Econ]["10025:55:0"] == nil and s2DB.armoryMinPrices[s2Econ]["10025"] == "35000:6:" .. tostring(s2Day),
+		"S2: Dedup keeps lowest copper on equal seenSeq (35000)")
+	check(s2DB.armoryMinPrices[s2Econ]["18407:0:0"] == nil and s2DB.armoryMinPrices[s2Econ]["18407"] == "25000:6:" .. tostring(s2Day),
+		"S2: Dedup collapses legacy id:0:0 into bare id")
+	local mHist = ArmoryDB.GetVariantHistory("10504:0:14340", s2Econ)
+	check(mHist and mHist.dayCount == 2 and mHist.latest and mHist.latest.minC == 75000 and mHist.latest.hasDepth == true,
+		"S2: Dedup merges armoryVariantHist days cleanly")
+	local cHist = ArmoryDB.GetVariantHistory("10025", s2Econ)
+	check(cHist and cHist.latest and cHist.latest.minC == 35000 and cHist.latest.medC == 42000 and cHist.latest.hasDepth == true,
+		"S2: Dedup merges same-day hist fields preserving verified depth")
+
+	-- 2. Zero-alloc helpers: GetPriceRaw, GetVariantHistoryFlat, GetVariantLiveStatsRaw
+	local prC, prLive, prSeq, prDay = ArmoryDB.GetPriceRaw("10504:0:14340", s2Econ)
+	local pC, pLive, pSeq, pDay = ArmoryDB.GetPrice("10504:0:14340", s2Econ)
+	check(prC == 75000 and prC == pC and prLive == pLive and prSeq == pSeq and prDay == pDay,
+		"S2: GetPriceRaw matches GetPrice exactly")
+	local fArr, fCnt = ArmoryDB.GetVariantHistoryFlat("10504:0:14340", s2Econ)
+	check(type(fArr) == "table" and fCnt == 2 and fArr[7] == s2Day and fArr[8] == 75000 and fArr[9] == 80000 and fArr[10] == 78000 and fArr[11] == 3 and fArr[12] == 3,
+		"S2: GetVariantHistoryFlat returns stride-6 numeric array matching history")
+	local lsMin, lsMed, lsSec, lsCnt, lsDay, lsLive, lsDepth, lsSeq = ArmoryDB.GetVariantLiveStatsRaw("10504:0:14340", s2Econ)
+	local lsTbl = ArmoryDB.GetVariantLiveStats("10504:0:14340", s2Econ)
+	check(lsMin == lsTbl.minC and lsMed == lsTbl.medC and lsSec == lsTbl.secondC and lsCnt == lsTbl.count
+		and lsDay == lsTbl.dayNum and lsLive == lsTbl.isLive and lsDepth == lsTbl.hasDepth and lsSeq == 6,
+		"S2: GetVariantLiveStatsRaw matches GetVariantLiveStats exactly")
+	-- Warm zero-alloc verification
+	local savedSec, savedSecT = _G.issecretvalue, _G.issecrettable
+	_G.issecretvalue, _G.issecrettable = nil, nil
+	collectgarbage("collect")
+	local memBefore = collectgarbage("count")
+	for _ = 1, 200 do
+		ArmoryDB.GetPriceRaw("10504:0:14340", s2Econ)
+		ArmoryDB.GetVariantHistoryFlat("10504:0:14340", s2Econ)
+		ArmoryDB.GetVariantLiveStatsRaw("10504:0:14340", s2Econ)
+	end
+	local memDelta = collectgarbage("count") - memBefore
+	_G.issecretvalue, _G.issecrettable = savedSec, savedSecT
+	check(memDelta < 2, "S2: Warm zero-alloc helpers allocate ~0 KB (delta=" .. tostring(memDelta) .. " KB)")
+
+	-- 3. containsOwnerItem exclusion in handleItemSearchResultsUpdated + ladderEpoch/pricesEpoch separation
+	local prevCAH = _G.C_AuctionHouse
+	local prevDet = ns.DetectActiveEconomy
+	local prevCur = ns.CurrentEconomyInfo
+	local wasShownS2 = app.panel and app.panel:IsShown()
+	if wasShownS2 then app.panel:Hide() end
+	ns.DetectActiveEconomy = function() return s2Econ end
+	ns.CurrentEconomyInfo = function() return { key = s2Econ, effectiveKey = s2Econ, buttonLabel = s2Econ, label = s2Econ } end
+	local repFrame = nil
+	for _, f in ipairs(createdFrames) do
+		if f._events and f._events.REPLICATE_ITEM_LIST_UPDATE and f._events.ITEM_SEARCH_RESULTS_UPDATED then repFrame = f; break end
+	end
+	check(repFrame ~= nil, "S2: Captured ITEM_SEARCH_RESULTS_UPDATED frame")
+	if repFrame then
+		repFrame._scripts.OnEvent(repFrame, "AUCTION_HOUSE_SHOW")
+		local searchRows = {
+			{ itemKey = { itemID = 10025, itemLevel = 0, itemSuffix = 0 }, buyoutAmount = 10000, quantity = 1, containsOwnerItem = true },
+			{ itemKey = { itemID = 10025, itemLevel = 0, itemSuffix = 0 }, buyoutAmount = 35000, quantity = 1, containsOwnerItem = false },
+			{ itemKey = { itemID = 10025, itemLevel = 0, itemSuffix = 0 }, buyoutAmount = 45000, quantity = 1, containsAccountItem = false },
+		}
+		_G.C_AuctionHouse = {
+			HasFullItemSearchResults = function() return true end,
+			GetNumItemSearchResults = function() return #searchRows end,
+			GetItemSearchResultInfo = function(_, i) return searchRows[i] end,
+		}
+		local metaBefore = ArmoryDB.GetScanMetaLight(s2Econ)
+		repFrame._scripts.OnEvent(repFrame, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 10025, itemLevel = 0, itemSuffix = 0 })
+		local metaAfter = ArmoryDB.GetScanMetaLight(s2Econ)
+		check(ArmoryDB.GetPrice("10025", s2Econ) == 35000,
+			"S2: containsOwnerItem listing (10000) excluded from min price (stays 35000)")
+		local lad = ArmoryDB.GetVariantLiveLadder("10025", s2Econ, 35000, 3)
+		check(lad ~= nil and lad.totalCount == 3 and #lad.prices == 2 and lad.prices[1] == 35000 and lad.prices[2] == 45000,
+			"S2: Session ladder keeps totalCount=3 and non-owner rungs [35000, 45000]")
+		check(metaAfter.pricesEpoch == metaBefore.pricesEpoch,
+			"S2: Ladder/hist-only search update does NOT bump pricesEpoch")
+		check(metaAfter.ladderEpoch > metaBefore.ladderEpoch and metaAfter.histEpoch > metaBefore.histEpoch,
+			"S2: Ladder/hist-only search update bumps ladderEpoch and histEpoch")
+
+		-- Round 2 P1-4: single-item search must not downgrade newer highSeq entry to completeSeq
+		local hiSeq = (s2DB.armoryMeta[s2Econ].completeSeq or 6) + 3
+		s2DB.armoryMeta[s2Econ].highSeq = hiSeq
+		s2DB.armoryMinPrices[s2Econ]["10025"] = "40000:" .. tostring(hiSeq) .. ":" .. tostring(s2Day)
+		ArmoryDB.Init(s2DB)
+		searchRows = {
+			{ itemKey = { itemID = 10025, itemLevel = 0, itemSuffix = 0 }, buyoutAmount = 55000, quantity = 1, containsOwnerItem = false },
+		}
+		repFrame._scripts.OnEvent(repFrame, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 10025, itemLevel = 0, itemSuffix = 0 })
+		local pAfterHi, sAfterHi = ArmoryDB.UnpackEntry(s2DB.armoryMinPrices[s2Econ]["10025"])
+		check(pAfterHi == 40000 and sAfterHi == hiSeq,
+			"R2-P1-4: higher-price single-item search preserves newer highSeq entry (got p=" .. tostring(pAfterHi) .. " seq=" .. tostring(sAfterHi) .. ")")
+
+		searchRows = {
+			{ itemKey = { itemID = 10025, itemLevel = 0, itemSuffix = 0 }, buyoutAmount = 30000, quantity = 1, containsOwnerItem = false },
+		}
+		repFrame._scripts.OnEvent(repFrame, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 10025, itemLevel = 0, itemSuffix = 0 })
+		local pAfterLo, sAfterLo = ArmoryDB.UnpackEntry(s2DB.armoryMinPrices[s2Econ]["10025"])
+		check(pAfterLo == 30000 and sAfterLo == hiSeq,
+			"R2-P1-4: lower-price single-item search updates price while preserving highSeq (got p=" .. tostring(pAfterLo) .. " seq=" .. tostring(sAfterLo) .. ")")
+	end
+
+	-- Round 2 P0-1: unknown bonus sentinel (suf <= -1000001) must never collide with id + 1 in BoECatalog staticCache
+	if ns.BoECatalog and ns.BoECatalog.EnsureLoaded then
+		ns.BoECatalog.EnsureLoaded()
+		local idA, idB = nil, nil
+		for cand = 1000, 30000 do
+			if ns.BoECatalog.GetItemIfLoaded(cand) and ns.BoECatalog.GetItemIfLoaded(cand + 1) then
+				idA, idB = cand, cand + 1
+				break
+			end
+		end
+		check(idA ~= nil and idB == idA + 1, "R2-P0-1: found adjacent catalog items for collision check")
+		if idA and idB then
+			local sdA = ns.BoECatalog.GetStaticDemand(idA, -1001234)
+			local sdB = ns.BoECatalog.GetStaticDemand(idB, -1234)
+			check(sdA ~= nil and sdB ~= nil and sdA ~= sdB,
+				"R2-P0-1: unknown sentinel suffix on idA does not collide with idA+1 staticCache entry")
+			local sdAAgain = ns.BoECatalog.GetStaticDemand(idA, -1001234)
+			check(sdAAgain == sdA, "R2-P0-1: unknown sentinel suffix caches cleanly under staticCacheIlv")
+		end
+	end
+	_G.C_AuctionHouse = prevCAH
+	ns.DetectActiveEconomy = prevDet
+	ns.CurrentEconomyInfo = prevCur
+	if wasShownS2 then app.panel:Show() end
 end
 
 _G.time = savedTime

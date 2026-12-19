@@ -29,6 +29,22 @@ local lastSurnameMigrationKey = nil
 local charRowCountCache = nil
 local liveCustody = {}
 local liveServiceGroups = {}
+local personalEquip = {
+    refCache = {},
+    dayVers = {},
+    ahTypes = { AH_BUY = true, AH_SELL = true, AH_POST = true, AH_CANCEL = true, AH_EXPIRE = true },
+    extraKeys = {
+        eid = true, tsm = true, serviceRole = true, est = true,
+        gross = true, fee = true, deposit = true, depositReturned = true,
+        depLost = true, saleAt = true, link = true, itemLink = true,
+        name = true, variant = true, baseName = true,
+    },
+    topKeys = {
+        time = true, char = true, econ = true, type = true,
+        itemID = true, qty = true, unit = true, total = true,
+        item = true, link = true, eid = true,
+    },
+}
 local LOT_EXPIRY_TTL_SEC = 52 * 3600
 local RET_POOL_TTL_SEC = 14 * 86400
 local function isLotExpired(lot, nowTs)
@@ -329,6 +345,8 @@ function Store.Init()
     charRowCountCache = nil
     liveCustody = {}
     liveServiceGroups = {}
+    personalEquip.refCache = {}
+    personalEquip.dayVers = {}
     suffixedNameIndex = {}
     Store.suffixedNameIndex = suffixedNameIndex
     DB = _G.MerchantMasterLedgerDB
@@ -1567,6 +1585,9 @@ function Store.Append(row)
     local d=ensure(DB.days,day)
     if d.s then d.r=Store.UnpackDayString(d.s); d.s=nil end
     d.r=d.r or {}; d.r[#d.r+1]=row
+    if personalEquip.ahTypes[typ] and personalEquip.invalidateDay then
+        personalEquip.invalidateDay(day)
+    end
     Store._appending=nil
     if needsServiceRebuild then
         Store.Rebuild()
@@ -1763,7 +1784,9 @@ end
 function Store.PackDay(day)
     if not writable() then return end
     local d=DB.days[day]; if not d or d.s then return d and d.s end
-    d.s=Store.PackRows(d.r or {}); d.r=nil; Store._bytesCacheVer=nil; return d.s
+    d.s=Store.PackRows(d.r or {}); d.r=nil; Store._bytesCacheVer=nil
+    if personalEquip.invalidateDay then personalEquip.invalidateDay(day) end
+    return d.s
 end
 function Store.UnpackDayString(str)
     local strfind,strsub,tonumber,strbyte=strfind,strsub,tonumber,string.byte
@@ -1984,6 +2007,552 @@ function Store.IterDays(fromDay,toDay,fn,opts)
                 rows={}
             end
             if fn(day,rows)==false then break end
+        end
+    end
+end
+do
+    local ahTypes = personalEquip.ahTypes
+    local extraKeys = personalEquip.extraKeys
+    local topKeys = personalEquip.topKeys
+    local strbyte = string.byte
+
+    local function ensureIndex()
+        if not DB then return nil end
+        local idx = DB.personalEquipIndex
+        if type(idx) ~= "table" or idx.v ~= 1 then
+            idx = { v = 1, days = {}, sigs = {} }
+            DB.personalEquipIndex = idx
+            personalEquip.refCache = {}
+        else
+            if type(idx.days) ~= "table" then idx.days = {} end
+            if type(idx.sigs) ~= "table" then idx.sigs = {} end
+        end
+        return idx
+    end
+
+    function personalEquip.invalidateDay(day)
+        if day == nil then return end
+        personalEquip.dayVers[day] = (personalEquip.dayVers[day] or 0) + 1
+        personalEquip.refCache[day] = nil
+        local idx = DB and DB.personalEquipIndex
+        if type(idx) == "table" then
+            if type(idx.days) == "table" then idx.days[day] = nil end
+            if type(idx.sigs) == "table" then idx.sigs[day] = nil end
+        end
+    end
+
+    function personalEquip.resetAll()
+        personalEquip.refCache = {}
+        personalEquip.dayVers = {}
+        local idx = DB and DB.personalEquipIndex
+        if type(idx) == "table" then
+            idx.days = {}
+            idx.sigs = {}
+        end
+    end
+
+    function personalEquip.pruneBefore(beforeDay)
+        for day in pairs(personalEquip.refCache) do
+            if day < beforeDay then personalEquip.refCache[day] = nil end
+        end
+        for day in pairs(personalEquip.dayVers) do
+            if day < beforeDay then personalEquip.dayVers[day] = nil end
+        end
+        local idx = DB and DB.personalEquipIndex
+        if type(idx) == "table" then
+            if type(idx.days) == "table" then
+                for day in pairs(idx.days) do
+                    if day < beforeDay then idx.days[day] = nil end
+                end
+            end
+            if type(idx.sigs) == "table" then
+                for day in pairs(idx.sigs) do
+                    if day < beforeDay then idx.sigs[day] = nil end
+                end
+            end
+        end
+    end
+
+    local function fastStrSig(s)
+        local len = #s
+        if len == 0 then return "0:0" end
+        local h = len
+        local step = max(1, floor(len / 32))
+        for i = 1, len, step do
+            h = (h * 131 + strbyte(s, i)) % 2147483647
+        end
+        h = (h * 131 + strbyte(s, len)) % 2147483647
+        return tostring(len) .. ":" .. tostring(h)
+    end
+
+    local function lastRowMarker(rows)
+        local n = #rows
+        if n == 0 then return "" end
+        local r = rows[n]
+        if type(r) ~= "table" then return "" end
+        local e = r.extra
+        if type(e) == "table" and e.eid ~= nil then
+            return tostring(e.eid)
+        end
+        return tostring(r.time or "") .. ":" .. tostring(r.type or "")
+    end
+
+    local function readScalar(str, pos, strLen)
+        if not pos then return nil, nil end
+        local typ, value, nextPos = str:match("^([snzft])([^:]*):()", pos)
+        if not nextPos then return nil, nil end
+        pos = nextPos
+        if typ == "s" then
+            local len = tonumber(value)
+            if not len or len ~= len or len == math.huge or len < 0 or (pos + len - 1) > strLen then
+                return nil, nil
+            end
+            local finish = pos + len
+            value = strsub(str, pos, finish - 1)
+            pos = finish
+        elseif typ == "n" then
+            value = tonumber(value)
+        elseif typ == "t" then
+            value = true
+        elseif typ == "f" then
+            value = false
+        else
+            value = nil
+        end
+        return value, pos
+    end
+
+    local function skipScalar(str, pos, strLen)
+        if not pos then return nil end
+        local typ, value, nextPos = str:match("^([snzft])([^:]*):()", pos)
+        if not nextPos then return nil end
+        if typ == "s" then
+            local len = tonumber(value)
+            if not len or len ~= len or len == math.huge or len < 0 or (nextPos + len - 1) > strLen then
+                return nil
+            end
+            return nextPos + len
+        end
+        return nextPos
+    end
+
+    local function skipCol(str, pos, count, strLen)
+        if not pos or pos > strLen then return nil end
+        local mode = strsub(str, pos, pos)
+        pos = pos + 1
+        if mode == "c" then
+            return skipScalar(str, pos, strLen)
+        elseif mode == "n" then
+            for _ = 1, count do
+                local comma = strfind(str, ",", pos, true)
+                if not comma then return nil end
+                pos = comma + 1
+            end
+            return pos + 1
+        elseif mode == "s" then
+            for _ = 1, count do
+                local len = 0
+                local b = strbyte(str, pos)
+                while b and b ~= 58 do
+                    if b < 48 or b > 57 then return nil end
+                    len = len * 10 + (b - 48)
+                    pos = pos + 1
+                    b = strbyte(str, pos)
+                end
+                if not b then return nil end
+                pos = pos + 1 + len
+                if pos > strLen + 1 then return nil end
+            end
+            return pos
+        elseif mode == "v" then
+            for _ = 1, count do
+                pos = skipScalar(str, pos, strLen)
+                if not pos then return nil end
+            end
+            return pos
+        end
+        return nil
+    end
+
+    local function readColForMatches(str, pos, count, strLen, key, outRows, matchSlot, isExtra)
+        if not pos or pos > strLen then return nil end
+        local mode = strsub(str, pos, pos)
+        pos = pos + 1
+        local nOut = #outRows
+        if mode == "c" then
+            local value
+            value, pos = readScalar(str, pos, strLen)
+            if value ~= nil then
+                if isExtra then
+                    for j = 1, nOut do outRows[j].extra[key] = value end
+                else
+                    for j = 1, nOut do outRows[j][key] = value end
+                end
+            end
+            return pos
+        elseif mode == "n" then
+            for i = 1, count do
+                local comma = strfind(str, ",", pos, true)
+                if not comma then return nil end
+                local slot = matchSlot[i]
+                if slot then
+                    local value = tonumber(strsub(str, pos, comma - 1))
+                    if isExtra then outRows[slot].extra[key] = value else outRows[slot][key] = value end
+                end
+                pos = comma + 1
+            end
+            return pos + 1
+        elseif mode == "s" then
+            for i = 1, count do
+                local len = 0
+                local b = strbyte(str, pos)
+                while b and b ~= 58 do
+                    if b < 48 or b > 57 then return nil end
+                    len = len * 10 + (b - 48)
+                    pos = pos + 1
+                    b = strbyte(str, pos)
+                end
+                if not b then return nil end
+                local nextPos = pos + 1 + len
+                if nextPos > strLen + 1 then return nil end
+                local slot = matchSlot[i]
+                if slot then
+                    local value = strsub(str, pos + 1, nextPos - 1)
+                    if isExtra then outRows[slot].extra[key] = value else outRows[slot][key] = value end
+                end
+                pos = nextPos
+            end
+            return pos
+        elseif mode == "v" then
+            for i = 1, count do
+                local slot = matchSlot[i]
+                if slot then
+                    local value
+                    value, pos = readScalar(str, pos, strLen)
+                    if not pos then return nil end
+                    if isExtra then outRows[slot].extra[key] = value else outRows[slot][key] = value end
+                else
+                    pos = skipScalar(str, pos, strLen)
+                    if not pos then return nil end
+                end
+            end
+            return pos
+        end
+        return nil
+    end
+
+    local function hasAnyAHType(str)
+        return strfind(str, "AH_BUY", 1, true) ~= nil
+            or strfind(str, "AH_SELL", 1, true) ~= nil
+            or strfind(str, "AH_POST", 1, true) ~= nil
+            or strfind(str, "AH_CANCEL", 1, true) ~= nil
+            or strfind(str, "AH_EXPIRE", 1, true) ~= nil
+    end
+
+    local function compactRow(row)
+        local ex = type(row.extra) == "table" and row.extra or nil
+        local outEx = {}
+        if ex then
+            for k in pairs(extraKeys) do
+                if ex[k] ~= nil then outEx[k] = ex[k] end
+            end
+        end
+        local out = {
+            time = row.time,
+            char = row.char,
+            econ = row.econ,
+            type = row.type,
+            itemID = row.itemID,
+            qty = row.qty,
+            unit = row.unit,
+            total = row.total,
+            extra = outEx,
+        }
+        if row.eid ~= nil then out.eid = row.eid end
+        if row.item ~= nil then out.item = row.item end
+        if row.link ~= nil then out.link = row.link end
+        return out
+    end
+
+    local function extractMM1(str, isEquipFn)
+        if not hasAnyAHType(str) then return {} end
+        local count, extras, pos = str:match("^MM1:(%d+):(%d+):()")
+        count, extras = tonumber(count), tonumber(extras)
+        local strLen = #str
+        if not count or not extras or not pos or count <= 0 or extras < 0 or count > 100000 or extras > 64 or (count * (11 + extras)) > 2000000 then
+            return {}
+        end
+        local fields = {}
+        local nPacked = #packedFields
+        for i = 1, nPacked do fields[i] = packedFields[i] end
+        for i = 1, extras do
+            local key
+            key, pos = readScalar(str, pos, strLen)
+            if not pos then return {} end
+            fields[nPacked + i] = key
+        end
+        local colPos = {}
+        for col = 1, 3 do
+            colPos[col] = pos
+            pos = skipCol(str, pos, count, strLen)
+            if not pos then return {} end
+        end
+        if pos > strLen then return {} end
+        local typeMode = strsub(str, pos, pos)
+        pos = pos + 1
+        local outRows, matchSlot = {}, {}
+        local matchCount = 0
+        if typeMode == "c" then
+            local val
+            val, pos = readScalar(str, pos, strLen)
+            if not pos or not ahTypes[val] then return {} end
+            for i = 1, count do
+                matchCount = matchCount + 1
+                matchSlot[i] = matchCount
+                outRows[matchCount] = { type = val, extra = {} }
+            end
+        elseif typeMode == "s" then
+            for i = 1, count do
+                local len = 0
+                local b = strbyte(str, pos)
+                while b and b ~= 58 do
+                    if b < 48 or b > 57 then return {} end
+                    len = len * 10 + (b - 48)
+                    pos = pos + 1
+                    b = strbyte(str, pos)
+                end
+                if not b then return {} end
+                local nextPos = pos + 1 + len
+                if nextPos > strLen + 1 then return {} end
+                if len >= 6 and len <= 9 then
+                    local val = strsub(str, pos + 1, nextPos - 1)
+                    if ahTypes[val] then
+                        matchCount = matchCount + 1
+                        matchSlot[i] = matchCount
+                        outRows[matchCount] = { type = val, extra = {} }
+                    end
+                end
+                pos = nextPos
+            end
+        elseif typeMode == "v" then
+            for i = 1, count do
+                local val
+                val, pos = readScalar(str, pos, strLen)
+                if not pos then return {} end
+                if ahTypes[val] then
+                    matchCount = matchCount + 1
+                    matchSlot[i] = matchCount
+                    outRows[matchCount] = { type = val, extra = {} }
+                end
+            end
+        else
+            return {}
+        end
+        if matchCount == 0 then return {} end
+        for col = 1, 3 do
+            local key = fields[col]
+            if not readColForMatches(str, colPos[col], count, strLen, key, outRows, matchSlot, false) then
+                return {}
+            end
+        end
+        local nFields = #fields
+        for col = 5, nFields do
+            local key = fields[col]
+            if not pos or pos > strLen then break end
+            if col <= nPacked then
+                if topKeys[key] then
+                    pos = readColForMatches(str, pos, count, strLen, key, outRows, matchSlot, false)
+                else
+                    pos = skipCol(str, pos, count, strLen)
+                end
+            else
+                if extraKeys[key] then
+                    pos = readColForMatches(str, pos, count, strLen, key, outRows, matchSlot, true)
+                else
+                    pos = skipCol(str, pos, count, strLen)
+                end
+            end
+            if not pos then break end
+        end
+        if not isEquipFn then return outRows end
+        local filtered = {}
+        for i = 1, matchCount do
+            local r = outRows[i]
+            if isEquipFn(r) then filtered[#filtered + 1] = r end
+        end
+        return filtered
+    end
+
+    local function extractLegacy(str, isEquipFn)
+        if not hasAnyAHType(str) then return {} end
+        local decoded = {}
+        local function text(s)
+            if decoded[s] == nil then decoded[s] = unescape(s) end
+            return decoded[s]
+        end
+        local out = {}
+        for line in (str or ""):gmatch("[^\n]+") do
+            if hasAnyAHType(line) then
+                local t, char, econ, typ, _, id, qty, unit, total, _, _, extra = line:match("^([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),(.*)$")
+                if t then
+                    local decTyp = text(typ)
+                    if ahTypes[decTyp] then
+                        local row = {
+                            time = tonumber(t),
+                            char = text(char),
+                            econ = text(econ),
+                            type = decTyp,
+                            itemID = tonumber(id),
+                            qty = tonumber(qty),
+                            unit = tonumber(unit),
+                            total = tonumber(total),
+                            extra = {},
+                        }
+                        for pair in extra:gmatch("[^;]+") do
+                            local at = pair:find("=", 1, true)
+                            if at then
+                                local k = text(pair:sub(1, at - 1))
+                                if extraKeys[k] then
+                                    local p, v = pair:sub(at + 1, at + 1), pair:sub(at + 3)
+                                    if p == "n" then row.extra[k] = tonumber(v)
+                                    elseif p == "b" then row.extra[k] = (v == "true")
+                                    elseif p == "s" then row.extra[k] = text(v) end
+                                end
+                            end
+                        end
+                        if not isEquipFn or isEquipFn(row) then
+                            out[#out + 1] = row
+                        end
+                    end
+                end
+            end
+        end
+        return out
+    end
+
+    local function scanUnpacked(rows, isEquipFn)
+        local out = {}
+        for i = 1, #rows do
+            local r = rows[i]
+            if type(r) == "table" and ahTypes[r.type] then
+                if not isEquipFn or isEquipFn(r) then
+                    out[#out + 1] = compactRow(r)
+                end
+            end
+        end
+        return out
+    end
+
+    function Store.GetPersonalEquipDaySigs()
+        local idx = DB and DB.personalEquipIndex
+        return (type(idx) == "table" and type(idx.sigs) == "table") and idx.sigs or nil
+    end
+
+    function Store.IterPersonalEquip(fromDay, toDay, cb, isEquipFn)
+        if not DB or type(DB.days) ~= "table" or type(cb) ~= "function" then return end
+        local idx = ensureIndex()
+        if not idx then return end
+        local daysTbl = DB.days
+        local idxDays, idxSigs = idx.days, idx.sigs
+        local refCache, dayVers = personalEquip.refCache, personalEquip.dayVers
+
+        for dKey in pairs(idxDays) do
+            if daysTbl[dKey] == nil then
+                idxDays[dKey] = nil
+                idxSigs[dKey] = nil
+                refCache[dKey] = nil
+            end
+        end
+        for dKey in pairs(idxSigs) do
+            if daysTbl[dKey] == nil then
+                idxSigs[dKey] = nil
+                refCache[dKey] = nil
+            end
+        end
+
+        local lo = fromDay or "0000-00-00"
+        local hi = toDay or "9999-99-99"
+        local keys = {}
+        for dKey in pairs(daysTbl) do
+            if type(dKey) == "string" and dKey >= lo and dKey <= hi then
+                keys[#keys + 1] = dKey
+            end
+        end
+        if #keys > 1 then table.sort(keys) end
+
+        local wantFiltered = (isEquipFn ~= nil)
+        for ki = 1, #keys do
+            local dKey = keys[ki]
+            local dRec = daysTbl[dKey]
+            if type(dRec) == "table" then
+                local curS = dRec.s
+                local curR = dRec.r
+                local isR = (type(curR) == "table")
+                local isS = (type(curS) == "string")
+                local curLen = isR and #curR or -1
+                local curVer = dayVers[dKey] or 0
+                local cached = idxDays[dKey]
+                local psig = idxSigs[dKey]
+                local mem = refCache[dKey]
+                local hit = false
+                local cachedFiltered = false
+
+                if mem and mem.s == curS and mem.r == curR and mem.len == curLen and mem.ver == curVer and cached ~= nil and psig ~= nil then
+                    if not (not wantFiltered and mem.filtered == true) then
+                        hit = true
+                        cachedFiltered = mem.filtered
+                    end
+                elseif type(psig) == "table" and type(cached) == "table" then
+                    if not (not wantFiltered and psig.f == true) then
+                        if isS and psig.k == "s" and psig.l == #curS and psig.h == fastStrSig(curS) then
+                            hit = true
+                            cachedFiltered = (psig.f == true)
+                            refCache[dKey] = { s = curS, r = curR, len = curLen, ver = curVer, filtered = cachedFiltered }
+                        elseif isR and psig.k == "r" and psig.l == curLen and psig.e == lastRowMarker(curR) then
+                            hit = true
+                            cachedFiltered = (psig.f == true)
+                            refCache[dKey] = { s = curS, r = curR, len = curLen, ver = curVer, filtered = cachedFiltered }
+                        elseif not isR and not isS and psig.k == "e" then
+                            hit = true
+                            cachedFiltered = (psig.f == true)
+                            refCache[dKey] = { s = curS, r = curR, len = curLen, ver = curVer, filtered = cachedFiltered }
+                        end
+                    end
+                end
+
+                local outRows
+                if hit then
+                    if wantFiltered and not cachedFiltered then
+                        outRows = {}
+                        for i = 1, #cached do
+                            local r = cached[i]
+                            if isEquipFn(r) then outRows[#outRows + 1] = r end
+                        end
+                    else
+                        outRows = cached
+                    end
+                else
+                    if isR then
+                        outRows = scanUnpacked(curR, isEquipFn)
+                        psig = { k = "r", l = curLen, e = lastRowMarker(curR), f = wantFiltered }
+                    elseif isS then
+                        if strsub(curS, 1, 4) == "MM1:" then
+                            outRows = extractMM1(curS, isEquipFn)
+                        else
+                            outRows = extractLegacy(curS, isEquipFn)
+                        end
+                        psig = { k = "s", l = #curS, h = fastStrSig(curS), f = wantFiltered }
+                    else
+                        outRows = {}
+                        psig = { k = "e", l = 0, f = wantFiltered }
+                    end
+                    idxDays[dKey] = outRows
+                    idxSigs[dKey] = psig
+                    refCache[dKey] = { s = curS, r = curR, len = curLen, ver = curVer, filtered = wantFiltered }
+                end
+
+                if cb(dKey, outRows) == false then break end
+            end
         end
     end
 end
@@ -3098,6 +3667,7 @@ local function publishReplay(work)
     for _,k in ipairs({"days","roll","dayStats","basis","basisResetAt","lastItemPostAt","lastItemBuyAt","deOriginPool","lots","ret","pouches","itemStats"}) do DB[k]=work[k] end
     if type(DB.archivedRoll)=="table" and next(DB.archivedRoll)~=nil then DB.roll[Store.ARCHIVE_DAY]=DB.archivedRoll end
     clearUnpackedCache()
+    personalEquip.resetAll()
     charRowCountCache=nil
     DB.itemMeta=nil; DB.stats.recon=work.stats.recon; DB.stats.favorCostSum=work.stats.favorCostSum; DB.stats.favorGainSum=work.stats.favorGainSum
     DB.stats.nextReplayOrder=max(DB.stats.nextReplayOrder or 0,work.stats.nextReplayOrder or 0)
@@ -3554,6 +4124,7 @@ function Store.PruneBefore(beforeDay)
         DB.dayStats[day]=nil
     end end
     for day in pairs(DB.days) do if day<beforeDay then DB.days[day]=nil end end
+    personalEquip.pruneBefore(beforeDay)
     for c,snaps in pairs(DB.snaps) do
         if type(snaps)=="table" then
             for day in pairs(snaps) do if day<beforeDay then snaps[day]=nil end end
@@ -3570,6 +4141,7 @@ function Store.PruneBefore(beforeDay)
     -- Real daily counters are removed; rolling periods never include this projection.
     if next(DB.archivedLoot) then DB.loot[Store.ARCHIVE_DAY]=DB.archivedLoot end
     clearUnpackedCache()
+    personalEquip.resetAll()
     charRowCountCache=nil
     DB.replayBase=stateSnapshot(checkpoint); DB.basisEvents=keepEvents; DB.prunedBefore=beforeDay
     Store.ahLedgerVersion=(Store.ahLedgerVersion or 1)+1

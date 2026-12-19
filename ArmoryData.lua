@@ -13347,6 +13347,9 @@ local suffixPools = {}
 local itemPoolIdx = {}
 local craftPoolRaw = {}
 local craftPoolCache = {}
+local suffixStatsCache = {}
+local suffixStatsCount = 0
+local SUFFIX_STATS_CACHE_MAX = 16384
 local setsByID = {}
 local setByItemID = {}
 local enchantsList = {}
@@ -14137,14 +14140,29 @@ function ArmoryData.GetSuffixStats(itemID, suffixID, overrideIlvl)
 	if not readable(itemID) or not readable(suffixID) or not readable(overrideIlvl) then return nil end
 	if type(itemID) ~= "number" or itemID <= 0 or type(suffixID) ~= "number" or suffixID == 0 then return nil end
 	ArmoryData.EnsureLoaded()
-	local id = math.floor(itemID)
-	local suf = math.floor(suffixID)
+	local id = mfloor(itemID)
+	local suf = mfloor(suffixID)
 	local item = itemsByID[id]
 	if not item then return nil end
 	local blID = lookupBonusListID(id, suf)
 	if not blID then return nil end
-	local ov = (type(overrideIlvl) == "number" and overrideIlvl > 0) and math.floor(overrideIlvl) or nil
-	return computeBonusStats(item, blID, ov)
+	local ov = (type(overrideIlvl) == "number" and overrideIlvl > 0) and mfloor(overrideIlvl) or nil
+	local ilvl = ov or item.ilvl
+	local qBucket = (item.q >= 4) and 3 or ((item.q == 3) and 2 or 1)
+	local slotIdx = INV_TO_RPP_SLOT[item._inv] or 3
+	local cacheKey = (blID * 1000000) + (ilvl * 1000) + (qBucket * 100) + slotIdx
+	local cached = suffixStatsCache[cacheKey]
+	if cached ~= nil then
+		return cached or nil
+	end
+	local res = computeBonusStats(item, blID, ov)
+	if suffixStatsCount >= SUFFIX_STATS_CACHE_MAX then
+		suffixStatsCache = {}
+		suffixStatsCount = 0
+	end
+	suffixStatsCache[cacheKey] = res or false
+	suffixStatsCount = suffixStatsCount + 1
+	return res
 end
 
 function ArmoryData.GetCraftSuffixPool(itemID)
@@ -14211,6 +14229,7 @@ function ArmoryData.ResolveSuffixFromLink(link)
 	local legSuf = nil
 	local numBonus = 0
 	local bonusSuf = 0
+	local firstUnknownBl = nil
 	while pos <= len + 1 do
 		local sep = string.find(payload, ":", pos, true)
 		local fStart = pos
@@ -14235,9 +14254,14 @@ function ArmoryData.ResolveSuffixFromLink(link)
 			end
 		elseif fieldIdx > 13 then
 			local bl = tonumber(string.sub(payload, fStart, fEnd))
-			if bl and blToSuffix[bl] then
-				bonusSuf = blToSuffix[bl]
-				break
+			if bl then
+				local mapped = blToSuffix[bl]
+				if mapped then
+					bonusSuf = mapped
+					break
+				elseif not firstUnknownBl and bl > 0 then
+					firstUnknownBl = bl
+				end
 			end
 			if fieldIdx >= 13 + numBonus then
 				break
@@ -14245,7 +14269,16 @@ function ArmoryData.ResolveSuffixFromLink(link)
 		end
 	end
 
-	local suffixID = (bonusSuf ~= 0) and bonusSuf or ((legSuf and legSuf ~= 0) and legSuf or 0)
+	local suffixID
+	if bonusSuf ~= 0 then
+		suffixID = bonusSuf
+	elseif legSuf and legSuf ~= 0 then
+		suffixID = legSuf
+	elseif firstUnknownBl ~= nil and firstUnknownBl > 0 then
+		suffixID = -(1000000 + firstUnknownBl)
+	else
+		suffixID = 0
+	end
 	return itemID, 0, suffixID
 end
 

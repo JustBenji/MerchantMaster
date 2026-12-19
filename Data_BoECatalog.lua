@@ -6716,9 +6716,75 @@ local suffixPools = {}
 local itemPoolIdx = {}
 local itemsByID = {}
 local sd0ByID = {}
+local STATIC_CACHE_MAX = 65536
+local SCHOOL_POOL_MAX = 8192
+local SCHOOL_ORDER = { "shadow", "fire", "frost", "arcane", "nature", "holy", "healing", "melee", "ranged", "tank" }
+local SD_IDX = {
+	breadthPts = 1, statPts = 2, matchedClasses = 3, matchedRoles = 4,
+	classMask = 5, hasSpecialStats = 6, isPhysicalOrTank = 7, peakRatio = 8,
+	peakSchool = 9, peakRole = 10, effLv = 11, category = 12,
+	classes = 13, roles = 14, schoolPowers = 15, matchedSchoolPowers = 16,
+}
+local SD_MT = {
+	__index = function(t, k)
+		local idx = SD_IDX[k]
+		if idx then return rawget(t, idx) end
+		return nil
+	end,
+}
+
 local staticCache = {}
+local staticCacheIlv = {}
+local staticCacheCount = 0
+local baseStaticCache = {}
+local classesByMask = {}
+local rolesByMask = {}
+local spScratch = {}
+local mspScratch = {}
+local schoolPowersPool = {}
+local schoolPoolCount = 0
+local mergedStatsScratch = {}
 local emptyStaticByItem = {}
 local scratchFields = {}
+
+local function internSchoolTable(src)
+	local sig = nil
+	local hasAny = false
+	for i = 1, 10 do
+		local sk = SCHOOL_ORDER[i]
+		local v = src[sk]
+		if v and v ~= 0 then
+			hasAny = true
+			if sig then
+				sig = sig .. "," .. i .. ":" .. v
+			else
+				sig = i .. ":" .. v
+			end
+		end
+	end
+	if not hasAny then
+		return EMPTY_TABLE
+	end
+	local existing = schoolPowersPool[sig]
+	if existing then
+		return existing
+	end
+	local tbl = {}
+	for i = 1, 10 do
+		local sk = SCHOOL_ORDER[i]
+		local v = src[sk]
+		if v and v ~= 0 then
+			tbl[sk] = v
+		end
+	end
+	if schoolPoolCount >= SCHOOL_POOL_MAX then
+		schoolPowersPool = {}
+		schoolPoolCount = 0
+	end
+	schoolPowersPool[sig] = tbl
+	schoolPoolCount = schoolPoolCount + 1
+	return tbl
+end
 
 local function readable(v)
 	local isSec = _G.issecretvalue
@@ -6796,21 +6862,31 @@ local function parseStatsMap(str)
 end
 
 local function decodeMasks(classMask, roleMask)
-	local classes, cn = {}, 0
-	for i = 1, 9 do
-		local b = CLASS_BITS[i]
-		if mfloor(classMask / b) % 2 == 1 then
-			cn = cn + 1
-			classes[cn] = CLASS_ORDER[i]
+	local classes = classesByMask[classMask]
+	if not classes then
+		classes = {}
+		local cn = 0
+		for i = 1, 9 do
+			local b = CLASS_BITS[i]
+			if mfloor(classMask / b) % 2 == 1 then
+				cn = cn + 1
+				classes[cn] = CLASS_ORDER[i]
+			end
 		end
+		classesByMask[classMask] = classes
 	end
-	local roles, rn = {}, 0
-	for i = 1, 4 do
-		local b = ROLE_BITS[i]
-		if mfloor(roleMask / b) % 2 == 1 then
-			rn = rn + 1
-			roles[rn] = ROLE_ORDER[i]
+	local roles = rolesByMask[roleMask]
+	if not roles then
+		roles = {}
+		local rn = 0
+		for i = 1, 4 do
+			local b = ROLE_BITS[i]
+			if mfloor(roleMask / b) % 2 == 1 then
+				rn = rn + 1
+				roles[rn] = ROLE_ORDER[i]
+			end
 		end
+		rolesByMask[roleMask] = roles
 	end
 	return classes, roles
 end
@@ -7154,14 +7230,22 @@ local function computeSchoolPower(stats, sk, equipLoc, sub)
 	return stats.sp or 0
 end
 
-local function computeSuffixMergedStats(rec, suf, ovIlvl)
+local function computeSuffixMergedStats(rec, suf, ovIlvl, outScratch)
 	local pIdx = itemPoolIdx[rec.id]
 	local pool = pIdx and suffixPools[pIdx] or nil
 	local blID = (pool and pool[suf]) or suffixDefaultBL[suf]
 	local pairsList = blID and blStatPairs[blID] or nil
 	local baseStats = rec.stats
 	if not pairsList then return baseStats end
-	local merged = {}
+	local merged
+	if outScratch then
+		for k in pairs(outScratch) do
+			outScratch[k] = nil
+		end
+		merged = outScratch
+	else
+		merged = {}
+	end
 	for k, v in pairs(baseStats) do
 		if type(v) == "number" and v ~= 0 then
 			merged[k] = v
@@ -7207,7 +7291,7 @@ local function computeSuffixMergedStats(rec, suf, ovIlvl)
 end
 
 local function computeDynamicStaticDemand(rec, ilv, suf)
-	local stats = computeSuffixMergedStats(rec, suf, ilv > 0 and ilv or nil)
+	local stats = computeSuffixMergedStats(rec, suf, ilv > 0 and ilv or nil, mergedStatsScratch)
 	local effLv = rec.effLv
 	local cat = rec.cat
 	local equipLoc = rec.equipLoc
@@ -7222,7 +7306,11 @@ local function computeDynamicStaticDemand(rec, ilv, suf)
 	local wearableMask = rec.wearableClassMask or 0
 
 	local classMask, roleMask, nCls, nRole = 0, 0, 0, 0
-	local schoolPowers, matchedSchoolPowers = {}, {}
+	for i = 1, 10 do
+		local sk = SCHOOL_ORDER[i]
+		spScratch[sk] = nil
+		mspScratch[sk] = nil
+	end
 	local peakRatio, peakSchool, peakRole = 0, nil, nil
 	for ci = 1, 9 do
 		local cBit = CLASS_BITS[ci]
@@ -7235,10 +7323,10 @@ local function computeDynamicStaticDemand(rec, ilv, suf)
 				local skip = (isCloth and (role == "tank" or role == "physical"))
 					or (needsDef and role == "tank" and not hasDef)
 				if not skip then
-					local pwr = schoolPowers[sk]
+					local pwr = spScratch[sk]
 					if pwr == nil then
 						pwr = computeSchoolPower(stats, sk, equipLoc, sub)
-						schoolPowers[sk] = pwr
+						spScratch[sk] = pwr
 					end
 					local thresh = (role == "tank") and minTankPwr or minPwr
 					if pwr >= thresh then
@@ -7248,8 +7336,8 @@ local function computeDynamicStaticDemand(rec, ilv, suf)
 							roleMask = roleMask + rb
 							nRole = nRole + 1
 						end
-						local prevM = matchedSchoolPowers[sk]
-						if not prevM or pwr > prevM then matchedSchoolPowers[sk] = pwr end
+						local prevM = mspScratch[sk]
+						if not prevM or pwr > prevM then mspScratch[sk] = pwr end
 						local ratio = pwr / mmax(1, effLv * (ROLE_NORM_SCALE[role] or 1.0))
 						if ratio > peakRatio then
 							peakRatio, peakSchool, peakRole = ratio, sk, role
@@ -7264,24 +7352,24 @@ local function computeDynamicStaticDemand(rec, ilv, suf)
 		end
 	end
 	local classes, roles = decodeMasks(classMask, roleMask)
-	return {
-		breadthPts = mmin(40, nCls * 5 + nRole * 2),
-		statPts = mmin(30, mfloor(peakRatio * 20)),
-		matchedClasses = nCls,
-		matchedRoles = nRole,
-		classes = classes,
-		roles = roles,
-		classMask = classMask,
-		schoolPowers = schoolPowers,
-		matchedSchoolPowers = matchedSchoolPowers,
-		hasSpecialStats = hasSpec,
-		isPhysicalOrTank = (mfloor(roleMask / 4) % 2 == 1 or mfloor(roleMask / 8) % 2 == 1),
-		peakRatio = peakRatio,
-		peakSchool = peakSchool,
-		peakRole = peakRole,
-		effLv = effLv,
-		category = cat,
-	}
+	return setmetatable({
+		mmin(40, nCls * 5 + nRole * 2),
+		mmin(30, mfloor(peakRatio * 20)),
+		nCls,
+		nRole,
+		classMask,
+		hasSpec,
+		(mfloor(roleMask / 4) % 2 == 1 or mfloor(roleMask / 8) % 2 == 1),
+		peakRatio,
+		peakSchool,
+		peakRole,
+		effLv,
+		cat,
+		classes,
+		roles,
+		internSchoolTable(spScratch),
+		internSchoolTable(mspScratch),
+	}, SD_MT)
 end
 
 function BoECatalog.IsLoaded()
@@ -7331,14 +7419,13 @@ function BoECatalog.GetStaticDemand(itemID, itemLevel, suffixID)
 	if not rec then return nil end
 	local suf = (readable(suffixID) and type(suffixID) == "number") and mfloor(suffixID) or 0
 	if suf == 0 then
-		local cacheKey = tostring(id) .. ":0:0"
-		local cached = staticCache[cacheKey]
+		local cached = baseStaticCache[id]
 		if cached then return cached end
 		local sd0 = sd0ByID[id]
 		if sd0 then
 			sd0ByID[id] = nil
 			local parsed = parseSd0Record(rec, sd0)
-			staticCache[cacheKey] = parsed
+			baseStaticCache[id] = parsed
 			return parsed
 		end
 		local emptySd = emptyStaticByItem[id]
@@ -7356,10 +7443,42 @@ function BoECatalog.GetStaticDemand(itemID, itemLevel, suffixID)
 		return emptySd
 	end
 	local ilv = (readable(itemLevel) and type(itemLevel) == "number" and itemLevel > 0) and mfloor(itemLevel) or rec.ilvl
-	local cacheKey = tostring(id) .. ":" .. tostring(ilv) .. ":" .. tostring(suf)
-	local cached = staticCache[cacheKey]
+	if ilv == rec.ilvl and suf >= -499999 and suf <= 499999 then
+		local sufKey = (suf < 0) and (500000 - suf) or suf
+		local intKey = id * 1000000 + sufKey
+		local cached = staticCache[intKey]
+		if cached then return cached end
+		local computed = computeDynamicStaticDemand(rec, ilv, suf)
+		if staticCacheCount >= STATIC_CACHE_MAX then
+			staticCache = {}
+			staticCacheIlv = {}
+			staticCacheCount = 0
+		end
+		staticCache[intKey] = computed
+		staticCacheCount = staticCacheCount + 1
+		return computed
+	end
+	local byId = staticCacheIlv[id]
+	local byIlv = byId and byId[ilv]
+	local cached = byIlv and byIlv[suf]
 	if cached then return cached end
 	local computed = computeDynamicStaticDemand(rec, ilv, suf)
-	staticCache[cacheKey] = computed
+	if staticCacheCount >= STATIC_CACHE_MAX then
+		staticCache = {}
+		staticCacheIlv = {}
+		staticCacheCount = 0
+		byId = nil
+		byIlv = nil
+	end
+	if not byId then
+		byId = {}
+		staticCacheIlv[id] = byId
+	end
+	if not byIlv then
+		byIlv = {}
+		byId[ilv] = byIlv
+	end
+	byIlv[suf] = computed
+	staticCacheCount = staticCacheCount + 1
 	return computed
 end

@@ -515,8 +515,8 @@ check(near(deal.avgBuyPrice, 10500), "Average buy price = 10500c")
 check(deal.relistPrice == 19999, "Relist price = nextTier(20000) - 1 = 19999c (below refPrice 24000c)")
 check(deal.grossRevenue == 19999 * 20, "Gross revenue = 399980c")
 check(deal.ahCut == math.floor(399980 * 0.05 + 0.5), "5% AH cut = 19999c")
-check(deal.netProfit == (399980 - 19999 - 210000), "Exact netProfit = 169981c")
 check(deal.deposit == SE.GetForeverAuctionDeposit(1070, 20, 8, false), "Exact 8h Forever deposit = 4280c")
+check(deal.netProfit == (399980 - 19999 - 210000 - deal.deposit), "Exact netProfit after 5% AH cut and Forever 8h deposit = 165701c")
 check(near(deal.estHoursToSell, (20 / 40) * 24), "Est. Hours-to-Sell = (20/40)*24 = 12.0h")
 check(near(deal.roiPct, (deal.netProfit / deal.totalCost) * 100), "Exact ROI %")
 check(near(deal.gapPct, ((20000 - 10500) / 10500) * 100), "Exact Gap %")
@@ -524,6 +524,21 @@ check(#deal.ladder == 4, "Ladder contains bought tiers + wall + context")
 check(deal.ladder[1].role == "buy" and deal.ladder[2].role == "buy"
 	and deal.ladder[3].role == "wall" and deal.ladder[4].role == "above",
 	"Ladder tier roles tagged buy / buy / wall / above")
+
+-- High vendor-sell trap (e.g. Bottled Screams): deposit turns small gross spread negative!
+local trapDeal = SE.EvaluateCommodityGap(273131, {
+	{ unitPrice = 10000, quantity = 5 },  -- 1.0g x 5 = 5g
+	{ unitPrice = 12500, quantity = 10 }, -- 1.25g wall (before dep: +0.94g; 8h dep at 4.8g vendorSell = 4.8g -> NET LOSS!)
+}, {
+	refPrice = 13000,
+	dailySold = 40,
+	vendorSell = 48000, -- 4.8g vendor sell -> 9600c/unit 8h faction deposit!
+	isNeutral = false,
+	minGapPct = 10,
+	minRoiPct = 5,
+	minProfitCopper = 100,
+})
+check(trapDeal == nil, "High-vendor-sell trap rejected after Forever 8h deposit deduction")
 
 -- Resale cap at math.min(nextTier - 1, refPrice): fake 500g cliff capped at 12g refPrice!
 local fakeCliffDeal = SE.EvaluateCommodityGap(13464, {
@@ -988,8 +1003,10 @@ check(equipDeal.nextTierPrice == 4500000 and equipDeal.relistPrice == 4499999,
 	"Relist price = min(nextTier(450g) - 1, refPrice(500g)) = 4499999c")
 local eqGross = 4499999 * 3
 local eqCut = math.floor(eqGross * 0.05 + 0.5)
-check(equipDeal.netProfit == (eqGross - eqCut - 6400000), "Exact netProfit after 5% AH cut")
-check(equipDeal.deposit == SE.GetForeverAuctionDeposit(150000, 3, 8, false), "Exact 8h Forever deposit for 3 equipment units")
+local eqDep = SE.GetForeverAuctionDeposit(150000, 3, 8, false)
+check(equipDeal.deposit == eqDep, "Exact 8h Forever deposit for 3 equipment units")
+check(equipDeal.netProfit == (eqGross - eqCut - 6400000 - eqDep), "Exact netProfit after 5% AH cut and 8h deposit")
+check(near(equipDeal.roiPct, ((eqGross - eqCut - 6400000 - eqDep) / 6400000) * 100), "Exact roiPct after 5% AH cut and 8h deposit")
 check(near(equipDeal.estHoursToSell, (3 / 6) * 24), "Est. Hours-to-Sell = (3/6)*24 = 12.0h")
 check(equipDeal.ladder ~= nil and #equipDeal.ladder == 4, "Equipment ladder has 4 tiers (2 buy + 1 wall + 1 above)")
 check(equipDeal.ladder[1].role == "buy" and equipDeal.ladder[1].quantity == 2
@@ -997,6 +1014,23 @@ check(equipDeal.ladder[1].role == "buy" and equipDeal.ladder[1].quantity == 2
 	and equipDeal.ladder[3].role == "wall" and equipDeal.ladder[3].unitPrice == 4500000
 	and equipDeal.ladder[4].role == "above",
 	"Equipment Price Ladder matches EvaluateCommodityGap shape (buy/buy/wall/above)")
+
+-- Deposit trap test: thin equipment flip whose gross-minus-cut profit is positive
+-- MUST be rejected once 8h Forever deposit is deducted.
+local itemDepTrap = SE.EvaluateItemGap(55010, {
+	{ auctionID = 9051, buyoutAmount = 1000000, quantity = 1, itemLink = mockItemInfo[55010][2] }, -- 100g
+	{ auctionID = 9052, buyoutAmount = 1250000, quantity = 1, itemLink = mockItemInfo[55010][2] }, -- 125g wall
+}, {
+	refPrice = 1500000,
+	dailySold = 4,
+	vendorSell = 1000000, -- 100g vendor sell -> 20g 8h faction deposit wipes out ~18.75g pre-deposit gain!
+	maxSpend = 5000000,
+	isNeutral = false,
+	minGapPct = 10,
+	minRoiPct = 1,
+	minProfitCopper = 10000,
+})
+check(itemDepTrap == nil, "EvaluateItemGap rejects equipment deposit trap (netProfit < minProfitCopper after 8h deposit)")
 
 -- Single-listing BoE equipment succeeds even though settings.minQty == 2 (anti-bait minQty=2 is commodities-only!)
 local singleBoeDeal = SE.EvaluateItemGap(55010, {
@@ -1051,12 +1085,13 @@ check(equipDeal.status == "ready" and #equipDeal.buyQueue == 2
 -- Verify MEDIUM #4 recalculated remaining economics for 2 remaining lots (200g + 240g = 440g, avg 220g)
 local rem2Gross = 4499999 * 2
 local rem2Cut = math.floor(rem2Gross * 0.05 + 0.5)
-local rem2Net = rem2Gross - rem2Cut - 4400000
+local rem2Dep = SE.GetForeverAuctionDeposit(150000, 2, 8, false)
+local rem2Net = rem2Gross - rem2Cut - 4400000 - rem2Dep
 check(equipDeal.buyQty == 2 and equipDeal.totalCost == 4400000 and near(equipDeal.avgBuyPrice, 2200000),
 	"Purchase #1 recalculated remaining buyQty=2, totalCost=440g, avgBuyPrice=220g")
 check(equipDeal.grossRevenue == rem2Gross and equipDeal.ahCut == rem2Cut and equipDeal.netProfit == rem2Net,
 	"Purchase #1 recalculated remaining grossRevenue, ahCut, and netProfit")
-check(equipDeal.deposit == SE.GetForeverAuctionDeposit(150000, 2, 8, false),
+check(equipDeal.deposit == rem2Dep,
 	"Purchase #1 recalculated remaining Forever deposit for 2 lots")
 check(near(equipDeal.roiPct, (rem2Net / 4400000) * 100)
 	and near(equipDeal.gapPct, ((4500000 - 2200000) / 2200000) * 100)
@@ -1077,7 +1112,8 @@ check(equipDeal.status == "ready" and #equipDeal.buyQueue == 1
 	"Purchase #2 popped buyQueue[1], tracked boughtListings=2 / totalListings=3, kept status='ready'")
 local rem1Gross = 4499999
 local rem1Cut = math.floor(rem1Gross * 0.05 + 0.5)
-local rem1Net = rem1Gross - rem1Cut - 2400000
+local rem1Dep = SE.GetForeverAuctionDeposit(150000, 1, 8, false)
+local rem1Net = rem1Gross - rem1Cut - 2400000 - rem1Dep
 check(near(equipDeal.avgBuyPrice, 2400000) and equipDeal.netProfit == rem1Net
 	and near(equipDeal.estHoursToSell, (1 / 6) * 24),
 	"Purchase #2 recalculated exact single-lot remaining avgBuyPrice=240g, netProfit, estHoursToSell")

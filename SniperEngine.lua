@@ -1938,9 +1938,9 @@ function SE.EvaluateCommodityGap(itemID, tiers, opts)
 					local grossRevenue = relistPrice * runningQty
 					local ahCut = math.floor(grossRevenue * ahCutRate + 0.5)
 					local netRevenue = grossRevenue - ahCut
-					local netProfit = netRevenue - runningSpend
-					local roiPct = runningSpend > 0 and ((netProfit / runningSpend) * 100) or 0
 					local deposit = SE.GetForeverAuctionDeposit(vendorSell, runningQty, durationHours, isNeutral)
+					local netProfit = netRevenue - runningSpend - deposit
+					local roiPct = runningSpend > 0 and ((netProfit / runningSpend) * 100) or 0
 
 					if gapPct >= minGapPct and roiPct >= minRoiPct and netProfit >= minProfitCopper then
 						local better = false
@@ -2262,9 +2262,9 @@ function SE.EvaluateItemGap(itemID, rawRows, opts)
 				local grossRevenue = relistPrice * runningQty
 				local ahCut = math.floor(grossRevenue * ahCutRate + 0.5)
 				local netRevenue = grossRevenue - ahCut
-				local netProfit = netRevenue - runningSpend
-				local roiPct = runningSpend > 0 and ((netProfit / runningSpend) * 100) or 0
 				local deposit = SE.GetForeverAuctionDeposit(vendorSell, runningQty, durationHours, isNeutral)
+				local netProfit = netRevenue - runningSpend - deposit
+				local roiPct = runningSpend > 0 and ((netProfit / runningSpend) * 100) or 0
 
 				if gapPct >= minGapPct and roiPct >= minRoiPct and netProfit >= minProfitCopper then
 					local better = false
@@ -5669,8 +5669,8 @@ local function recalcItemGapDealRemaining(deal)
 	end
 	local gross = relist * remQty
 	local ahCut = math.floor(gross * cutRate + 0.5)
-	local netProfit = (gross - ahCut) - remCost
 	local deposit = SE.GetForeverAuctionDeposit(vendorSell, remQty, depHours, isNeutral)
+	local netProfit = (gross - ahCut) - remCost - deposit
 	local roiPct = remCost > 0 and ((netProfit / remCost) * 100) or 0
 	local effWall = (refPrice and refPrice > 0) and math.min(nextTier, refPrice) or nextTier
 	local gapPct = avgBuy > 0 and (((effWall - avgBuy) / avgBuy) * 100) or 0
