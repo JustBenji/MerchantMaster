@@ -6460,6 +6460,124 @@ do
 		check(brCur and brCur.count == brIngested and (brCur.completeSeq or 0) >= 1,
 			"EF-P1: Async browse commit preserves full count (" .. tostring(brCur and brCur.count) .. ") and completeSeq after AH close")
 
+		-- 4D4. Browse commit progress API, Replicate non-preemption guard, and stepCommit pcall error recovery
+		local prgEcon = "EF-BrowseProgressGuard"
+		local prgDB = {}
+		freshNS.DetectActiveEconomy = function() return prgEcon end
+		_G.MerchantMasterDB = prgDB
+		efDBMod.Init(prgDB)
+		local prgQueue = {}
+		_G.C_Timer = { After = function(_, fn) prgQueue[#prgQueue + 1] = fn end }
+		listenerFrame._scripts.OnEvent(listenerFrame, "AUCTION_HOUSE_SHOW")
+		efDBMod.BeginScanSession(prgEcon)
+		local prgIngested = efDBMod.IngestBrowseBatch(brBatch, prgEcon)
+		check(prgIngested > 250, "EF-P1/4D4: Ingested >250 items for progress/guard check")
+		efDBMod.FinishBrowseScan(prgEcon, false, { async = true })
+		local pAct0, pPct0, pDone0, pTot0, pIsBr0 = efDBMod.GetAsyncCommitProgress()
+		check(pAct0 == true and pPct0 == 0 and pDone0 == 0 and pTot0 == prgIngested and pIsBr0 == true,
+			string.format("EF-P1/4D4: Initial progress active=%s pct=%s done=%s tot=%s isBrowse=%s",
+				tostring(pAct0), tostring(pPct0), tostring(pDone0), tostring(pTot0), tostring(pIsBr0)))
+		-- Inject mid-browse-commit REPLICATE_ITEM_LIST_UPDATE and confirm it does not cancel the user's Browse commit
+		local prevCAH4D4 = _G.C_AuctionHouse
+		_G.C_AuctionHouse = {
+			GetNumReplicateItems = function() return 5 end,
+			GetReplicateItemInfo = function()
+				return "Test Item", nil, 1, 2, nil, nil, nil, nil, nil, 12345, nil, nil, nil, nil, nil, nil, eqIDs[1]
+			end,
+			GetReplicateItemLink = function()
+				return "|cff1eff00|Hitem:" .. tostring(eqIDs[1]) .. "::::::::45:::::::|h[Test Item]|h|r"
+			end,
+		}
+		listenerFrame._scripts.OnEvent(listenerFrame, "REPLICATE_ITEM_LIST_UPDATE")
+		_G.C_AuctionHouse = prevCAH4D4
+		check(efDBMod.IsAsyncCommitActive() == true,
+			"EF-P1/4D4: Passive REPLICATE_ITEM_LIST_UPDATE does not cancel in-flight Browse async commit")
+		local pGuard = 0
+		while #prgQueue > 0 and pGuard < 60 do
+			pGuard = pGuard + 1
+			table.remove(prgQueue, 1)()
+		end
+		local pActEnd, _, pDoneEnd, pTotEnd = efDBMod.GetAsyncCommitProgress()
+		check(pActEnd == false and pDoneEnd == 0 and pTotEnd == 0 and efDBMod.IsAsyncCommitActive() == false,
+			"EF-P1/4D4: Commit progress clears to inactive once Browse commit finishes")
+
+		-- Error recovery inside stepCommit clears IsAsyncCommitActive instead of wedging forever
+		local errEcon = "EF-CommitErrSafe"
+		local errDB = {}
+		freshNS.DetectActiveEconomy = function() return errEcon end
+		_G.MerchantMasterDB = errDB
+		efDBMod.Init(errDB)
+		local errQueue = {}
+		_G.C_Timer = { After = function(_, fn) errQueue[#errQueue + 1] = fn end }
+		local errReasons = {}
+		local errUnsub = efDBMod.RegisterOnChange(function(ek, r)
+			if ek == errEcon then errReasons[#errReasons + 1] = tostring(r) end
+		end)
+		efDBMod.BeginScanSession(errEcon)
+		efDBMod.IngestBrowseBatch(brBatch, errEcon)
+		efDBMod.FinishBrowseScan(errEcon, false, { async = true })
+		check(efDBMod.IsAsyncCommitActive() == true and #errQueue == 1,
+			"EF-P1/4D4: Error-recovery test starts active async commit")
+		setmetatable(errDB.armoryMinPrices[errEcon], {
+			__newindex = function() error("injected_step_err") end,
+		})
+		local okTick, tickErr = pcall(table.remove(errQueue, 1))
+		errUnsub()
+		check(okTick == true, "EF-P1/4D4: stepCommit absorbs runtime errors safely via pcall: " .. tostring(tickErr))
+		check(efDBMod.IsAsyncCommitActive() == false and #errQueue == 0,
+			"EF-P1/4D4: stepCommit error clears activeAsyncCommit and stops rescheduling")
+		local sawCommitErr = false
+		for i = 1, #errReasons do
+			if errReasons[i] == "commit_error" then sawCommitErr = true end
+		end
+		check(sawCommitErr, "EF-P1/4D4: stepCommit error notifies listeners with reason 'commit_error'")
+
+		-- 4D5. ArmoryDB.PackForSave + Init chunked blob round-trip (eliminates SavedVariables constant table overflow)
+		local pkEcon = "EF-PackBlob"
+		local pkDB = {}
+		local pkSnapPrices, pkSnapHist = {}, {}
+		freshNS.DetectActiveEconomy = function() return pkEcon end
+		_G.MerchantMasterDB = pkDB
+		_G.C_Timer = nil
+		efDBMod.Init(pkDB)
+		pkDB.armoryMinPrices[pkEcon] = {}
+		pkDB.armoryVariantHist[pkEcon] = {}
+		for i = 1, 610 do
+			local k = tostring(10000 + i) .. ":0:" .. tostring(i)
+			local pv = tostring(1000 + i) .. ":1:" .. tostring(efDay)
+			local hv = "v1:" .. tostring(efDay) .. "," .. tostring(1000 + i) .. ",0,0,1,2"
+			pkDB.armoryMinPrices[pkEcon][k] = pv
+			pkDB.armoryVariantHist[pkEcon][k] = hv
+			pkSnapPrices[k] = pv
+			pkSnapHist[k] = hv
+		end
+		local chunks1 = efDBMod.PackForSave(pkDB)
+		check(chunks1 >= 5 and pkDB.armoryMinPrices == nil and pkDB.armoryVariantHist == nil,
+			"EF-P1/4D5: PackForSave strips raw price/hist tables and packs >=5 chunks (got " .. tostring(chunks1) .. ")")
+		check(type(pkDB.armoryMinPricesBlob) == "table" and type(pkDB.armoryMinPricesBlob[pkEcon]) == "table"
+			and #pkDB.armoryMinPricesBlob[pkEcon] >= 2,
+			"EF-P1/4D5: armoryMinPricesBlob has >=2 chunks for 610 entries")
+		check(type(pkDB.armoryVariantHistBlob) == "table" and type(pkDB.armoryVariantHistBlob[pkEcon]) == "table"
+			and #pkDB.armoryVariantHistBlob[pkEcon] >= 3,
+			"EF-P1/4D5: armoryVariantHistBlob has >=3 chunks for 610 entries")
+		local chunks2 = efDBMod.PackForSave(pkDB)
+		check(chunks2 == chunks1 and pkDB.armoryMinPrices == nil and pkDB.armoryVariantHist == nil,
+			"EF-P1/4D5: PackForSave is idempotent across repeated calls")
+		efDBMod.Init(pkDB)
+		check(pkDB.armoryMinPricesBlob == nil and pkDB.armoryVariantHistBlob == nil,
+			"EF-P1/4D5: Init unpacks and clears blob fields")
+		local pkMatch = true
+		for k, pv in pairs(pkSnapPrices) do
+			if pkDB.armoryMinPrices[pkEcon][k] ~= pv or pkDB.armoryVariantHist[pkEcon][k] ~= pkSnapHist[k] then
+				pkMatch = false
+				break
+			end
+		end
+		local pkCur = efDBMod.GetRawPriceCursor(pkEcon)
+		local pkHistSample = efDBMod.GetVariantHistory("10001:0:1", pkEcon)
+		check(pkMatch and pkCur and pkCur.count == 610 and pkHistSample and pkHistSample.latest and pkHistSample.latest.minC == 1001,
+			"EF-P1/4D5: All 610 price and history entries round-trip byte-identically")
+
 		-- 4E. Multi-day cap at 21 segments, PruneStale 14d vs 21d split + 10k O(N) 22-bucket eviction (chunked & sync)
 		local prEcon = "EF-Prune21"
 		freshNS.DetectActiveEconomy = function() return prEcon end

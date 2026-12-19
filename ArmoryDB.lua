@@ -17,8 +17,12 @@ local SESSION_LADDER_LRU_CAP = 512
 local SESSION_LADDER_TTL_SEC = 900
 local REPLICATE_FRAME_BUDGET_MS = 4.0
 local COMMIT_CHUNK_SIZE = 250
+local BROWSE_COMMIT_BUDGET_MS = 6.0
+local BROWSE_COMMIT_CHUNK_SIZE = 1000
 local PRUNE_CHUNK_SIZE = 250
 local PRUNE_DELAY_SEC = 2
+local BLOB_PRICE_CHUNK = 500
+local BLOB_HIST_CHUNK = 250
 
 local EXCLUDED_EQUIPLOCS = {
 	[""] = true,
@@ -160,9 +164,100 @@ local function currentDayNum(tsOverride)
 	return math.floor(ts / 86400)
 end
 
+local function unpackStringMapBlob(blobTbl, destTbl)
+	if type(blobTbl) ~= "table" or type(destTbl) ~= "table" then return end
+	local strFind = string.find
+	local strSub = string.sub
+	for i = 1, #blobTbl do
+		local chunk = blobTbl[i]
+		if type(chunk) == "string" then
+			local len = #chunk
+			local pos = 1
+			while pos <= len do
+				local nl = strFind(chunk, "\n", pos, true)
+				local lineEnd = nl or (len + 1)
+				local eq = strFind(chunk, "=", pos, true)
+				if eq and eq > pos and eq < lineEnd then
+					local k = strSub(chunk, pos, eq - 1)
+					local v = strSub(chunk, eq + 1, lineEnd - 1)
+					if destTbl[k] == nil then
+						destTbl[k] = v
+					end
+				end
+				pos = lineEnd + 1
+			end
+		end
+	end
+end
+
+local function unpackBlobsIntoDB(db)
+	if type(db) ~= "table" then return end
+	local pBlob = tableValue(db.armoryMinPricesBlob)
+	if pBlob then
+		local root = tableValue(db.armoryMinPrices) or {}
+		db.armoryMinPrices = root
+		for econ, chunks in pairs(pBlob) do
+			if type(econ) == "string" and type(chunks) == "table" then
+				local dest = tableValue(root[econ]) or {}
+				root[econ] = dest
+				unpackStringMapBlob(chunks, dest)
+			end
+		end
+		db.armoryMinPricesBlob = nil
+	end
+	local hBlob = tableValue(db.armoryVariantHistBlob)
+	if hBlob then
+		local root = tableValue(db.armoryVariantHist) or {}
+		db.armoryVariantHist = root
+		for econ, chunks in pairs(hBlob) do
+			if type(econ) == "string" and type(chunks) == "table" then
+				local dest = tableValue(root[econ]) or {}
+				root[econ] = dest
+				unpackStringMapBlob(chunks, dest)
+			end
+		end
+		db.armoryVariantHistBlob = nil
+	end
+end
+
+local function packStringMapToBlob(srcTbl, chunkSize)
+	if type(srcTbl) ~= "table" then return nil, nil end
+	local strFind = string.find
+	local tConcat = table.concat
+	local chunks = {}
+	local buf = {}
+	local bLen = 0
+	local rem = {}
+	local hasRem = false
+	for k, v in pairs(srcTbl) do
+		if type(k) == "string" and type(v) == "string" and k ~= ""
+			and not strFind(k, "=", 1, true)
+			and not strFind(k, "\n", 1, true)
+			and not strFind(v, "\n", 1, true) then
+			bLen = bLen + 1
+			buf[bLen] = k .. "=" .. v .. "\n"
+			if bLen >= chunkSize then
+				chunks[#chunks + 1] = tConcat(buf)
+				for i = 1, bLen do buf[i] = nil end
+				bLen = 0
+			end
+		else
+			rem[k] = v
+			hasRem = true
+		end
+	end
+	if bLen > 0 then
+		chunks[#chunks + 1] = tConcat(buf)
+	end
+	return (#chunks > 0) and chunks or nil, hasRem and rem or nil
+end
+
 local function getDB()
 	local db = tableValue(activeDB) or tableValue(_G.MerchantMasterDB)
 	if not db then return nil end
+	if db.armoryMinPricesBlob ~= nil or db.armoryVariantHistBlob ~= nil then
+		unpackBlobsIntoDB(db)
+	end
 	if not tableValue(db.armoryMinPrices) then db.armoryMinPrices = {} end
 	if not tableValue(db.armoryVariantHist) then db.armoryVariantHist = {} end
 	if not tableValue(db.armoryMeta) then db.armoryMeta = {} end
@@ -1210,7 +1305,7 @@ local function cancelAsyncWork()
 	pruneToken = pruneToken + 1
 	pruneActive = {}
 	if abortedEcon then
-		fireOnChange(abortedEcon)
+		fireOnChange(abortedEcon, "commit_cancelled")
 	end
 end
 
@@ -1317,6 +1412,7 @@ function ArmoryDB.BeginScanSession(econKey)
 		minByKey = {},
 		statsByKey = {},
 		startedAt = nowTimestamp(),
+		keyCount = 0,
 	}
 	return true
 end
@@ -1410,7 +1506,10 @@ function ArmoryDB.IngestBrowseBatch(batchRows, econKey)
 					end
 					if session then
 						local prev = session.minByKey[vKey]
-						if not prev or copper < prev then
+						if not prev then
+							session.minByKey[vKey] = copper
+							session.keyCount = (session.keyCount or 0) + 1
+						elseif copper < prev then
 							session.minByKey[vKey] = copper
 						end
 						local st = recordVariantSample(session.statsByKey, vKey, copper, qty, false)
@@ -1828,7 +1927,7 @@ local function commitMinMap(econ, minByKey, isPartial, unresolvedCount, statsByK
 	return written
 end
 
-local function commitMinMapAsync(econ, minByKey, isPartial, sig, unresolvedCount, statsByKey, laddersByKey)
+local function commitMinMapAsync(econ, minByKey, isPartial, sig, unresolvedCount, statsByKey, laddersByKey, isBrowse, totalHint)
 	local unres = math.max(0, math.floor(tonumber(unresolvedCount) or 0))
 	local partial = (isPartial == true) or (unres > 0)
 	local timer = tableValue(_G.C_Timer)
@@ -1848,6 +1947,15 @@ local function commitMinMapAsync(econ, minByKey, isPartial, sig, unresolvedCount
 	local nextSeq = partial and prevSeq or (highSeq + 1)
 	if not partial then meta.highSeq = nextSeq end
 
+	local totalCount = 0
+	if type(totalHint) == "number" and totalHint > 0 then
+		totalCount = math.floor(totalHint)
+	elseif type(minByKey) == "table" then
+		for _ in pairs(minByKey) do
+			totalCount = totalCount + 1
+		end
+	end
+
 	commitToken = commitToken + 1
 	local myCommitToken = commitToken
 	rollbackActiveCommit()
@@ -1857,6 +1965,9 @@ local function commitMinMapAsync(econ, minByKey, isPartial, sig, unresolvedCount
 		hist = hist,
 		nextSeq = nextSeq,
 		partial = partial,
+		isBrowse = (isBrowse == true),
+		doneCount = 0,
+		totalCount = totalCount,
 		prevEntries = (not partial) and {} or nil,
 		prevHistEntries = (not partial) and {} or nil,
 	}
@@ -1870,22 +1981,20 @@ local function commitMinMapAsync(econ, minByKey, isPartial, sig, unresolvedCount
 		ensureLadderEcon(econ)
 	end
 
-	local function stepCommit()
-		if myCommitToken ~= commitToken then return end
-		if inCombat() or resolveEconKey(nil) ~= econ then
-			cancelAsyncWork()
-			return
-		end
+	local function runStepBody()
 		local profStop = _G.debugprofilestop
 		local t0 = (type(profStop) == "function") and profStop() or 0
 		local count = 0
 		local wroteThisTick = 0
+		local chunkCap = (commitRec.isBrowse and (commitRec.totalCount or 0) > BROWSE_COMMIT_CHUNK_SIZE) and BROWSE_COMMIT_CHUNK_SIZE or COMMIT_CHUNK_SIZE
+		local budgetMs = commitRec.isBrowse and BROWSE_COMMIT_BUDGET_MS or (REPLICATE_FRAME_BUDGET_MS - 0.5)
 
 		if phase == "prices" then
-			while minByKey and count < COMMIT_CHUNK_SIZE do
+			while minByKey and count < chunkCap do
 				local vKey, copper = next(minByKey, cursor)
 				cursor = vKey
 				if vKey == nil then
+					commitRec.doneCount = commitRec.totalCount
 					if activeAsyncCommit == commitRec then
 						activeAsyncCommit = nil
 					end
@@ -1898,7 +2007,7 @@ local function commitMinMapAsync(econ, minByKey, isPartial, sig, unresolvedCount
 						break
 					else
 						finalizeCommit(econ, meta, nowTs, partial, nextSeq, unresolvedCount, histMutated, laddersMutated)
-						return
+						return true
 					end
 				end
 				if commitRec and commitRec.prevEntries and commitRec.prevEntries[vKey] == nil then
@@ -1917,9 +2026,12 @@ local function commitMinMapAsync(econ, minByKey, isPartial, sig, unresolvedCount
 					wroteThisTick = wroteThisTick + 1
 				end
 				count = count + 1
-				if type(profStop) == "function" and (profStop() - t0) >= (REPLICATE_FRAME_BUDGET_MS - 0.5) then
+				if type(profStop) == "function" and (profStop() - t0) >= budgetMs then
 					break
 				end
+			end
+			if count > 0 and phase == "prices" then
+				commitRec.doneCount = commitRec.doneCount + count
 			end
 
 			if partial and wroteThisTick > 0 then
@@ -1930,14 +2042,14 @@ local function commitMinMapAsync(econ, minByKey, isPartial, sig, unresolvedCount
 		end
 
 		if phase == "ladders" then
-			if type(profStop) ~= "function" or (profStop() - t0) < (REPLICATE_FRAME_BUDGET_MS - 0.5) then
+			if type(profStop) ~= "function" or (profStop() - t0) < budgetMs then
 				local lCount = 0
-				while laddersByKey and lCount < COMMIT_CHUNK_SIZE do
+				while laddersByKey and lCount < chunkCap do
 					local vKey, acc = next(laddersByKey, ladderCursor)
 					ladderCursor = vKey
 					if vKey == nil then
 						finalizeCommit(econ, meta, nowTs, partial, nextSeq, unresolvedCount, histMutated, laddersMutated)
-						return
+						return true
 					end
 					if acc and acc.rawPrices and #acc.rawPrices > 0 and (acc.totalCount or 0) >= 2 then
 						local capped = partial or (acc.totalCount > SESSION_LADDER_MAX_RUNGS)
@@ -1946,7 +2058,7 @@ local function commitMinMapAsync(econ, minByKey, isPartial, sig, unresolvedCount
 						end
 					end
 					lCount = lCount + 1
-					if type(profStop) == "function" and (profStop() - t0) >= (REPLICATE_FRAME_BUDGET_MS - 0.5) then
+					if type(profStop) == "function" and (profStop() - t0) >= budgetMs then
 						break
 					end
 				end
@@ -1961,8 +2073,29 @@ local function commitMinMapAsync(econ, minByKey, isPartial, sig, unresolvedCount
 				lastReplicateSig = sig
 			end
 			finalizeCommit(econ, meta, nowTs, partial, nextSeq, unresolvedCount, histMutated, laddersMutated)
+			return true
+		end
+
+		return false
+	end
+
+	local function stepCommit()
+		if myCommitToken ~= commitToken then return end
+		if inCombat() or resolveEconKey(nil) ~= econ then
+			cancelAsyncWork()
 			return
 		end
+		local okStep, done = pcall(runStepBody)
+		if not okStep then
+			if myCommitToken == commitToken then
+				commitToken = commitToken + 1
+				rollbackActiveCommit()
+				fireOnChange(econ, "commit_error")
+			end
+			return
+		end
+		if done then return end
+		if myCommitToken ~= commitToken then return end
 
 		local t = tableValue(_G.C_Timer)
 		if t and type(t.After) == "function" then
@@ -1979,6 +2112,20 @@ function ArmoryDB.IsAsyncCommitActive()
 	return activeAsyncCommit ~= nil
 end
 
+function ArmoryDB.GetAsyncCommitProgress()
+	local ac = activeAsyncCommit
+	if not ac then
+		return false, 0, 0, 0, false
+	end
+	local tot = ac.totalCount or 0
+	local done = ac.doneCount or 0
+	local pct = 0
+	if tot > 0 then
+		pct = math.min(99, math.max(0, math.floor((done / tot) * 100 + 0.5)))
+	end
+	return true, pct, done, tot, (ac.isBrowse == true)
+end
+
 function ArmoryDB.FinishBrowseScan(econKey, isPartial, opts)
 	local econ = resolveEconKey(econKey)
 	if not econ then return 0 end
@@ -1986,6 +2133,7 @@ function ArmoryDB.FinishBrowseScan(econKey, isPartial, opts)
 	activeSessions[econ] = nil
 	local minByKey = session and session.minByKey or nil
 	local statsByKey = session and session.statsByKey or nil
+	local totalHint = session and session.keyCount or nil
 	if type(opts) == "table" and opts.async == true and type(minByKey) == "table" then
 		local timer = tableValue(_G.C_Timer)
 		if timer and type(timer.After) == "function" then
@@ -1995,7 +2143,7 @@ function ArmoryDB.FinishBrowseScan(econKey, isPartial, opts)
 				if n > 250 then break end
 			end
 			if n > 250 then
-				commitMinMapAsync(econ, minByKey, isPartial, nil, nil, statsByKey)
+				commitMinMapAsync(econ, minByKey, isPartial, nil, nil, statsByKey, nil, true, totalHint)
 				return 0
 			end
 		end
@@ -2163,6 +2311,9 @@ local function startReplicateDrain()
 	local sampleHash = computeReplicateSampleHash(cah, numItems)
 	local sig = string.format("%s|%d|%d|%s", econ, ahSessionCounter, numItems, sampleHash)
 	if sig == lastReplicateSig then
+		return
+	end
+	if activeAsyncCommit and activeAsyncCommit.isBrowse == true then
 		return
 	end
 
@@ -3968,6 +4119,45 @@ function ArmoryDB.GetWishlist(charKey)
 		end
 	end
 	return out
+end
+
+function ArmoryDB.PackForSave(dbArg)
+	local db = tableValue(dbArg) or tableValue(activeDB) or tableValue(_G.MerchantMasterDB)
+	if not db then return 0 end
+	if activeAsyncCommit ~= nil then
+		commitToken = commitToken + 1
+		rollbackActiveCommit()
+	end
+	if db.armoryMinPricesBlob ~= nil or db.armoryVariantHistBlob ~= nil then
+		unpackBlobsIntoDB(db)
+	end
+	local totalChunks = 0
+	local function packField(srcKey, blobKey, chunkSize)
+		local root = tableValue(db[srcKey])
+		if not root then return end
+		local blobRoot = tableValue(db[blobKey]) or {}
+		local wrote = false
+		for econ, tbl in pairs(root) do
+			if type(econ) == "string" and type(tbl) == "table" then
+				local chunks, rem = packStringMapToBlob(tbl, chunkSize)
+				if chunks then
+					blobRoot[econ] = chunks
+					totalChunks = totalChunks + #chunks
+					wrote = true
+					root[econ] = rem
+				end
+			end
+		end
+		if wrote or next(blobRoot) ~= nil then
+			db[blobKey] = blobRoot
+		end
+		if next(root) == nil then
+			db[srcKey] = nil
+		end
+	end
+	packField("armoryMinPrices", "armoryMinPricesBlob", BLOB_PRICE_CHUNK)
+	packField("armoryVariantHist", "armoryVariantHistBlob", BLOB_HIST_CHUNK)
+	return totalChunks
 end
 
 function ArmoryDB.RegisterOnChange(fn)

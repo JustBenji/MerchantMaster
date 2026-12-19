@@ -33705,6 +33705,19 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 						end
 						return
 					end
+					if reason == "prune" then
+						if deferInvalidate then
+							app._armoryPendingInvalidate = true
+							return
+						end
+						if app.armoryProvider and app.armoryProvider.Invalidate then
+							app.armoryProvider.Invalidate("armory_db")
+						end
+						if not inFinish and panel and panel:IsShown() and app.activeTab == "armory" then
+							scheduleRefresh("armory_db")
+						end
+						return
+					end
 					if deferInvalidate then
 						app._armoryPendingInvalidate = true
 						return
@@ -34372,6 +34385,9 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		end
 		if ns.MarketScan and ns.MarketScan.PackHistoryForSave then
 			ns.MarketScan.PackHistoryForSave(MerchantMasterDB)
+		end
+		if ns.ArmoryDB and ns.ArmoryDB.PackForSave then
+			ns.ArmoryDB.PackForSave(MerchantMasterDB)
 		end
 	elseif event == "SPELL_UPDATE_COOLDOWN" then
 		if not app._minimized and panel:IsShown() and app.scanPlayerCooldowns then

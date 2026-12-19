@@ -347,6 +347,7 @@ function Store.Init()
     liveServiceGroups = {}
     personalEquip.refCache = {}
     personalEquip.dayVers = {}
+    personalEquip.index = nil
     suffixedNameIndex = {}
     Store.suffixedNameIndex = suffixedNameIndex
     DB = _G.MerchantMasterLedgerDB
@@ -367,6 +368,7 @@ function Store.Init()
     DB.schema = 1
     DB.subSchema=2
     for _, k in ipairs({ "days", "roll", "loot", "basis", "basisResetAt", "lastItemPostAt", "lastItemBuyAt", "deOriginPool", "lots", "ownedAuctions", "ret", "pouches", "snaps", "intradaySnaps", "wealth", "wealthBackfill", "seenMail", "stats", "seed", "probe", "dayStats", "itemStats", "craftYieldStats", "archivedRoll", "archivedLoot", "archivedDays", "basisEvents" }) do ensure(DB, k) end
+    DB.personalEquipIndex = nil
     if type(DB.itemMeta) == "table" and DB.itemMeta ~= DB.itemStats then
         for econKey, items in pairs(DB.itemMeta) do
             if type(items) == "table" then
@@ -519,6 +521,7 @@ end
 function Store.PrepareForLogout()
     if not DB or Store.readOnly then return end
     DB.itemMeta = nil
+    DB.personalEquipIndex = nil
     if type(DB.roll) == "table" and DB.roll[Store.ARCHIVE_DAY] == DB.archivedRoll then
         DB.roll[Store.ARCHIVE_DAY] = nil
     end
@@ -2018,10 +2021,10 @@ do
 
     local function ensureIndex()
         if not DB then return nil end
-        local idx = DB.personalEquipIndex
+        local idx = personalEquip.index
         if type(idx) ~= "table" or idx.v ~= 1 then
             idx = { v = 1, days = {}, sigs = {} }
-            DB.personalEquipIndex = idx
+            personalEquip.index = idx
             personalEquip.refCache = {}
         else
             if type(idx.days) ~= "table" then idx.days = {} end
@@ -2034,7 +2037,7 @@ do
         if day == nil then return end
         personalEquip.dayVers[day] = (personalEquip.dayVers[day] or 0) + 1
         personalEquip.refCache[day] = nil
-        local idx = DB and DB.personalEquipIndex
+        local idx = personalEquip.index
         if type(idx) == "table" then
             if type(idx.days) == "table" then idx.days[day] = nil end
             if type(idx.sigs) == "table" then idx.sigs[day] = nil end
@@ -2044,7 +2047,7 @@ do
     function personalEquip.resetAll()
         personalEquip.refCache = {}
         personalEquip.dayVers = {}
-        local idx = DB and DB.personalEquipIndex
+        local idx = personalEquip.index
         if type(idx) == "table" then
             idx.days = {}
             idx.sigs = {}
@@ -2058,7 +2061,7 @@ do
         for day in pairs(personalEquip.dayVers) do
             if day < beforeDay then personalEquip.dayVers[day] = nil end
         end
-        local idx = DB and DB.personalEquipIndex
+        local idx = personalEquip.index
         if type(idx) == "table" then
             if type(idx.days) == "table" then
                 for day in pairs(idx.days) do
@@ -2444,7 +2447,7 @@ do
     end
 
     function Store.GetPersonalEquipDaySigs()
-        local idx = DB and DB.personalEquipIndex
+        local idx = personalEquip.index
         return (type(idx) == "table" and type(idx.sigs) == "table") and idx.sigs or nil
     end
 

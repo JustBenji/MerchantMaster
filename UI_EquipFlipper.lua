@@ -337,6 +337,8 @@ S.debounceToken = 0
 S.debouncePending = false
 S.isBuilding = false
 S.rebuildAfterBuild = false
+S.busyWatchToken = 0
+S.busyWatchPending = false
 S._lastScanBtnSig = nil
 S._lastScanPillSig = nil
 S._activeBuildSig = nil
@@ -1145,6 +1147,14 @@ function H.runEquipmentScanClick()
 		H.showToast("An Auction House scan is already running.", "info")
 		H.syncScanControls(mSt)
 		return false, "busy"
+	end
+	if ns.ArmoryDB and type(ns.ArmoryDB.IsAsyncCommitActive) == "function" then
+		local okC, committing = pcall(ns.ArmoryDB.IsAsyncCommitActive)
+		if okC and committing == true then
+			H.showToast("Saving previous Equipment AH scan results...", "info")
+			H.syncScanControls(mSt)
+			return false, "committing"
+		end
 	end
 	local ctx = S.latest or S.host or {}
 	local fn = ctx.startArmoryScan or (S.host and S.host.startArmoryScan)
@@ -3734,48 +3744,121 @@ end
 -- UI State Synchronization, KPI Updates, Cold-Start Banner & Theme Painting
 ---------------------------------------------------------------------------------------------------
 
-function H.isScanOrCommitBusy()
-	if ns.MarketScan and type(ns.MarketScan.GetState) == "function" then
-		local ok, mSt = pcall(ns.MarketScan.GetState)
-		if ok and type(mSt) == "table" and mSt.active == true then
-			return true
-		end
-	end
-	if ns.ArmoryDB and type(ns.ArmoryDB.IsAsyncCommitActive) == "function" then
-		local okC, committing = pcall(ns.ArmoryDB.IsAsyncCommitActive)
-		if okC and committing == true then
-			return true
-		end
-	end
-	return false
-end
-
-function H.syncScanControls(marketState)
-	local v = S.view
-	if not v then return end
+function H.getBusyScanCommitState(marketState)
 	local st = marketState
 	if type(st) ~= "table" and ns.MarketScan and type(ns.MarketScan.GetState) == "function" then
 		local ok, res = pcall(ns.MarketScan.GetState)
 		if ok and type(res) == "table" then st = res end
 	end
 	local isScanning = (type(st) == "table" and st.active == true)
+	local scanPct = isScanning and (H.safeNum(st.progressPct, 0) or 0) or 0
+	local isCommitting = false
+	local commitPct = 0
+	local adb = ns.ArmoryDB
+	if type(adb) == "table" and type(adb.IsAsyncCommitActive) == "function" then
+		local okC, committing = pcall(adb.IsAsyncCommitActive)
+		if okC and committing == true then
+			isCommitting = true
+			if type(adb.GetAsyncCommitProgress) == "function" then
+				local okP, progActive, pct = pcall(adb.GetAsyncCommitProgress)
+				if okP and progActive == true then
+					commitPct = H.safeNum(pct, 0) or 0
+				end
+			end
+		end
+	end
+	return isScanning, isCommitting, scanPct, commitPct
+end
+
+function H.isScanOrCommitBusy()
+	local isScanning, isCommitting = H.getBusyScanCommitState()
+	return isScanning or isCommitting
+end
+
+function H.formatBusyPendingText(isScanning, isCommitting, commitPct, hasDataset)
+	if isScanning then
+		return hasDataset and "Updating..." or "Updating after AH scan completes..."
+	end
+	if isCommitting then
+		if commitPct and commitPct > 0 then
+			return format("Saving scan results... %d%%", floor(commitPct))
+		end
+		return "Saving scan results..."
+	end
+	return "Updating..."
+end
+
+function H.cancelBusyWatch()
+	S.busyWatchToken = S.busyWatchToken + 1
+	S.busyWatchPending = false
+end
+
+function H.scheduleBusyWatch()
+	if S.busyWatchPending or not S.view or not H.shown(S.view) then return end
+	local afterFn = _G.C_Timer and _G.C_Timer.After
+	if type(afterFn) ~= "function" then return end
+	S.busyWatchToken = S.busyWatchToken + 1
+	local myWatch = S.busyWatchToken
+	S.busyWatchPending = true
+	local inSyncSchedule = false
+	local function tick()
+		if myWatch ~= S.busyWatchToken then return end
+		if not S.view or not H.shown(S.view) then
+			S.busyWatchPending = false
+			return
+		end
+		local isScanning, isCommitting, _, commitPct = H.getBusyScanCommitState()
+		if isScanning or isCommitting then
+			H.syncScanControls()
+			H.setPendingStatus(H.formatBusyPendingText(isScanning, isCommitting, commitPct, S.dataset ~= nil))
+			if inSyncSchedule then
+				S.busyWatchPending = false
+				return
+			end
+			inSyncSchedule = true
+			afterFn(0.20, tick)
+			inSyncSchedule = false
+			return
+		end
+		S.busyWatchPending = false
+		if S.dirty and not S.isBuilding then
+			H.refreshDataAndRender()
+		else
+			H.syncScanControls()
+		end
+	end
+	inSyncSchedule = true
+	afterFn(0.20, tick)
+	inSyncSchedule = false
+end
+
+function H.syncScanControls(marketState)
+	local v = S.view
+	if not v then return end
+	local isScanning, isCommitting, scanPct, commitPct = H.getBusyScanCommitState(marketState)
+	local isBusy = isScanning or isCommitting
 	if v.scanBtn then
 		local btnTxt
 		if isScanning then
-			local pct = H.safeNum(st.progressPct, nil)
-			if pct and pct > 0 then
-				btnTxt = format("Scanning %d%%...", floor(pct))
+			if scanPct > 0 then
+				btnTxt = format("Scanning %d%%...", floor(scanPct))
 			else
 				btnTxt = "Scanning AH..."
+			end
+		elseif isCommitting then
+			if commitPct > 0 then
+				btnTxt = format("Saving %d%%...", floor(commitPct))
+			else
+				btnTxt = "Saving Scan..."
 			end
 		else
 			btnTxt = "Scan Equipment AH"
 		end
-		local btnSig = tostring(isScanning) .. "|" .. btnTxt
+		local btnSig = tostring(isBusy) .. "|" .. btnTxt
 		if S._lastScanBtnSig ~= btnSig then
 			S._lastScanBtnSig = btnSig
 			H.setBtnText(v.scanBtn, btnTxt)
-			H.styleScanButton(v.scanBtn, isScanning, H.getPalette())
+			H.styleScanButton(v.scanBtn, isBusy, H.getPalette())
 		end
 	end
 	if v.scanAgePill and type(v.scanAgePill.SetVariant) == "function" then
@@ -3785,9 +3868,26 @@ function H.syncScanControls(marketState)
 			ageTxt = "Scan: " .. H.formatAge(ds.scanAgeSec)
 			var = (ds.scanAgeSec and ds.scanAgeSec <= 3600) and "positive"
 				or ((ds.scanAgeSec and ds.scanAgeSec <= 86400) and "info" or "warning")
+		elseif isCommitting then
+			var = "info"
+			ageTxt = (commitPct > 0) and format("Saving %d%%", floor(commitPct)) or "Saving..."
 		else
-			var = "neutral"
-			ageTxt = "No Scan"
+			local adb = ns.ArmoryDB
+			local okM, meta = false, nil
+			if type(adb) == "table" and type(adb.GetScanMetaLight) == "function" then
+				okM, meta = pcall(adb.GetScanMetaLight, H.resolveEconKey())
+			end
+			local metaTs = (okM and type(meta) == "table") and H.safeNum(meta.lastScanAt, 0) or 0
+			if metaTs > 0 then
+				local nowFn = _G.time
+				local now = (type(nowFn) == "function") and (H.safeNum(nowFn(), 0) or 0) or 0
+				local ageSec = (now > 0 and now >= metaTs) and (now - metaTs) or 0
+				ageTxt = "Scan: " .. H.formatAge(ageSec)
+				var = (ageSec <= 3600) and "positive" or ((ageSec <= 86400) and "info" or "warning")
+			else
+				var = "neutral"
+				ageTxt = "No Scan"
+			end
 		end
 		local pillSig = tostring(var) .. "|" .. tostring(ageTxt)
 		if S._lastScanPillSig ~= pillSig then
@@ -4226,6 +4326,10 @@ function H.resortActiveSubView()
 	local v = S.view
 	if not v then return end
 	if not S.dataset then
+		if S.isBuilding or H.isScanOrCommitBusy() then
+			H.syncFilterControls()
+			return
+		end
 		H.renderActiveSubView()
 		return
 	end
@@ -4383,6 +4487,9 @@ function H.setPendingStatus(msg)
 	end
 	if S.dataset == nil and S.subView ~= "tests" then
 		local tbl = S.tables[S.subView]
+		if S.subView == "overview" and tbl and tbl._cachedRows and #tbl._cachedRows > 0 and type(tbl.setRows) == "function" then
+			tbl.setRows({})
+		end
 		if tbl and tbl.emptyFs and tbl.emptyFs.SetText then
 			tbl.emptyFs:SetText(text)
 			if tbl.emptyFs.Show then tbl.emptyFs:Show() end
@@ -4431,9 +4538,16 @@ function H.applyBuiltDataset(ds)
 				afterFn(0.50, function()
 					if myDeb ~= S.debounceToken then return end
 					S.debouncePending = false
-					if not S.view or not H.shown(S.view) or H.isScanOrCommitBusy() then
+					if not S.view or not H.shown(S.view) then
 						S.dirty = true
+						return
+					end
+					if H.isScanOrCommitBusy() then
+						S.dirty = true
+						local isScanning, isCommitting, _, commitPct = H.getBusyScanCommitState()
 						H.syncScanControls()
+						H.setPendingStatus(H.formatBusyPendingText(isScanning, isCommitting, commitPct, S.dataset ~= nil))
+						H.scheduleBusyWatch()
 						return
 					end
 					H.refreshDataAndRender()
@@ -4454,7 +4568,14 @@ function H.makeBuildSig(econ)
 	if type(adb) == "table" and type(adb.GetLastScanTime) == "function" then
 		local okT, ts = pcall(adb.GetLastScanTime, econ)
 		if okT and type(ts) == "number" then scannedAt = ts end
-	elseif db and type(db.ahPrices) == "table" and type(db.ahPrices[econ]) == "table" then
+	end
+	if scannedAt == 0 and type(adb) == "table" and type(adb.GetScanMetaLight) == "function" then
+		local okM, meta = pcall(adb.GetScanMetaLight, econ)
+		if okM and type(meta) == "table" and type(meta.lastScanAt) == "number" and meta.lastScanAt > 0 then
+			scannedAt = meta.lastScanAt
+		end
+	end
+	if scannedAt == 0 and db and type(db.ahPrices) == "table" and type(db.ahPrices[econ]) == "table" then
 		scannedAt = db.ahPrices[econ]._scannedAt or 0
 	end
 	return tostring(econ or "") .. "|" .. tostring(db) .. "|" .. tostring(scannedAt)
@@ -4477,14 +4598,14 @@ function H.refreshDataAndRender(opts)
 	local forceSync = (type(opts) == "table" and opts.forceSync == true)
 	if not forceSync and H.isScanOrCommitBusy() then
 		S.dirty = true
+		local isScanning, isCommitting, _, commitPct = H.getBusyScanCommitState()
 		H.syncScanControls()
-		if S.dataset == nil then
-			H.setPendingStatus("Updating after AH scan completes...")
-		else
-			H.setPendingStatus("Updating...")
-		end
+		H.setPendingStatus(H.formatBusyPendingText(isScanning, isCommitting, commitPct, S.dataset ~= nil))
+		H.scheduleBusyWatch()
 		return
 	end
+	H.cancelBusyWatch()
+	H.syncScanControls()
 
 	local econ = H.resolveEconKey()
 	H.ensureCancelListener()
@@ -4605,8 +4726,8 @@ function EFUI.NeedsRefresh()
 end
 
 function EFUI.Invalidate(reason)
-	local isSoftBg = (reason == "item_prices" or reason == "armory_db")
-	local isBgRefresh = isSoftBg or (reason == "prices" or reason == "snapshot")
+	local isSoftBg = (reason == "item_prices" or reason == "armory_db" or reason == "prices" or reason == "snapshot" or reason == "ah_scan")
+	local isBgRefresh = isSoftBg
 	if S.isBuilding and S.dataset == nil and isBgRefresh and S.view and H.shown(S.view) and not H.isScanOrCommitBusy() then
 		S.dirty = true
 		S.rebuildAfterBuild = true
@@ -4615,6 +4736,10 @@ function EFUI.Invalidate(reason)
 			eng.InvalidateCacheOnly()
 		end
 		return
+	end
+	local busyNow = H.isScanOrCommitBusy() and S.view ~= nil and H.shown(S.view)
+	if not busyNow then
+		H.cancelBusyWatch()
 	end
 	S.buildToken = S.buildToken + 1
 	S.debounceToken = S.debounceToken + 1
@@ -4626,7 +4751,12 @@ function EFUI.Invalidate(reason)
 	if not isSoftBg then
 		S.dataset = nil
 	end
-	if S.dataset == nil then
+	if busyNow then
+		local isScanning, isCommitting, _, commitPct = H.getBusyScanCommitState()
+		H.syncScanControls()
+		H.setPendingStatus(H.formatBusyPendingText(isScanning, isCommitting, commitPct, S.dataset ~= nil))
+		H.scheduleBusyWatch()
+	elseif S.dataset == nil then
 		H.restoreTableEmptyTexts()
 	end
 	local eng = H.getEngine()
@@ -4642,8 +4772,14 @@ end
 function EFUI.OnScanStateChanged(marketState)
 	if S.view and H.shown(S.view) then
 		H.syncScanControls(marketState)
-		if type(marketState) == "table" and marketState.active == false and S.dirty and not S.isBuilding and not H.isScanOrCommitBusy() then
-			H.refreshDataAndRender()
+		if type(marketState) == "table" and marketState.active == false and S.dirty and not S.isBuilding then
+			if not H.isScanOrCommitBusy() then
+				H.refreshDataAndRender()
+			else
+				local isScanning, isCommitting, _, commitPct = H.getBusyScanCommitState(marketState)
+				H.setPendingStatus(H.formatBusyPendingText(isScanning, isCommitting, commitPct, S.dataset ~= nil))
+				H.scheduleBusyWatch()
+			end
 		end
 	end
 end
@@ -4693,9 +4829,9 @@ function EFUI.SetSubView(subViewKey)
 			H.maybeAutoReconcile(H.resolveEconKey())
 		end
 		if not S.dataset then
+			H.syncSubViewContainers(S.view)
+			H.syncFilterControls()
 			if S.isBuilding then
-				H.syncSubViewContainers(S.view)
-				H.syncFilterControls()
 				H.setPendingStatus("Indexing Equipment Flipper...")
 			else
 				H.refreshDataAndRender()
@@ -4715,7 +4851,11 @@ function EFUI.SetOverviewGroupBy(groupByKey)
 	S.groupBy = groupByKey
 	H.savePrefs()
 	if S.view and S.subView == "overview" then
-		H.renderActiveSubView()
+		if not S.dataset and (S.isBuilding or H.isScanOrCommitBusy()) then
+			H.syncFilterControls()
+		else
+			H.renderActiveSubView()
+		end
 	elseif S.view then
 		H.syncFilterControls()
 	end
@@ -5031,7 +5171,10 @@ function EFUI.Refresh(ctx)
 		S._justRefreshedOnShow = false
 		if H.isScanOrCommitBusy() then
 			S.dirty = true
+			local isScanning, isCommitting, _, commitPct = H.getBusyScanCommitState()
 			H.syncScanControls()
+			H.setPendingStatus(H.formatBusyPendingText(isScanning, isCommitting, commitPct, S.dataset ~= nil))
+			H.scheduleBusyWatch()
 			return
 		end
 		if S.isBuilding and S.dataset == nil then
@@ -5053,7 +5196,10 @@ function EFUI.Refresh(ctx)
 				end
 				if H.isScanOrCommitBusy() then
 					S.dirty = true
+					local isScanning, isCommitting, _, commitPct = H.getBusyScanCommitState()
 					H.syncScanControls()
+					H.setPendingStatus(H.formatBusyPendingText(isScanning, isCommitting, commitPct, S.dataset ~= nil))
+					H.scheduleBusyWatch()
 					return
 				end
 				H.refreshDataAndRender()
@@ -5213,6 +5359,7 @@ function EFUI.Create(parent, ctx)
 
 	v:SetScript("OnHide", function()
 		unregisterLiveEvents()
+		H.cancelBusyWatch()
 		if S.isBuilding or S.debouncePending then
 			S.dirty = true
 		end

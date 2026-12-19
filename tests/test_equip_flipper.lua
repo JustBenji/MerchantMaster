@@ -2701,18 +2701,26 @@ do
 			scanActive = false
 			EFUI.OnScanStateChanged({ active = false })
 
-			-- 11D-ext4: overviewTable.emptyFs shows pending status while ArmoryDB.IsAsyncCommitActive() == true, then clears & populates when commit finishes
+			-- 11D-ext4: overviewTable.emptyFs distinguishes committing vs scanning, prevents placeholder rows, and populates on completion
 			local view11D = EFUI.GetView()
 			local ovTbl = EFUI._test.overviewTable
 			check(view11D and ovTbl and ovTbl.emptyFs, "G11D-ext4: overviewTable exposes emptyFs")
 			EFE.Invalidate()
 			EFUI.Invalidate()
 			commitActive = true
+			scanActive = false
 			EFUI.SetSubView("overview")
 			EFUI.Refresh(app.buildEquipFlipperContext({ econInfo = makeEconInfo(econ), reason = "manual" }))
-			eq(ovTbl.emptyFs:GetText(), "Updating after AH scan completes...", "G11D-ext4: overview emptyFs displays busy commit message while dataset is nil")
+			eq(ovTbl.emptyFs:GetText(), "Saving scan results...", "G11D-ext4: overview emptyFs displays commit message during async commit")
+			eq(EFUI._test.scanBtn:GetText(), "Saving Scan...", "G11D-ext4: scanBtn reflects active async commit instead of idle Scan button")
+			eq(ovTbl._cachedRows and #ovTbl._cachedRows or 0, 0, "G11D-ext4: overview has no zeroed rows under emptyFs during busy state")
 			eq(ovTbl.emptyFs:IsShown(), true, "G11D-ext4: overview emptyFs is shown while waiting for commit")
 			commitActive = false
+			scanActive = true
+			EFUI.Refresh(app.buildEquipFlipperContext({ econInfo = makeEconInfo(econ), reason = "manual" }))
+			eq(ovTbl.emptyFs:GetText(), "Updating after AH scan completes...", "G11D-ext4: overview emptyFs displays scan message while scan is active")
+			eq(EFUI._test.scanBtn:GetText(), "Scanning 35%...", "G11D-ext4: scanBtn shows active scan percentage while scan is active")
+			scanActive = false
 			EFUI.OnScanStateChanged({ active = false })
 			check(st.dataset ~= nil and st.dirty == false, "G11D-ext4: Dataset populates once async commit completes")
 			check((ovTbl._cachedRows and #ovTbl._cachedRows or 0) > 0, "G11D-ext4: Overview table populates after commit finishes")
@@ -2809,7 +2817,108 @@ do
 			EFE.Invalidate()
 			EFUI.Invalidate()
 			EFUI.Refresh(app.buildEquipFlipperContext({ econInfo = makeEconInfo(econ), reason = "manual" }))
-			eq(st.dirty, false, "G11D-ext9: Restored clean dataset before G11E")
+			eq(st.dirty, false, "G11D-ext9: Restored clean dataset before G11D-ext10")
+
+			-- 11D-ext10: Self-recovery busy watchdog + group switch guard during commit + OnHide cancel
+			local prevGetProg10 = ArmoryDB.GetAsyncCommitProgress
+			local commitPct10 = 48
+			ArmoryDB.GetAsyncCommitProgress = function()
+				return commitActive, commitPct10, commitPct10, 100, true
+			end
+			local watchQueue10 = {}
+			_G.C_Timer = {
+				After = function(delay, fn)
+					watchQueue10[#watchQueue10 + 1] = { delay = delay, fn = fn }
+				end,
+			}
+			EFE.Invalidate()
+			EFUI.Invalidate()
+			commitActive = true
+			scanActive = false
+			EFUI.SetSubView("overview")
+			EFUI.Refresh(app.buildEquipFlipperContext({ econInfo = makeEconInfo(econ), reason = "manual" }))
+			eq(ovTbl.emptyFs:GetText(), "Saving scan results... 48%", "G11D-ext10: emptyFs shows live commit percentage")
+			eq(EFUI._test.scanBtn:GetText(), "Saving 48%...", "G11D-ext10: scanBtn shows live commit percentage")
+			check(#watchQueue10 == 1 and math.abs((watchQueue10[1].delay or 0) - 0.20) < 0.01,
+				"G11D-ext10: Busy watchdog scheduled at 0.20s")
+			-- Switching overview grouping mid-commit must not stamp empty 0-row table behind emptyFs
+			EFUI.SetOverviewGroupBy("categories")
+			eq(ovTbl._cachedRows and #ovTbl._cachedRows or 0, 0, "G11D-ext10: SetOverviewGroupBy keeps overview empty while commit busy")
+			EFUI.SetOverviewGroupBy("brackets")
+			-- Watchdog updates progress while still committing
+			commitPct10 = 80
+			table.remove(watchQueue10, 1).fn()
+			eq(ovTbl.emptyFs:GetText(), "Saving scan results... 80%", "G11D-ext10: Watchdog tick updates commit progress to 80%")
+			check(#watchQueue10 == 1, "G11D-ext10: Watchdog reschedules while commit remains active")
+			-- Commit finishes without external OnScanStateChanged / RegisterOnChange -> watchdog self-recovers
+			commitActive = false
+			table.remove(watchQueue10, 1).fn()
+			check(st.dataset ~= nil and st.dirty == false and (ovTbl._cachedRows and #ovTbl._cachedRows or 0) > 0,
+				"G11D-ext10: Watchdog auto-rebuilds dataset cleanly after commit finishes")
+			eq(ovTbl.emptyFs:IsShown(), false, "G11D-ext10: emptyFs hides after watchdog rebuild")
+			eq(EFUI._test.scanBtn:GetText(), "Scan Equipment AH", "G11D-ext10: scanBtn returns to Scan Equipment AH after rebuild")
+			-- Verify OnHide cancels pending busy-watch timer
+			EFE.Invalidate()
+			EFUI.Invalidate()
+			watchQueue10 = {}
+			commitActive = true
+			EFUI.Refresh(app.buildEquipFlipperContext({ econInfo = makeEconInfo(econ), reason = "manual" }))
+			check(#watchQueue10 == 1, "G11D-ext10: Watchdog armed before OnHide")
+			local pendingWatchCb = table.remove(watchQueue10, 1).fn
+			view11D:Hide()
+			commitActive = false
+			pendingWatchCb()
+			eq(st.dataset, nil, "G11D-ext10: OnHide cancels queued busy-watch callback")
+			view11D:Show()
+			_G.C_Timer = prevTimer
+			ArmoryDB.GetAsyncCommitProgress = prevGetProg10
+			EFUI.Refresh(app.buildEquipFlipperContext({ econInfo = makeEconInfo(econ), reason = "manual" }))
+			eq(st.dirty, false, "G11D-ext10: Restored clean dataset before G11E")
+
+			-- 11D-ext11: Invalidate('armory_db') mid-commit keeps watchdog alive & Store keeps personalEquipIndex in memory only
+			local watchQueue11 = {}
+			local prevGetProg11 = ArmoryDB.GetAsyncCommitProgress
+			ArmoryDB.GetAsyncCommitProgress = function()
+				return commitActive, 55, 55, 100, true
+			end
+			_G.C_Timer = {
+				After = function(delay, fn)
+					watchQueue11[#watchQueue11 + 1] = { delay = delay, fn = fn }
+				end,
+			}
+			EFE.Invalidate()
+			EFUI.Invalidate()
+			commitActive = true
+			scanActive = false
+			EFUI.Refresh(app.buildEquipFlipperContext({ econInfo = makeEconInfo(econ), reason = "manual" }))
+			eq(#watchQueue11, 1, "G11D-ext11: Watchdog armed during active commit")
+			local watchCb11 = table.remove(watchQueue11, 1).fn
+			-- Background Invalidate('armory_db') mid-commit MUST NOT cancel watchdog or reset emptyFs
+			EFUI.Invalidate("armory_db")
+			eq(ovTbl.emptyFs:GetText(), "Saving scan results... 55%", "G11D-ext11: Invalidate('armory_db') preserves saving status while commit is busy")
+			commitActive = false
+			watchCb11()
+			check(st.dataset ~= nil and st.dirty == false and ovTbl.emptyFs:IsShown() == false,
+				"G11D-ext11: Existing watchdog survives mid-commit Invalidate('armory_db') and rebuilds cleanly")
+			eq(EFUI._test.scanBtn:GetText(), "Scan Equipment AH", "G11D-ext11: scanBtn resets immediately after watchdog rebuild")
+			ArmoryDB.GetAsyncCommitProgress = prevGetProg11
+			_G.C_Timer = prevTimer
+
+			-- Verify Store keeps personalEquipIndex in memory only (never persisted to MerchantMasterLedgerDB)
+			local prevLedger11 = _G.MerchantMasterLedgerDB
+			_G.MerchantMasterLedgerDB = {}
+			Store.Init()
+			local day11 = Store.DayKey(ts)
+			Store.Append({ char = charKey, econ = econ, type = "AH_POST", itemID = 10504, qty = 1, unit = 300000, total = -1000, time = ts, extra = { name = "Test Helm" } })
+			local seen11 = 0
+			Store.IterPersonalEquip(day11, day11, function(_, rows) seen11 = seen11 + (type(rows) == "table" and #rows or 0) end)
+			check(seen11 >= 1, "G11D-ext11: Store.IterPersonalEquip returns in-memory rows (" .. tostring(seen11) .. ")")
+			eq(_G.MerchantMasterLedgerDB.personalEquipIndex, nil, "G11D-ext11: Store never persists personalEquipIndex into SavedVariables")
+			_G.MerchantMasterLedgerDB.personalEquipIndex = { legacy = true }
+			Store.PrepareForLogout()
+			eq(_G.MerchantMasterLedgerDB.personalEquipIndex, nil, "G11D-ext11: Store.PrepareForLogout clears legacy personalEquipIndex")
+			_G.MerchantMasterLedgerDB = prevLedger11
+			Store.Init()
 
 			-- 11E. In-place GET_ITEM_INFO_RECEIVED hydration ("db2" -> "live" with 0 BuildDataset calls) + Tier 3 "est" & depositUnknown
 			local view = EFUI.GetView()
