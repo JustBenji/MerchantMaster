@@ -1371,6 +1371,9 @@ end
 
 local function isPlaceholderEconKey(k)
 	if not readable(k) or type(k) ~= "string" or k == "" then return true end
+	if k == "auto" or k == "tsm_alt" or k == "region" then return true end
+	if ns.ECONOMY_BY_KEY and ns.ECONOMY_BY_KEY[k] then return false end
+	if type(ns.snapshotRaw) == "table" and ns.snapshotRaw[k] ~= nil then return false end
 	local low = k:lower()
 	return low == "auto" or low == "tsm_alt" or low == "region"
 end
@@ -3570,27 +3573,54 @@ function ns.Pricing.GetItemHeatStrip24h(itemID, econOverride)
 			end
 		end
 		local avgP = (#vals > 0) and math.floor((sumP / #vals) + 0.5) or base.avgPrice
+		local medP = base.medianPrice
+		local mdStrip = ns.MarketDefense
+		local stripNorm = nil
+		if #vals > 0 and mdStrip and type(mdStrip.NormalizeSeriesInto) == "function" then
+			stripNorm = ns.Pricing._heatNormOut
+			if not stripNorm then
+				stripNorm = {}
+				ns.Pricing._heatNormOut = stripNorm
+			end
+			mdStrip.NormalizeSeriesInto(stripNorm, vals, #vals, false, false)
+			if stripNorm.bodyMid and stripNorm.bodyMid > 0 then
+				medP = stripNorm.bodyMid
+			end
+			if (stripNorm.upperWicks or 0) > 0 or (stripNorm.lowerWicks or 0) > 0 then
+				local loF = stripNorm.lowerFence or 1
+				local hiF = stripNorm.upperFence or math.huge
+				local winSum = 0
+				for i = 1, #vals do
+					local vi = vals[i]
+					if vi < loF then vi = loF elseif vi > hiF then vi = hiF end
+					winSum = winSum + vi
+				end
+				avgP = math.floor((winSum / #vals) + 0.5)
+			end
+		elseif #vals > 0 then
+			table.sort(vals)
+			if #vals % 2 == 1 then
+				medP = vals[(#vals + 1) / 2]
+			else
+				local mid = #vals / 2
+				medP = math.floor(math.sqrt(vals[mid] * vals[mid + 1]) + 0.5)
+			end
+		end
 		local cvPct = 0
 		if #vals > 1 and avgP and avgP > 0 then
+			local loF = (stripNorm and ((stripNorm.upperWicks or 0) > 0 or (stripNorm.lowerWicks or 0) > 0)) and (stripNorm.lowerFence or 1) or nil
+			local hiF = (stripNorm and ((stripNorm.upperWicks or 0) > 0 or (stripNorm.lowerWicks or 0) > 0)) and (stripNorm.upperFence or math.huge) or nil
 			local sumSq = 0
 			for i = 1, #vals do
-				local d = vals[i] - avgP
+				local vi = vals[i]
+				if loF and vi < loF then vi = loF elseif hiF and vi > hiF then vi = hiF end
+				local d = vi - avgP
 				sumSq = sumSq + d * d
 			end
 			local stdDev = math.sqrt(sumSq / #vals)
 			cvPct = math.floor((stdDev / avgP) * 100 + 0.5)
 		elseif #vals == 0 then
 			cvPct = base.cvPct or 0
-		end
-		local medP = base.medianPrice
-		if #vals > 0 then
-			table.sort(vals)
-			if #vals % 2 == 1 then
-				medP = vals[(#vals + 1) / 2]
-			else
-				local mid = #vals / 2
-				medP = math.floor((vals[mid] + vals[mid + 1]) / 2 + 0.5)
-			end
 		end
 		local bestBuy = nil
 		if minH ~= nil then
@@ -3774,24 +3804,52 @@ local function finalizeHeatmapGrid(cells, meta, id, resolvedKey, liveUpdatedAt)
 	local overallAuc = math.floor((sumAucW / totalW) + 0.5)
 	if overallAuc ~= overallQty then anyStacked = true end
 
+	local mdHeat = ns.MarketDefense
+	local hmNorm = nil
+	local medianPrice
+	if mdHeat and type(mdHeat.NormalizeSeriesInto) == "function" then
+		hmNorm = ns.Pricing._heatNormOut
+		if not hmNorm then
+			hmNorm = {}
+			ns.Pricing._heatNormOut = hmNorm
+		end
+		mdHeat.NormalizeSeriesInto(hmNorm, allPrices, populatedCount, false, false)
+		medianPrice = hmNorm.bodyMid or allPrices[1]
+		if ((hmNorm.upperWicks or 0) > 0 or (hmNorm.lowerWicks or 0) > 0) and totalW > 0 then
+			local loF = hmNorm.lowerFence or 1
+			local hiF = hmNorm.upperFence or math.huge
+			local winSumW = 0
+			for i = 1, populatedCount do
+				local pi = allPrices[i]
+				if pi < loF then pi = loF elseif pi > hiF then pi = hiF end
+				winSumW = winSumW + pi * allWeights[i]
+			end
+			overallAvg = math.floor((winSumW / totalW) + 0.5)
+		end
+	else
+		table.sort(allPrices)
+		if populatedCount % 2 == 1 then
+			medianPrice = allPrices[(populatedCount + 1) / 2]
+		else
+			local mid = populatedCount / 2
+			medianPrice = math.floor(math.sqrt(allPrices[mid] * allPrices[mid + 1]) + 0.5)
+		end
+	end
+
 	local cvPct = 0
 	if populatedCount > 1 and overallAvg > 0 and totalW > 0 then
+		local hasWicks = (hmNorm ~= nil and ((hmNorm.upperWicks or 0) > 0 or (hmNorm.lowerWicks or 0) > 0))
+		local loF = hasWicks and (hmNorm.lowerFence or 1) or nil
+		local hiF = hasWicks and (hmNorm.upperFence or math.huge) or nil
 		local sumSqW = 0
 		for i = 1, populatedCount do
-			local d = allPrices[i] - overallAvg
+			local pi = allPrices[i]
+			if loF and pi < loF then pi = loF elseif hiF and pi > hiF then pi = hiF end
+			local d = pi - overallAvg
 			sumSqW = sumSqW + allWeights[i] * d * d
 		end
 		local stdDev = math.sqrt(sumSqW / totalW)
 		cvPct = math.floor((stdDev / overallAvg) * 100 + 0.5)
-	end
-
-	table.sort(allPrices)
-	local medianPrice
-	if populatedCount % 2 == 1 then
-		medianPrice = allPrices[(populatedCount + 1) / 2]
-	else
-		local mid = populatedCount / 2
-		medianPrice = math.floor((allPrices[mid] + allPrices[mid + 1]) / 2 + 0.5)
 	end
 
 	local bestBuy = nil
@@ -5013,6 +5071,9 @@ function ns.GetItemMarketValue7d(itemID, econOverride)
 end
 
 do
+	local PRIOR_DAILY_BUF = {}
+	local PRIOR_DAILY_OUT = {}
+
 	local function computePriorDailyMedianAnchor(itemID, ek)
 		local db = ns.GetDB()
 		local dailyRoot = readable(db) and type(db) == "table" and readable(db.ahDaily) and type(db.ahDaily) == "table" and db.ahDaily or nil
@@ -5030,23 +5091,43 @@ do
 		local nowTs = (type(time) == "function" and time()) or (type(os) == "table" and type(os.time) == "function" and os.time()) or 0
 		local curDay = (type(nowTs) == "number" and nowTs > 0) and math.floor(nowTs / 86400) or 0
 		if curDay <= 0 then return nil, nil end
-		local prices = {}
+		local n = 0
 		for i = 1, #buckets do
 			local b = buckets[i]
 			if type(b) == "table" and type(b.d) == "number" and b.d < curDay then
-				local p = finiteNumber(b.lastP)
+				local p = finiteNumber(b.medP)
+				if not p or p <= 0 then p = finiteNumber(b.lastP) end
 				if not p or p <= 0 then p = finiteNumber(b.price) end
 				if not p or p <= 0 then p = finiteNumber(b.obsP) end
 				if p and p > 0 then
-					prices[#prices + 1] = math.floor(p + 0.5)
+					n = n + 1
+					PRIOR_DAILY_BUF[n] = math.floor(p + 0.5)
 				end
 			end
 		end
-		if #prices == 0 then return nil, nil end
-		table.sort(prices)
-		local n = #prices
-		local mid = math.floor(n / 2)
-		local med = ((n % 2) == 1) and prices[mid + 1] or math.floor((prices[mid] + prices[mid + 1]) * 0.5 + 0.5)
+		if n == 0 then return nil, nil end
+		local md = ns.MarketDefense
+		if md and type(md.NormalizeSeriesInto) == "function" then
+			local norm = md.NormalizeSeriesInto(PRIOR_DAILY_OUT, PRIOR_DAILY_BUF, n, false, true)
+			if norm and norm > 0 then
+				return norm, "Local AH History"
+			end
+		end
+		-- Fallback insertion sort + conservative lower-median on even n
+		for i = 2, n do
+			local key = PRIOR_DAILY_BUF[i]
+			local j = i - 1
+			while j >= 1 and PRIOR_DAILY_BUF[j] > key do
+				PRIOR_DAILY_BUF[j + 1] = PRIOR_DAILY_BUF[j]
+				j = j - 1
+			end
+			PRIOR_DAILY_BUF[j + 1] = key
+		end
+		local med = ((n % 2) == 1)
+			and PRIOR_DAILY_BUF[(n + 1) / 2]
+			or ((PRIOR_DAILY_BUF[n / 2 + 1] > PRIOR_DAILY_BUF[n / 2] * 2.5)
+				and PRIOR_DAILY_BUF[n / 2]
+				or math.floor(math.sqrt(PRIOR_DAILY_BUF[n / 2] * PRIOR_DAILY_BUF[n / 2 + 1]) + 0.5))
 		return med, "Local AH History"
 	end
 
@@ -5299,6 +5380,354 @@ function ns.GetLastKnownAHPrice(itemID, econOverride)
 	return p, src
 end
 
+-- Zero-alloc normalized body reference price (Track C / Conflict M3 compliant).
+-- Uses Hist7d prior completed UTC days + snapRec.historical + prior-day ahDaily via ns.MarketDefense.
+-- NEVER uses raw ahPrices / minBuyout, and NEVER uses snapRec.marketValue alone as an upward spike cap.
+-- Excludes base-ID snapshots for random-suffix BoEs (isRandomSuffixBoE).
+do
+	local BODY_H7_BUF = {}
+	local BODY_DAILY_BUF = {}
+	local BODY_ANCHOR_BUF = {}
+	local BODY_NORM_OUT = {}
+
+	local function resolveBodyEconKey(econOverride)
+		local ov = normalizeEconOverrideArg(econOverride)
+		local activeEcon = (type(ns.DetectActiveEconomy) == "function") and ns.DetectActiveEconomy() or nil
+		if ov then
+			local targetKey = canonicalizeSnapshotEconKey(ov)
+			local isActive = false
+			if type(activeEcon) == "string" and activeEcon ~= "" then
+				isActive = (targetKey == activeEcon) or (targetKey:lower() == activeEcon:lower())
+			end
+			return targetKey, isActive
+		end
+		local ec = ns._evalCache
+		local db = ns.GetDB and ns.GetDB()
+		local rawSelKey = (db and db.economy) or "auto"
+		if isPlaceholderEconKey(rawSelKey) then
+			rawSelKey = "auto"
+		end
+		if ec and ec.econInfo and ec.econInfo._rawSelKey == rawSelKey then
+			local ek = ec.econInfo.effectiveKey
+			if not isPlaceholderEconKey(ek) then
+				return canonicalizeSnapshotEconKey(ek), ec.econInfo.isActive == true
+			end
+		end
+		if rawSelKey == "auto" then
+			if not isPlaceholderEconKey(activeEcon) then
+				return canonicalizeSnapshotEconKey(activeEcon), true
+			end
+		else
+			local targetKey = canonicalizeSnapshotEconKey(rawSelKey)
+			if not isPlaceholderEconKey(targetKey) then
+				local isActive = (type(activeEcon) == "string" and activeEcon ~= "")
+					and ((targetKey == activeEcon) or (targetKey:lower() == activeEcon:lower())) or false
+				return targetKey, isActive
+			end
+		end
+		local fallback = (type(ns.ResolveEconKey) == "function" and ns.ResolveEconKey()) or resolveEconKeyCore()
+		return fallback, true
+	end
+
+	local function extractLinkItemAndSuffix(link)
+		if not readable(link) or type(link) ~= "string" or link == "" then return nil, 0 end
+		local idStr = link:match("item:(%d+)")
+		local id = idStr and validItemID(tonumber(idStr)) or nil
+		local suf = 0
+		local ad = ns.ArmoryData
+		if type(ad) == "table" and type(ad.ResolveSuffixFromLink) == "function" then
+			local okS, _, _, linkSuf = pcall(ad.ResolveSuffixFromLink, link)
+			local nsuf = okS and finiteNumber(linkSuf) or nil
+			if nsuf and nsuf ~= 0 then suf = math.floor(nsuf) end
+		else
+			local rawSuf = link:match("item:%d+:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:([%-]?%d+)")
+			if rawSuf then
+				local nsuf = tonumber(rawSuf)
+				if nsuf and nsuf ~= 0 then suf = math.floor(nsuf) end
+			end
+		end
+		return id, suf
+	end
+
+	-- Supports both:
+	--   ns.Pricing.GetNormalizedBodyPrice(itemKeyOrID, opts)
+	--   ns.Pricing.GetNormalizedBodyPrice(itemID, econKey, opts)
+	-- Returns 5 flat scalars (0 table allocs): bodyCopper, lowerFence, upperFence, source, sampleCount
+	function ns.Pricing.GetNormalizedBodyPrice(itemKeyOrID, econOrOpts, maybeOpts)
+		if not readable(itemKeyOrID) then return nil, nil, nil, nil, 0 end
+		local itemID, itemLink, itemLevel, suffixID = nil, nil, 0, 0
+		local keyRandSuf = false
+		local tArg = type(itemKeyOrID)
+		if tArg == "number" then
+			itemID = validItemID(itemKeyOrID)
+		elseif tArg == "table" then
+			itemID = validItemID(itemKeyOrID.itemID)
+			if readable(itemKeyOrID.itemLink) and type(itemKeyOrID.itemLink) == "string" then
+				itemLink = itemKeyOrID.itemLink
+			end
+			itemLevel = finiteNumber(itemKeyOrID.itemLevel) or 0
+			suffixID = finiteNumber(itemKeyOrID.itemSuffix) or finiteNumber(itemKeyOrID.suffixID) or 0
+			if itemKeyOrID.isRandomSuffixBoE == true then keyRandSuf = true end
+		elseif tArg == "string" then
+			itemLink = itemKeyOrID
+			itemID, suffixID = extractLinkItemAndSuffix(itemLink)
+		end
+
+		local econOverride, opts = nil, nil
+		if readable(econOrOpts) and type(econOrOpts) == "table" then
+			opts = econOrOpts
+			econOverride = opts.econKey or opts.econOverride
+		else
+			econOverride = econOrOpts
+			opts = (readable(maybeOpts) and type(maybeOpts) == "table") and maybeOpts or nil
+		end
+
+		if opts then
+			if (not itemLink or itemLink == "") and readable(opts.itemLink) and type(opts.itemLink) == "string" then
+				itemLink = opts.itemLink
+			end
+			if itemLevel <= 0 and finiteNumber(opts.itemLevel) then
+				itemLevel = opts.itemLevel
+			end
+			if suffixID == 0 then
+				local osuf = finiteNumber(opts.suffixID) or finiteNumber(opts.itemSuffix)
+				if osuf and osuf ~= 0 then suffixID = math.floor(osuf) end
+			end
+		end
+		if suffixID == 0 and itemLink and itemLink ~= "" then
+			local lID, lSuf = extractLinkItemAndSuffix(itemLink)
+			if not itemID then itemID = lID end
+			if lSuf ~= 0 then suffixID = lSuf end
+		end
+		if not itemID then return nil, nil, nil, nil, 0 end
+
+		local isRandomSuffixBoE = keyRandSuf
+			or (opts ~= nil and opts.isRandomSuffixBoE == true)
+			or (suffixID ~= 0)
+		local ek, isActiveEcon = resolveBodyEconKey(econOverride)
+		if not ek or ek == "" then return nil, nil, nil, nil, 0 end
+
+		-- Random-suffix BoEs MUST NEVER fall back to base-itemID pooled snapshots or ahDaily
+		if isRandomSuffixBoE then
+			local efe = ns.EquipFlipperEngine
+			if type(efe) == "table" then
+				if type(efe.GetCachedVariantRow) == "function" and itemLink and itemLink ~= "" then
+					local okR, row = pcall(efe.GetCachedVariantRow, ek, itemLink, itemLevel)
+					if okR and readable(row) and type(row) == "table"
+						and row.isBasePrior ~= true and row.isSuffixBlind ~= true
+						and row.tier ~= "T4" and row.priceTier ~= 4 then
+						local cand = finiteNumber(row.fairClearPrice)
+						if not cand or cand <= 0 then cand = finiteNumber(row.targetEvalPrice) end
+						if cand and cand > 0 then
+							local p = math.max(1, math.floor(cand + 0.5))
+							local sc = math.max(1, math.floor(finiteNumber(row.histDays) or finiteNumber(row.sampleCount) or 1))
+							return p, math.max(1, math.floor(p * 0.75 + 0.5)), math.floor(p * 2.0 + 0.5), "ef_variant", sc
+						end
+					end
+				end
+				if type(efe.GetCachedPersonalRecord) == "function" and suffixID ~= 0 then
+					local okP, pRec = pcall(efe.GetCachedPersonalRecord, ek, itemID, suffixID)
+					if okP and readable(pRec) and type(pRec) == "table" then
+						local sc = finiteNumber(pRec.soldCount) or 0
+						local mg = finiteNumber(pRec.medianGross)
+						if sc >= 2 and mg and mg > 0 then
+							local p = math.max(1, math.floor(mg + 0.5))
+							return p, math.max(1, math.floor(p * 0.75 + 0.5)), math.floor(p * 2.0 + 0.5), "ef_personal", math.floor(sc)
+						end
+					end
+				end
+			end
+			return nil, nil, nil, nil, 0
+		end
+
+		local md = ns.MarketDefense
+		local isEquip = (opts ~= nil and opts.isEquip == true)
+		local consAsk = (opts ~= nil and opts.conservativeAsk == true)
+		local nAnc = 0
+		local srcTag = nil
+		local totalSamples = 0
+		local fenceLo, fenceHi = nil, nil
+		local h7Count = 0
+
+		local nowTs = (type(time) == "function" and finiteNumber(time()))
+			or (type(os) == "table" and type(os.time) == "function" and finiteNumber(os.time()))
+			or 0
+		local curDay = (nowTs > 0) and math.floor(nowTs / 86400) or 0
+
+		-- Anchor 1: Snapshot Hist7d strictly prior completed UTC days (< refDay)
+		if type(ns.Pricing.GetItemSnapshotHist7d) == "function" then
+			local h7 = ns.Pricing.GetItemSnapshotHist7d(itemID, ek)
+			if readable(h7) and type(h7) == "table" and readable(h7.prices) and type(h7.prices) == "table" then
+				local startDay = finiteNumber(h7.startDay)
+				if startDay then
+					local refTs = finiteNumber(h7.updatedAt)
+					if not refTs or refTs <= 0 then refTs = nowTs end
+					local refDay = (refTs > 0) and math.floor(refTs / 86400) or 0
+					local sd = math.floor(startDay)
+					local prices = h7.prices
+					local nH7 = 0
+					for d = sd, sd + 7 do
+						if refDay <= 0 or d < refDay then
+							local pv = finiteNumber(prices[d])
+							if pv and pv > 0 then
+								nH7 = nH7 + 1
+								BODY_H7_BUF[nH7] = math.floor(pv + 0.5)
+							end
+						end
+					end
+					if nH7 > 0 and md and type(md.NormalizeSeriesInto) == "function" then
+						local normH7 = md.NormalizeSeriesInto(BODY_NORM_OUT, BODY_H7_BUF, nH7, isEquip, consAsk)
+						if normH7 and normH7 > 0 then
+							nAnc = nAnc + 1
+							BODY_ANCHOR_BUF[nAnc] = normH7
+							srcTag = "hist7d"
+							h7Count = nH7
+							totalSamples = totalSamples + nH7
+							if nH7 >= 3 then
+								fenceLo = BODY_NORM_OUT.lowerFence
+								fenceHi = BODY_NORM_OUT.upperFence
+							end
+						end
+					end
+				end
+			end
+		end
+
+		-- Anchor 2: snapRec.historical (NEVER snapRec.minBuyout, NEVER snapRec.marketValue here!)
+		local snapRec = nil
+		if type(ns.QueryLocalSnapshot) == "function" then
+			local _, sr = ns.QueryLocalSnapshot(itemID, ek)
+			if readable(sr) and type(sr) == "table" then
+				snapRec = sr
+			end
+		end
+		local snapHist = snapRec and finiteNumber(snapRec.historical) or nil
+		if snapHist and snapHist > 0 then
+			nAnc = nAnc + 1
+			BODY_ANCHOR_BUF[nAnc] = math.max(1, math.floor(snapHist + 0.5))
+			srcTag = srcTag and "multi" or "snap_hist"
+			totalSamples = totalSamples + 1
+		elseif isActiveEcon and type(ns.IsTSMAvailable) == "function" and ns.IsTSMAvailable()
+			and type(ns.QueryTSMMarketBundle) == "function" then
+			local bundle = ns.QueryTSMMarketBundle(itemID)
+			local tsmHist = (readable(bundle) and type(bundle) == "table") and finiteNumber(bundle.historical) or nil
+			if tsmHist and tsmHist > 0 then
+				nAnc = nAnc + 1
+				BODY_ANCHOR_BUF[nAnc] = math.max(1, math.floor(tsmHist + 0.5))
+				srcTag = srcTag and "multi" or "tsm_hist"
+				totalSamples = totalSamples + 1
+			end
+		end
+
+		-- Anchor 3: Prior-day local ahDaily (strictly d < curDay) normalized via MarketDefense
+		local db = ns.GetDB()
+		local dailyRoot = readable(db) and type(db) == "table" and readable(db.ahDaily) and type(db.ahDaily) == "table" and db.ahDaily or nil
+		local econDaily = dailyRoot and readable(dailyRoot[ek]) and type(dailyRoot[ek]) == "table" and dailyRoot[ek] or nil
+		local rawDaily = econDaily and econDaily[itemID]
+		if rawDaily ~= nil and curDay > 0 then
+			local buckets = nil
+			if readable(rawDaily) and type(rawDaily) == "table" then
+				buckets = rawDaily
+			elseif ns.MarketScan and type(ns.MarketScan.ReadDaily) == "function" then
+				local okR, read = pcall(ns.MarketScan.ReadDaily, rawDaily)
+				if okR and readable(read) and type(read) == "table" then buckets = read end
+			end
+			if buckets and #buckets > 0 then
+				local nD = 0
+				for i = 1, #buckets do
+					local b = buckets[i]
+					if readable(b) and type(b) == "table" then
+						local bd = finiteNumber(b.d)
+						if bd and bd < curDay then
+							local p = finiteNumber(b.medP)
+							if not p or p <= 0 then p = finiteNumber(b.lastP) end
+							if not p or p <= 0 then p = finiteNumber(b.price) end
+							if not p or p <= 0 then p = finiteNumber(b.obsP) end
+							if p and p > 0 then
+								nD = nD + 1
+								BODY_DAILY_BUF[nD] = math.floor(p + 0.5)
+							end
+						end
+					end
+				end
+				if (nD >= 2 or (nD == 1 and nAnc == 0)) and md and type(md.NormalizeSeriesInto) == "function" then
+					local normD = md.NormalizeSeriesInto(BODY_NORM_OUT, BODY_DAILY_BUF, nD, isEquip, consAsk)
+					if normD and normD > 0 then
+						nAnc = nAnc + 1
+						BODY_ANCHOR_BUF[nAnc] = normD
+						srcTag = srcTag and "multi" or "ah_daily"
+						totalSamples = totalSamples + nD
+						if h7Count < 3 and nD >= 3 then
+							fenceLo = BODY_NORM_OUT.lowerFence
+							fenceHi = BODY_NORM_OUT.upperFence
+						end
+					end
+				end
+			end
+		end
+
+		if nAnc >= 1 then
+			local body
+			if nAnc == 1 then
+				body = BODY_ANCHOR_BUF[1]
+			elseif md and type(md.NormalizeSeriesInto) == "function" then
+				-- conservativeAsk=true resists single poisoned source when combining 2..3 anchors
+				body = md.NormalizeSeriesInto(BODY_NORM_OUT, BODY_ANCHOR_BUF, nAnc, isEquip, true)
+			else
+				body = BODY_ANCHOR_BUF[1]
+			end
+			if body and body > 0 then
+				local loF = (fenceLo and fenceLo > 0 and fenceLo <= body) and fenceLo or math.max(1, math.floor(body * 0.75 + 0.5))
+				local hiF = (fenceHi and fenceHi >= body) and fenceHi or math.max(body, math.floor(body * 2.0 + 0.5))
+				return body, loF, hiF, srcTag, totalSamples
+			end
+		end
+
+		-- Fallback 4: DEPTH Q_eff body floor (zero-alloc read-only raw tiers)
+		local hasDepth = false
+		if type(ns.Pricing.GetItemSnapshotDepthRaw) == "function" then
+			local tiers = ns.Pricing.GetItemSnapshotDepthRaw(itemID, ek)
+			if readable(tiers) and type(tiers) == "table" and #tiers > 0 then
+				hasDepth = true
+				if md and type(md.EvalDepthBodyFloor) == "function" then
+					local bf, qEff = md.EvalDepthBodyFloor(tiers, #tiers)
+					if bf and bf > 0 and (qEff or 0) >= 2 then
+						local p = math.max(1, math.floor(bf + 0.5))
+						return p, math.max(1, math.floor(p * 0.75 + 0.5)), math.floor(p * 2.0 + 0.5), "depth_floor", #tiers
+					end
+				end
+			end
+		end
+
+		-- Fallback 5: 30d personal AH_SELL realized average (totSold >= 2)
+		local store = (type(ns.Analytics) == "table" and type(ns.Analytics.Store) == "table" and ns.Analytics.Store)
+			or (type(_G.MerchantMasterAnalytics) == "table" and type(_G.MerchantMasterAnalytics.Store) == "table" and _G.MerchantMasterAnalytics.Store)
+			or (type(ns.AnalyticsStore) == "table" and ns.AnalyticsStore)
+			or nil
+		if store and type(store.GetRecentAHSellAvg) == "function" then
+			local okA, avgC, totSold = pcall(store.GetRecentAHSellAvg, ek, itemID, 30)
+			local nAvg = okA and finiteNumber(avgC) or nil
+			local nSold = okA and (finiteNumber(totSold) or 0) or 0
+			if nAvg and nAvg > 0 and nSold >= 2 then
+				local p = math.max(1, math.floor(nAvg + 0.5))
+				return p, math.max(1, math.floor(p * 0.75 + 0.5)), math.floor(p * 2.0 + 0.5), "personal_avg", math.floor(nSold)
+			end
+		end
+
+		-- Fallback 6 (Conflict M3): Secondary downward-lowball floor ONLY when DEPTH is absent
+		-- and caller explicitly opts in via allowMarketValueFloor=true (upperFence=nil -> never an upward cap!).
+		if (not hasDepth) and opts ~= nil and opts.allowMarketValueFloor == true and snapRec then
+			local mv = finiteNumber(snapRec.marketValue)
+			if mv and mv > 0 then
+				local p = math.max(1, math.floor(mv + 0.5))
+				return p, math.max(1, math.floor(p * 0.75 + 0.5)), nil, "snap_mv_floor", 1
+			end
+		end
+
+		return nil, nil, nil, nil, 0
+	end
+end
+
 function ns.ResolveOutputSaleValuation(itemID, listed, sellable, craftCost, applyAHCut, outlierPrices, econOverride)
 	if not sellable or not validItemID(itemID) then
 		return {
@@ -5364,8 +5793,32 @@ function ns.ResolveOutputSaleValuation(itemID, listed, sellable, craftCost, appl
 			end
 		end
 	elseif rawAH and rawAH > 0 then
-		unitAH = rawAH
-		local netSale = applyAHCut and math.floor(rawAH * ahNetMult + 0.5) or rawAH
+		local effAH = rawAH
+		local effSrc = rawSrc
+		if ns.Pricing and type(ns.Pricing.GetNormalizedBodyPrice) == "function" then
+			local bodyP = ns.Pricing.GetNormalizedBodyPrice(itemID, econKey)
+			if bodyP and bodyP > 0 then
+				if listed ~= nil and listed > 0 and listed <= 2 and effAH <= bodyP * 0.75
+					and ns.MarketDefense and type(ns.MarketDefense.EvalDepthBodyFloor) == "function"
+					and type(ns.Pricing.GetItemSnapshotDepthRaw) == "function" then
+					local tiers = ns.Pricing.GetItemSnapshotDepthRaw(itemID, econKey)
+					if tiers and #tiers >= 2 then
+						local bf, _, isLow = ns.MarketDefense.EvalDepthBodyFloor(tiers, #tiers)
+						if isLow and bf and bf > effAH then
+							effAH = bf
+						end
+					end
+				end
+				if (listed == nil or (listed > 0 and listed <= 3)) and effAH > bodyP * 1.5 then
+					local capP = math.max(1, math.floor(bodyP * 1.5 + 0.5))
+					if capP < effAH then
+						effAH = capP
+					end
+				end
+			end
+		end
+		unitAH = effAH
+		local netSale = applyAHCut and math.floor(effAH * ahNetMult + 0.5) or effAH
 		if vendorSell > 0 and netSale < vendorSell then
 			ahValue = vendorSell
 			ahSource = "Vendor"
@@ -5375,8 +5828,8 @@ function ns.ResolveOutputSaleValuation(itemID, listed, sellable, craftCost, appl
 				if craftCost > 0 then marginPct = (profit / craftCost) * 100 end
 			end
 		else
-			ahValue = rawAH
-			ahSource = rawSrc
+			ahValue = effAH
+			ahSource = effSrc
 			if craftCost ~= nil then
 				profit = netSale - craftCost
 				if craftCost > 0 then marginPct = (profit / craftCost) * 100 end
@@ -6208,13 +6661,27 @@ end
 local function computeConservativeAnchor(itemID, econOverride)
 	local econ = resolveEconomyForPricing(econOverride)
 	if not econ or not econ.effectiveKey then return nil, nil end
+	local bodyP, _, _, bodySrc = nil, nil, nil, nil
+	if ns.Pricing and type(ns.Pricing.GetNormalizedBodyPrice) == "function" then
+		bodyP, _, _, bodySrc = ns.Pricing.GetNormalizedBodyPrice(itemID, econ.effectiveKey)
+	end
 	local _, snapRec = ns.QueryLocalSnapshot(itemID, econ.effectiveKey)
 	if snapRec then
 		if type(snapRec.marketValue) == "number" and snapRec.marketValue > 0 then
+			-- Conflict M3: reject snapRec.marketValue when co-poisoned >= 2x normalized body
+			if bodyP and bodyP > 0 and snapRec.marketValue >= bodyP * 2.0 then
+				return bodyP, (bodySrc == "snap_hist" and "Snapshot Historical" or "Normalized Body")
+			end
 			return math.floor(snapRec.marketValue + 0.5), "Snapshot Market"
 		elseif type(snapRec.historical) == "number" and snapRec.historical > 0 then
+			if bodyP and bodyP > 0 and bodyP < snapRec.historical then
+				return bodyP, (bodySrc == "snap_hist" and "Snapshot Historical" or "Normalized Body")
+			end
 			return math.floor(snapRec.historical + 0.5), "Snapshot Historical"
 		end
+	end
+	if bodyP and bodyP > 0 then
+		return bodyP, "Normalized Body"
 	end
 	return nil, nil
 end

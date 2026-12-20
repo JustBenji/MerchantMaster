@@ -81,11 +81,11 @@ do
 	check(type(ArmoryData.IsLoaded) == "function" and ArmoryData.IsLoaded() == false,
 		"G1: Zero login decode: ArmoryData.IsLoaded() == false at boot before opening Equipment Flipper")
 
-	-- 1B. Exact 73 TOC files and load order right after Data_DisenchantMeta.lua and UI_Sniper.lua
+	-- 1B. Exact TOC file count matching catalog_counts.lua and load order right after Data_DisenchantMeta.lua and UI_Sniper.lua
 	check(type(ns.BoECatalog) == "table" and ns.BoECatalog.IsLoaded() == false,
 		"G1: Zero login decode: BoECatalog.IsLoaded() == false at boot before opening Equipment Flipper")
-	eq(#host.tocFiles, 73, "G1: MerchantMaster.toc lists exactly 73 Lua files")
-	eq(host.COUNTS.tocFiles, 73, "G1: catalog_counts.tocFiles == 73")
+	eq(#host.tocFiles, host.COUNTS.tocFiles, "G1: MerchantMaster.toc matches catalog_counts.tocFiles")
+	check(host.COUNTS.tocFiles >= 74, "G1: catalog_counts.tocFiles >= 74")
 	local tocIdx = {}
 	for i, fname in ipairs(host.tocFiles) do
 		tocIdx[fname] = i

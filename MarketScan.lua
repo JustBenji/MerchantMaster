@@ -3531,35 +3531,62 @@ local function recordOrderBookLots(itemID, lots, whole, economy, complete, marke
 		local writePrice = newPrice
 		local writeQty = totalQty
 		local writeAbsent = (totalQty == 0)
+		local skipPoisonWrite = false
+		local shieldPromoted = false
 		if totalQty == 0 and mQty > 0 then
 			local mMin = safeNumber(marketMinPrice)
 			writePrice = (mMin and mMin > 0) and math.max(1, math.floor(mMin + 0.5)) or nil
 			writeQty = math.floor(mQty)
 			writeAbsent = false
-		end
-		changed = type(prev) ~= "table" or prev.price ~= writePrice or prev.qty ~= writeQty or prev.absent ~= writeAbsent
-			or prev.itemWide ~= itemWide or not prev.at or stamp - prev.at > 1800 or stamp < prev.at
-		if not changed and ns.QueryLocalSnapshot then
-			local _, srec = ns.QueryLocalSnapshot(itemID, activeEcon)
-			local snapAt = srec and safeNumber(srec.updatedAt) or 0
-			if snapAt > 0 and prev and safeNumber(prev.at) and prev.at <= snapAt and stamp > snapAt then
-				changed = true
+		elseif writePrice and writePrice > 0 then
+			local bodyP = (ns.Pricing and type(ns.Pricing.GetNormalizedBodyPrice) == "function")
+				and ns.Pricing.GetNormalizedBodyPrice(itemID, activeEcon) or nil
+			if #merged >= 2 and ns.MarketDefense and type(ns.MarketDefense.EvalDepthBodyFloor) == "function" then
+				local lotOpts = bagScan._lotDepthOpts
+				if not lotOpts then
+					lotOpts = {}
+					bagScan._lotDepthOpts = lotOpts
+				end
+				lotOpts.refHistC = (bodyP and bodyP > 0) and bodyP or nil
+				local bf, _, isLow = ns.MarketDefense.EvalDepthBodyFloor(merged, #merged, lotOpts)
+				if isLow and bf and bf > 0 then
+					if not (bodyP and bodyP > 0 and bf >= bodyP * 2.0) then
+						writePrice = math.floor(bf + 0.5)
+						shieldPromoted = (writePrice ~= newPrice)
+					end
+				end
+			elseif #merged == 1 and (merged[1].qty or 1) == 1 and mQty <= 1 and not (prev and prev.price == writePrice) then
+				if bodyP and bodyP > 0 and (writePrice >= bodyP * 2.0 or writePrice <= bodyP * 0.75) then
+					skipPoisonWrite = true
+				end
 			end
 		end
-		ahTbl[itemID] = {
-			price = writePrice,
-			lastPrice = writePrice or prevLast,
-			lastAt = writePrice and stamp or prevLastAt,
-			qty = writeQty,
-			absent = writeAbsent,
-			at = stamp,
-			itemWide = itemWide,
-		}
-		-- A truncated result set cannot establish that supply disappeared.
-		-- A base-key search cannot measure the supply of other known item variants.
-		if itemWide then
-			if marketQty == nil then marketQty, marketMinPrice = writeQty, writePrice end
-			recordHistorySnapshot(activeEcon, itemID, marketMinPrice or 0, marketQty, stamp)
+		if not skipPoisonWrite then
+			changed = type(prev) ~= "table" or prev.price ~= writePrice or prev.qty ~= writeQty or prev.absent ~= writeAbsent
+				or prev.itemWide ~= itemWide or not prev.at or stamp - prev.at > 1800 or stamp < prev.at
+			if not changed and ns.QueryLocalSnapshot then
+				local _, srec = ns.QueryLocalSnapshot(itemID, activeEcon)
+				local snapAt = srec and safeNumber(srec.updatedAt) or 0
+				if snapAt > 0 and prev and safeNumber(prev.at) and prev.at <= snapAt and stamp > snapAt then
+					changed = true
+				end
+			end
+			ahTbl[itemID] = {
+				price = writePrice,
+				lastPrice = writePrice or prevLast,
+				lastAt = writePrice and stamp or prevLastAt,
+				qty = writeQty,
+				absent = writeAbsent,
+				at = stamp,
+				itemWide = itemWide,
+			}
+			-- A truncated result set cannot establish that supply disappeared.
+			-- A base-key search cannot measure the supply of other known item variants.
+			if itemWide then
+				if marketQty == nil then marketQty, marketMinPrice = writeQty, writePrice end
+				local histPrice = (shieldPromoted and writePrice and writePrice > 0) and writePrice or (marketMinPrice or 0)
+				recordHistorySnapshot(activeEcon, itemID, histPrice, marketQty, stamp)
+			end
 		end
 		local front = merged[1]
 		recordFrontTier(activeEcon, itemID, newPrice, front and front.qty or 0, front and front.minRemain, stamp, itemWide)
@@ -14660,31 +14687,311 @@ do
 	end
 	OrderFlow.IsExclusivelyOwnRow = isExclusivelyOwnRow
 
+	-- Hoisted zero-allocation scratch tables & shield helpers packed onto OrderFlow._sh (+0 active locals)
+	OrderFlow._sh = {
+		bodyOpts = {},
+		shieldOpts = {},
+		costOpts = { channel = "ah" },
+	}
+
+	function OrderFlow._sh.isShieldedPricingState(st)
+		return st == "lowball_wick"
+			or st == "lowball_wick_solo"
+			or st == "upward_spike"
+			or st == "sandwich_clamped"
+			or st == "self_lowball"
+	end
+
+	function OrderFlow._sh.isSellItemRandomSuffixBoE(item)
+		if not tableValue(item) then return false, 0, false end
+		local isEquip = OrderFlow.IsSellItemEquipment(item)
+		if not isEquip then return false, 0, false end
+		local suffixID = math.floor(safeNumber(item.suffixID, true) or 0)
+		local ad = tableValue(ns.ArmoryData)
+		if suffixID == 0 and readable(item.itemLink) and type(item.itemLink) == "string" and item.itemLink ~= "" then
+			if ad and type(ad.ResolveSuffixFromLink) == "function" then
+				local okS, _, _, linkSuf = pcall(ad.ResolveSuffixFromLink, item.itemLink)
+				local nsuf = okS and safeNumber(linkSuf, true) or nil
+				if nsuf and nsuf ~= 0 then suffixID = math.floor(nsuf) end
+			else
+				local rawSuf = item.itemLink:match("item:%d+:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:([%-]?%d+)")
+				if rawSuf then
+					local nsuf = tonumber(rawSuf)
+					if nsuf and nsuf ~= 0 then suffixID = math.floor(nsuf) end
+				end
+			end
+		end
+		if suffixID ~= 0 then
+			return true, suffixID, true
+		end
+		local itemID = math.floor(safeNumber(item.itemID) or 0)
+		local dynFlags = nil
+		if itemID > 0 and ad then
+			if type(ad.GetSellPriceIfLoaded) == "function" then
+				local okD, _, df = pcall(ad.GetSellPriceIfLoaded, itemID)
+				if okD and safeNumber(df) then dynFlags = safeNumber(df) end
+			end
+			if dynFlags == nil and type(ad.GetItem) == "function"
+				and (type(ad.IsLoaded) ~= "function" or ad.IsLoaded() == true) then
+				local okI, rec = pcall(ad.GetItem, itemID)
+				if okI and tableValue(rec) then
+					dynFlags = safeNumber(rec.dynFlags) or 0
+				end
+			end
+			if dynFlags == nil and type(ad.GetItemSuffixPool) == "function" then
+				local okP, pool = pcall(ad.GetItemSuffixPool, itemID)
+				if okP and tableValue(pool) and next(pool) ~= nil then
+					dynFlags = 1
+				end
+			end
+		end
+		return ((dynFlags or 0) > 0), suffixID, true
+	end
+
+	function OrderFlow._sh.resolveSellCutRateFast(econKey, isVendor)
+		if isVendor then return 0 end
+		local cutRate = (type(ns.GetDynamicAHCut) == "function" and safeNumber(ns.GetDynamicAHCut(econKey))) or 0.05
+		if cutRate < 0 or cutRate >= 1 then cutRate = 0.05 end
+		return cutRate
+	end
+
+	-- Zero-alloc steady-state cached scalar cost basis resolver for hot Sell Tab calls
+	function OrderFlow._sh.resolveCachedSellCostScalars(item, econKey, cutRate)
+		if not tableValue(item) or not item.itemID or item.itemID <= 0 then
+			return 0, false, true, false, 0
+		end
+		local store = (tableValue(ns.Analytics) and tableValue(ns.Analytics.Store)) or nil
+		local accVer = (store and (store.accountingVersion or store.version)) or 0
+		local priceRev = ns.priceCacheEpoch or 0
+		local recRev = ns.recipeStateEpoch or 0
+		local spRev = (tableValue(ns.StockPortfolioModel) and ns.StockPortfolioModel._mutationRev) or 0
+		local fnRef = ns.GetItemCostBasis
+		local chan = item.channel or "ah"
+		local manCost = item.costBasis
+		if item._scFn == fnRef and item._scID == item.itemID and item._scAcc == accVer
+			and item._scPr == priceRev and item._scRec == recRev and item._scSp == spRev
+			and item._scCut == cutRate and item._scManual == manCost
+			and item._scChan == chan and item._scLink == item.itemLink
+			and item._scEcon == econKey then
+			return item._scUnit or 0, item._scIsLoot == true, item._scIsZero == true,
+				item._scIsShared == true, item._scBE or 0
+		end
+		local unitCost, isLoot, isZero = 0, false, true
+		if type(fnRef) == "function" then
+			local cOpts = OrderFlow._sh.costOpts
+			cOpts.channel = chan
+			local okC, rawU, kind = pcall(fnRef, item.itemID, econKey, cOpts)
+			local nu = okC and safeNumber(rawU) or nil
+			if nu and nu >= 0 then
+				unitCost = math.floor(nu + 0.5)
+				isLoot = (kind == "loot")
+				isZero = (unitCost == 0)
+			end
+		end
+		if isZero and (not isLoot) and safeNumber(manCost) and manCost > 0 then
+			unitCost = math.floor(manCost + 0.5)
+			isZero = false
+		end
+		local isShared = OrderFlow._sh.isSellItemRandomSuffixBoE(item)
+		local costBE = 0
+		if unitCost > 0 and (not isLoot) and (not isZero) then
+			if ns.MarketDefense and type(ns.MarketDefense.ComputeBreakEvenCopper) == "function" then
+				costBE = ns.MarketDefense.ComputeBreakEvenCopper(unitCost, cutRate)
+			else
+				costBE = math.ceil(unitCost / math.max(0.01, 1 - cutRate))
+			end
+		end
+		item._scFn = fnRef
+		item._scID = item.itemID
+		item._scAcc = accVer
+		item._scPr = priceRev
+		item._scRec = recRev
+		item._scSp = spRev
+		item._scCut = cutRate
+		item._scManual = manCost
+		item._scChan = chan
+		item._scLink = item.itemLink
+		item._scEcon = econKey
+		item._scUnit = unitCost
+		item._scIsLoot = isLoot
+		item._scIsZero = isZero
+		item._scIsShared = isShared
+		item._scBE = costBE
+		return unitCost, isLoot, isZero, isShared, costBE
+	end
+
+	function OrderFlow.SetSellShieldBypass(index, bypass)
+		local sl = orderFlow.stages.sell
+		if not sl or not sl.items then return false end
+		local idx = index or sl.activeIndex
+		local it = sl.items[idx]
+		if not it then return false end
+		local wantBypass = (bypass == true)
+		it.shieldBypassed = wantBypass
+		it.customPrice = nil
+		it.selectedListingPrice = nil
+		it.selectedListingForceMatch = nil
+		it.selectedListingIsOwn = nil
+		it.selectedListingIsBidOnly = nil
+		sl.warningConfirm = nil
+		local bypassMsg = (it.shieldState == "self_lowball")
+			and "Shield ignored: matching own listing."
+			or "Shield ignored: using Ask #1."
+		setSellNotice(
+			wantBypass and bypassMsg or "Lowball Shield re-enabled.",
+			wantBypass and "warning" or "info"
+		)
+		notifyOrderFlow()
+		return true
+	end
+
+	function OrderFlow.ApplySellBodyPrice(index)
+		local sl = orderFlow.stages.sell
+		if not sl or not sl.items then return false end
+		local idx = index or sl.activeIndex
+		local it = sl.items[idx]
+		local bp = it and safeNumber(it.shieldBodyPrice) or nil
+		if not (it and bp and bp > 0) then return false end
+		return OrderFlow.SetSellItemPrice(idx, math.floor(bp + 0.5), nil)
+	end
+
+	function OrderFlow.IsSellItemBelowBreakEven(itemOrIndex, opts)
+		local sl = orderFlow.stages.sell
+		local it = type(itemOrIndex) == "table" and itemOrIndex
+			or (sl and sl.items and sl.items[itemOrIndex or sl.activeIndex])
+		if not tableValue(it) or it.channel == "vendor" then return false, 0, 0, 0 end
+		local isComm = OrderFlow.IsSellItemCommodity(it)
+		local buyout, _, bid = OrderFlow.ComputeSellUnitPrice(it)
+		if type(opts) == "table" then
+			if opts.unitPrice ~= nil then buyout = math.max(0, math.floor(safeNumber(opts.unitPrice) or 0)) end
+			if opts.bidPrice ~= nil then bid = math.max(0, math.floor(safeNumber(opts.bidPrice) or 0)) end
+		end
+		if isComm then bid = 0 end
+		local effP = (buyout > 0) and buyout or bid
+		if effP <= 0 then return false, 0, 0, 0 end
+		local econKey = (type(opts) == "table") and opts.econKey or nil
+		local sh = OrderFlow._sh
+		local cutRate = sh.resolveSellCutRateFast(econKey, false)
+		local unitCost, isLoot, isZero, isShared = sh.resolveCachedSellCostScalars(it, econKey, cutRate)
+		local md = ns.MarketDefense
+		if md and type(md.CheckSellBreakEven) == "function" then
+			local isBelow, costBE, _, _, netUnit, lossUnit = md.CheckSellBreakEven(
+				effP, nil, unitCost, cutRate, isLoot, isZero, isShared, false)
+			return isBelow, costBE, netUnit, lossUnit
+		end
+		return false, 0, 0, 0
+	end
+
 	function OrderFlow.ComputeSellUnitPrice(item)
 		if not tableValue(item) then return 0, "none", 0 end
 		local sl = orderFlow.stages.sell
+		local sh = OrderFlow._sh
 		local isComm = OrderFlow.IsSellItemCommodity(item)
 		local bid = isComm and 0 or math.max(0, math.floor(safeNumber(item.bidPrice) or 0))
 		if item.customPrice ~= nil then
 			return math.max(0, math.floor(safeNumber(item.customPrice) or 0)), "custom", bid
 		end
+
+		local db = tableValue(_G.MerchantMasterDB)
+		local forceBeClamp = (db ~= nil and db.sellBeFloorClamp == true)
+		local md = ns.MarketDefense
+		local checkBE = md and md.CheckSellBreakEven
+
+		-- Priority 2: Active Lowball / Spike Shield anchor
+		local shState = item.shieldState
+		if item.shieldBypassed ~= true and sh.isShieldedPricingState(shState) then
+			local shAnchor = safeNumber(item.shieldAnchorPrice)
+			if shAnchor and shAnchor > 0 then
+				local srcTag = (shState == "upward_spike" or shState == "sandwich_clamped")
+					and "shield_spike" or "shield_bait"
+				if item.shieldAnchorIsSynthetic == true then
+					return math.max(1, math.floor(shAnchor + 0.5)), srcTag, bid
+				end
+				local out = applySellUndercut(shAnchor, sl.undercutMode or "match", sl.undercutPct or 1)
+				if checkBE then
+					local cutRate = sh.resolveSellCutRateFast(nil, item.channel == "vendor")
+					local uCost, isLoot, isZero, isShared = sh.resolveCachedSellCostScalars(item, nil, cutRate)
+					if uCost > 0 and not isLoot and not isZero and not isShared then
+						local _, _, clamped = checkBE(out, shAnchor, uCost, cutRate, isLoot, isZero, isShared, forceBeClamp)
+						if clamped and clamped > 0 then out = clamped end
+					end
+				end
+				return out, srcTag, bid
+			end
+		end
+
+		-- Priority 2b: Bid-only market (never auto-fill raw starting bid into Buyout)
+		if shState == "bid_only" then
+			local shAnchor = safeNumber(item.shieldAnchorPrice)
+			if shAnchor and shAnchor > 0 then
+				return math.max(1, math.floor(shAnchor + 0.5)), "market_db", bid
+			end
+			return 0, "none", bid
+		end
+
+		-- Priority 3: Live AH Ask #1 (own top, normal undercut, bypassed shield, or deep wall)
 		local live = safeNumber(item.liveUnit)
 		if live and live > 0 then
 			if item.liveIsOwn then
 				return math.max(1, math.floor(live)), "live_own", bid
 			end
-			return applySellUndercut(live, sl.undercutMode or "match", sl.undercutPct or 1), "live_ah", bid
+			local out = applySellUndercut(live, sl.undercutMode or "match", sl.undercutPct or 1)
+			if checkBE then
+				local cutRate = sh.resolveSellCutRateFast(nil, item.channel == "vendor")
+				local uCost, isLoot, isZero, isShared = sh.resolveCachedSellCostScalars(item, nil, cutRate)
+				if uCost > 0 and not isLoot and not isZero and not isShared then
+					local _, _, clamped = checkBE(out, live, uCost, cutRate, isLoot, isZero, isShared, forceBeClamp)
+					if clamped and clamped > 0 then out = clamped end
+				end
+			end
+			local srcTag = (item.shieldBypassed == true) and "shield_bypass"
+				or ((shState == "deep_lowball_wall") and "shield_wall" or "live_ah")
+			return out, srcTag, bid
 		end
-		local can = (item.itemID and ns.GetCanonicalItemPrice) and ns.GetCanonicalItemPrice(item.itemID) or nil
-		if can and safeNumber(can.price) and can.price > 0 then
-			local cp = math.floor(can.price + 0.5)
-			item.marketRef = cp
-			item.marketRefSource = can.kind or "snap"
-			return cp, "market_db", bid
-		end
-		local mref = math.floor(safeNumber(item.marketRef) or 0)
-		if mref > 0 then
-			return mref, "market_db", bid
+
+		-- Priority 4: Canonical market_db (NEVER pool base-ID snapshots onto random-suffix BoEs!)
+		local isRandSuf, sufID, isEq = sh.isSellItemRandomSuffixBoE(item)
+		if isRandSuf then
+			if item.itemID and ns.Pricing and type(ns.Pricing.GetNormalizedBodyPrice) == "function" then
+				local bOpts = sh.bodyOpts
+				bOpts.econKey = nil
+				bOpts.isRandomSuffixBoE = true
+				bOpts.itemLink = item.itemLink
+				bOpts.itemLevel = item.itemLevel
+				bOpts.suffixID = sufID
+				bOpts.isEquip = isEq
+				bOpts.conservativeAsk = false
+				bOpts.allowMarketValueFloor = false
+				local bp, _, _, bSrc = ns.Pricing.GetNormalizedBodyPrice(item.itemID, bOpts)
+				if bp and bp > 0 then
+					item.marketRef = bp
+					item.marketRefSource = bSrc or "ef_variant"
+					return bp, "market_db", bid
+				end
+			end
+			if (item.marketRefSource == "ef_variant" or item.marketRefSource == "ef_personal") then
+				local mref = math.floor(safeNumber(item.marketRef) or 0)
+				if mref > 0 then return mref, "market_db", bid end
+			end
+		else
+			local can = (item.itemID and ns.GetCanonicalItemPrice) and ns.GetCanonicalItemPrice(item.itemID) or nil
+			if can and safeNumber(can.price) and can.price > 0 then
+				local cp = math.floor(can.price + 0.5)
+				if ns.Pricing and type(ns.Pricing.GetNormalizedBodyPrice) == "function"
+					and (can.kind == "live" or can.kind == "snap") and (safeNumber(can.listed) or 99) <= 2 then
+					local bp = ns.Pricing.GetNormalizedBodyPrice(item.itemID)
+					if bp and bp > 0 and cp >= bp * 2.0 then
+						cp = math.max(1, math.floor(bp * 1.50 + 0.5))
+					end
+				end
+				item.marketRef = cp
+				item.marketRefSource = can.kind or "snap"
+				return cp, "market_db", bid
+			end
+			local mref = math.floor(safeNumber(item.marketRef) or 0)
+			if mref > 0 then
+				return mref, "market_db", bid
+			end
 		end
 		local vs = math.floor(safeNumber(item.vendorSell) or 0)
 		if vs > 0 then
@@ -14937,27 +15244,37 @@ do
 
 			-- Pre-scan live competitor listings once for Step 2 and tooltip netVsLive metadata
 			local compMin = nil
-			local listings = tableValue(it.currentListings)
-			if listings then
-				for i = 1, #listings do
-					local r = listings[i]
-					if tableValue(r) and not isExclusivelyOwnRow(r, isComm) then
-						local p = safeNumber(r.price)
-						if (not p or p <= 0) and isComm then
-							p = safeNumber(r.unitPrice)
-						end
-						if p and p > 0 then
-							local pInt = math.floor(p + 0.5)
-							if not compMin or pInt < compMin then
-								compMin = pInt
+			local liveUndercut = nil
+			if it.shieldBypassed ~= true and OrderFlow._sh.isShieldedPricingState(it.shieldState)
+				and safeNumber(it.shieldAnchorPrice) and it.shieldAnchorPrice > 0 then
+				compMin = math.floor(it.shieldAnchorPrice + 0.5)
+				if it.shieldAnchorIsSynthetic == true then
+					liveUndercut = compMin
+				else
+					liveUndercut = applySellUndercut(compMin, (sl and sl.undercutMode) or "match", (sl and sl.undercutPct) or 1)
+				end
+			else
+				local listings = tableValue(it.currentListings)
+				if listings then
+					for i = 1, #listings do
+						local r = listings[i]
+						if tableValue(r) and not isExclusivelyOwnRow(r, isComm) then
+							local p = safeNumber(r.price)
+							if (not p or p <= 0) and isComm then
+								p = safeNumber(r.unitPrice)
+							end
+							if p and p > 0 then
+								local pInt = math.floor(p + 0.5)
+								if not compMin or pInt < compMin then
+									compMin = pInt
+								end
 							end
 						end
 					end
 				end
-			end
-			local liveUndercut = nil
-			if compMin and compMin > 0 then
-				liveUndercut = applySellUndercut(compMin, (sl and sl.undercutMode) or "match", (sl and sl.undercutPct) or 1)
+				if compMin and compMin > 0 then
+					liveUndercut = applySellUndercut(compMin, (sl and sl.undercutMode) or "match", (sl and sl.undercutPct) or 1)
+				end
 			end
 
 			local suggestCopper, tag, source, sourceLabel = nil, nil, nil, nil
@@ -15230,25 +15547,71 @@ do
 				ns.FormatMoneyCompact(vendorPrice)
 			)
 		end
+		local dur = safeNumber(opts.duration) or OrderFlow.GetEffectiveSellDuration(it)
+		dur = (dur == 1 or dur == 2 or dur == 3) and dur or 2
+		local isEquip = OrderFlow.IsSellItemEquipment(it)
+
+		-- Resolve cost basis once for both high_deposit_24h and below_breakeven gates
+		-- Gate 2 (restored severity order): Far below market price threshold (both commodities and non-commodities)
 		if it.priceThreshold ~= nil and it.priceThreshold > 0 and effectiveUnitPrice <= it.priceThreshold then
 			return "low_price", string.format("Price %s is far below market. Click Confirm Low Price to post anyway.",
 				ns.FormatMoneyCompact(effectiveUnitPrice))
 		end
-		local dur = safeNumber(opts.duration) or OrderFlow.GetEffectiveSellDuration(it)
-		dur = (dur == 1 or dur == 2 or dur == 3) and dur or 2
-		if dur == 3 and OrderFlow.IsSellItemEquipment(it) then
+
+		local sh = OrderFlow._sh
+		local costPerUnit, isLoot, isZeroCost, isSharedBasis = 0, false, true, false
+		if type(opts.costRef) == "table" then
+			local optC = safeNumber(opts.costRef.unitCost) or safeNumber(opts.costRef.costPerUnit)
+			if optC ~= nil and optC >= 0 then
+				costPerUnit = math.floor(optC + 0.5)
+				isLoot = (opts.costRef.kind == "loot")
+				isZeroCost = (costPerUnit == 0)
+			end
+			if opts.costRef.isSharedBasis ~= nil then
+				isSharedBasis = (opts.costRef.isSharedBasis == true)
+			else
+				isSharedBasis = sh.isSellItemRandomSuffixBoE(it)
+			end
+		else
+			costPerUnit, isLoot, isZeroCost, isSharedBasis = sh.resolveCachedSellCostScalars(it, opts.econKey, cutRate)
+		end
+
+		-- Gate 3 (Track C): Hard Break-Even Post Gate (blocks Spacebar -> Confirm Loss Post)
+		if costPerUnit > 0 and (not isLoot) and (not isZeroCost) and (not isSharedBasis) then
+			local md = ns.MarketDefense
+			local isBelowBE, lossPerUnit
+			if md and type(md.CheckSellBreakEven) == "function" then
+				local bFlag, _, _, _, _, lossU = md.CheckSellBreakEven(
+					effectiveUnitPrice, nil, costPerUnit, cutRate, isLoot, isZeroCost, isSharedBasis, false)
+				isBelowBE = bFlag
+				lossPerUnit = lossU
+			else
+				isBelowBE = (netUnit < costPerUnit)
+				lossPerUnit = netUnit - costPerUnit
+			end
+			if isBelowBE then
+				return "below_breakeven", string.format(
+					"Below Break-Even! Net %s vs cost %s (-%s/ea). Click Confirm Loss Post to list anyway.",
+					ns.FormatMoneyCompact(netUnit),
+					ns.FormatMoneyCompact(costPerUnit),
+					ns.FormatMoneyCompact(math.max(1, -(lossPerUnit or 0)))
+				)
+			end
+		end
+
+		-- Gate 4 (V8 fix): 24h equipment deposit burn warning (estProfit <= 0 no longer silences it!)
+		local estProfit = netUnit - costPerUnit
+		if dur == 3 and isEquip then
 			local rawDep = OrderFlow.ComputeSellDeposit(it, dur, qty, opts.econKey)
 			local dep = math.max(0, math.floor(safeNumber(rawDep) or 0))
 			local unitDep = (qty > 0) and math.ceil(dep / qty) or 0
-			local costPerUnit = (type(opts.costRef) == "table" and (safeNumber(opts.costRef.unitCost) or safeNumber(opts.costRef.costPerUnit))) or nil
-			if costPerUnit == nil and it.itemID and type(ns.GetItemCostBasis) == "function" then
-				local okC, c = pcall(ns.GetItemCostBasis, it.itemID)
-				if okC and safeNumber(c) then costPerUnit = c end
-			end
-			if costPerUnit == nil then costPerUnit = safeNumber(it.costBasis) or 0 end
-			costPerUnit = math.max(0, math.floor(costPerUnit))
-			local estProfit = netUnit - costPerUnit
-			if unitDep > 0 and estProfit > 0 and unitDep > 0.35 * estProfit then
+			if unitDep > 0 and (estProfit <= 0 or unitDep > 0.35 * estProfit) then
+				if estProfit <= 0 then
+					return "high_deposit_24h", string.format(
+						"High 24h equipment deposit (%s, zero/negative est. profit). Consider 8h, or click Confirm 24h Post.",
+						ns.FormatMoneyCompact(dep)
+					)
+				end
 				return "high_deposit_24h", string.format(
 					"High 24h equipment deposit (%s, >35%% of est. profit). Consider 8h, or click Confirm 24h Post.",
 					ns.FormatMoneyCompact(dep)
@@ -15621,7 +15984,13 @@ do
 			if okC and safeNumber(c) and c > 0 then costBasis = math.floor(c) end
 		end
 		local marketRef = 0
-		if ns.GetItemMarketPrice then
+		local isRandSufAdd = OrderFlow._sh.isSellItemRandomSuffixBoE({
+			itemID = itemID,
+			itemLink = effLink,
+			classID = classID,
+			isCommodity = isCommAdd == true,
+		})
+		if (not isRandSufAdd) and ns.GetItemMarketPrice then
 			local okM, mp = pcall(ns.GetItemMarketPrice, itemID)
 			if okM and safeNumber(mp) and mp > 0 then marketRef = math.floor(mp + 0.5) end
 		end
@@ -16052,15 +16421,28 @@ do
 		if cur and cur.channel == "ah" and cur.itemID and cur.itemID > 0 then
 			local clearedOverride = false
 			if sl.pendingPost == nil and reason ~= "retry" then
-				clearedOverride = (cur.customPrice ~= nil or cur.selectedListingPrice ~= nil or cur.bidFromListing == true)
-				cur.customPrice = nil
-				cur.selectedListingPrice = nil
-				cur.selectedListingForceMatch = nil
-				cur.selectedListingIsOwn = nil
-				cur.selectedListingIsBidOnly = nil
-				if cur.bidFromListing then
-					cur.bidPrice = 0
-					cur.bidFromListing = false
+				local hadBypass = (cur.shieldBypassed == true)
+				cur.shieldBypassed = false
+				local shSt = cur.shieldState
+				local hasActiveBaitOrWall = (shSt == "deep_lowball_wall" or OrderFlow._sh.isShieldedPricingState(shSt))
+				local keepManualShieldOverride = (cur.customPrice ~= nil
+					and cur.selectedListingPrice == nil
+					and hasActiveBaitOrWall
+					and (cur.shieldRawAsk1 or 0) > 0
+					and cur.customPrice ~= cur.shieldRawAsk1)
+				if not keepManualShieldOverride then
+					clearedOverride = (cur.customPrice ~= nil or cur.selectedListingPrice ~= nil or cur.bidFromListing == true or hadBypass)
+					cur.customPrice = nil
+					cur.selectedListingPrice = nil
+					cur.selectedListingForceMatch = nil
+					cur.selectedListingIsOwn = nil
+					cur.selectedListingIsBidOnly = nil
+					if cur.bidFromListing then
+						cur.bidPrice = 0
+						cur.bidFromListing = false
+					end
+				elseif hadBypass then
+					clearedOverride = true
 				end
 				if clearedOverride then
 					sl.warningConfirm = nil
@@ -16223,19 +16605,6 @@ do
 				else
 					chosenIsOwn = false
 				end
-				-- Auctionator SaleItem.lua:477-492 GetCommodityThreshold
-				local target = math.min(5000, math.floor(totalQty * 0.2))
-				local accum = 0
-				for _, row in ipairs(listings) do
-					accum = accum + (row.quantity or 1)
-					if accum >= target then
-						priceThreshold = OrderFlow.ComputeCommodityPriceWarningThreshold(row.price)
-						break
-					end
-				end
-				if (not sellHasFull) and target > 0 and accum < target then
-					sellNeedMore = true
-				end
 			end
 		elseif (not isCommodity) and ah and ah.GetNumItemSearchResults and ah.GetItemSearchResultInfo then
 			local qKey = tableValue(itemIDOrKey) or ps.itemKey
@@ -16295,8 +16664,48 @@ do
 							local existingRow = groupedByKey[gKey]
 							if existingRow then
 								existingRow.quantity = (existingRow.quantity or 0) + bucketQty
+								existingRow.auctionCount = (existingRow.auctionCount or 1) + 1
 								if isOwn then
 									existingRow.numOwnerItems = (existingRow.numOwnerItems or 0) + bucketQty
+								end
+								local exOwners = tableValue(existingRow.owners)
+								if #owners > 0 then
+									if not exOwners or #exOwners == 0 then
+										existingRow.owners = owners
+										existingRow.totalNumberOfOwners = math.max(existingRow.totalNumberOfOwners or 0, totalOwners)
+									else
+										local addedDistinct = 0
+										for oi = 1, #owners do
+											local oname = owners[oi]
+											if readable(oname) and type(oname) == "string" and oname ~= "" then
+												local dup = false
+												for ei = 1, #exOwners do
+													if exOwners[ei] == oname then dup = true; break end
+												end
+												if not dup then
+													if not existingRow._ownersCopied then
+														local copy = {}
+														for ci = 1, #exOwners do copy[ci] = exOwners[ci] end
+														exOwners = copy
+														existingRow.owners = copy
+														existingRow._ownersCopied = true
+													end
+													exOwners[#exOwners + 1] = oname
+													addedDistinct = addedDistinct + 1
+												end
+											end
+										end
+										local prevTot = existingRow.totalNumberOfOwners or #exOwners
+										existingRow.totalNumberOfOwners = math.max(#exOwners, prevTot + addedDistinct)
+										if totalOwners > #owners then
+											existingRow.totalNumberOfOwners = math.max(existingRow.totalNumberOfOwners, totalOwners)
+										end
+									end
+								elseif totalOwners > 0 then
+									existingRow.totalNumberOfOwners = (existingRow.totalNumberOfOwners or 0) + totalOwners
+								end
+								if (existingRow.totalNumberOfOwners or 0) > 1 then
+									existingRow.multiSeller = true
 								end
 							else
 								local row = {
@@ -16304,6 +16713,8 @@ do
 									bidPrice = bidUnit,
 									quantity = bucketQty,
 									lotQty = lotQty,
+									auctionCount = 1,
+									multiSeller = (totalOwners > 1),
 									numOwnerItems = isOwn and bucketQty or 0,
 									itemLevel = rowLvl,
 									containsOwnerItem = isOwn,
@@ -16347,12 +16758,164 @@ do
 				end
 			end
 		end
+
+		-- Track C Lowball / Upward Spike Shield evaluation (zero-alloc via hoisted scratch opts)
+		local activeEconForShield = ns.DetectActiveEconomy and ns.DetectActiveEconomy() or nil
+		local isRandSufScan = sawRandomSuffix
+		local scanSufID = (tableValue(ps.compareKey) and math.floor(safeNumber(ps.compareKey.itemSuffix, true) or 0))
+			or (tableValue(ps.itemKey) and math.floor(safeNumber(ps.itemKey.itemSuffix, true) or 0))
+			or 0
+		local isEquipScan = (not isCommodity) and ((ps.isEquipment == true) or (it ~= nil and OrderFlow.IsSellItemEquipment(it)))
+		local sh = OrderFlow._sh
+		local bOpts = sh.bodyOpts
+		if not isCommodity then
+			if it then
+				local rSuf, rSufID = sh.isSellItemRandomSuffixBoE(it)
+				if rSuf then isRandSufScan = true end
+				if scanSufID == 0 and rSufID ~= 0 then scanSufID = rSufID end
+			elseif scanSufID ~= 0 then
+				isRandSufScan = true
+			end
+		end
+
+		local bodyPrice = nil
+		if ps.itemID and ps.itemID > 0 and ns.Pricing and type(ns.Pricing.GetNormalizedBodyPrice) == "function" then
+			bOpts.econKey = activeEconForShield
+			bOpts.isRandomSuffixBoE = (not isCommodity) and isRandSufScan
+			bOpts.itemLink = (it and it.itemLink) or ps.itemLink
+			bOpts.itemLevel = (it and safeNumber(it.itemLevel)) or (tableValue(ps.itemKey) and safeNumber(ps.itemKey.itemLevel)) or 0
+			bOpts.suffixID = scanSufID
+			bOpts.isEquip = isEquipScan
+			bOpts.conservativeAsk = false
+			bOpts.allowMarketValueFloor = false
+			bodyPrice = ns.Pricing.GetNormalizedBodyPrice(ps.itemID, bOpts)
+		end
+
+		local safeExitCap = nil
+		if isEquipScan and ns.EquipFlipperEngine and type(ns.EquipFlipperEngine.GetCachedVariantRow) == "function" then
+			local linkForEf = (it and it.itemLink) or ps.itemLink
+			if readable(linkForEf) and type(linkForEf) == "string" and linkForEf ~= "" then
+				local okEf, efRow = pcall(ns.EquipFlipperEngine.GetCachedVariantRow, activeEconForShield, linkForEf, bOpts.itemLevel or 0)
+				if okEf and tableValue(efRow) then
+					safeExitCap = safeNumber(efRow.safeExitCap) or safeNumber(efRow.compCeilingCap)
+				end
+			end
+		end
+
+		local shieldCostBE, shieldShared = 0, isRandSufScan
 		if it then
+			local cutForShield = sh.resolveSellCutRateFast(activeEconForShield, it.channel == "vendor")
+			local _, _, _, isSh, cBE = sh.resolveCachedSellCostScalars(it, activeEconForShield, cutForShield)
+			shieldCostBE = cBE or 0
+			shieldShared = isSh == true
+		end
+
+		local shield = nil
+		if ns.MarketDefense and type(ns.MarketDefense.EvaluateSellListings) == "function" then
+			local ownAltSet = (ns.AHChrome and type(ns.AHChrome.BuildOwnAltSet) == "function") and ns.AHChrome.BuildOwnAltSet() or nil
+			local isOwnAltFn = (ns.AHChrome and type(ns.AHChrome.IsOwnAltOwner) == "function") and ns.AHChrome.IsOwnAltOwner or nil
+			local sOpts = sh.shieldOpts
+			sOpts.ownAltSet = ownAltSet
+			sOpts.isOwnAltFn = isOwnAltFn
+			sOpts.isExclOwnFn = isExclusivelyOwnRow
+			sOpts.safeExitCap = safeExitCap
+			sOpts.costBE = shieldCostBE
+			sOpts.isSharedBasis = shieldShared
+			shield = ns.MarketDefense.EvaluateSellListings(listings, isCommodity, sellObservedQty, bodyPrice, sOpts)
+		end
+
+		-- Compute fixed priceThreshold (L16227 totalQty<=4 fix + spike cap + non-commodity threshold)
+		if isCommodity then
+			if #listings > 0 then
+				local target = math.max(1, math.min(5000, math.floor(sellObservedQty * 0.2)))
+				if shield and (shield.state == "lowball_wick_solo" or shield.state == "sandwich_clamped") and bodyPrice and bodyPrice > 0 then
+					priceThreshold = OrderFlow.ComputeCommodityPriceWarningThreshold(bodyPrice)
+				else
+					local startIdx = (shield and shield.anchorRowIdx and shield.anchorRowIdx >= 1) and shield.anchorRowIdx or 1
+					local accum = 0
+					for li = startIdx, #listings do
+						local row = listings[li]
+						accum = accum + (row.quantity or 1)
+						if accum >= target then
+							local refP = row.price
+							if bodyPrice and bodyPrice > 0 then
+								local maxRef = math.floor(bodyPrice * 1.50 + 0.5)
+								if refP > maxRef then refP = maxRef end
+							end
+							priceThreshold = OrderFlow.ComputeCommodityPriceWarningThreshold(refP)
+							break
+						end
+					end
+					if (not sellHasFull) and target > 0 and accum < target then
+						sellNeedMore = true
+					end
+				end
+			end
+		else
+			if bodyPrice and bodyPrice > 0 then
+				priceThreshold = math.max(1, math.floor(bodyPrice * 0.50 + 0.5))
+			elseif shield and (shield.anchorPrice or 0) > 0 and (shield.totalCompQty or 0) >= 2 and shield.state ~= "bid_only" then
+				priceThreshold = math.max(1, math.floor(shield.anchorPrice * 0.50 + 0.5))
+			end
+		end
+
+		if it then
+			local prevRawAsk1 = it.shieldRawAsk1
 			it.currentListings = listings
 			it.listingsScanned = true
 			it.priceThreshold = priceThreshold
 			it.isCommodity = (isCommodity == true)
-			if chosenPrice and chosenPrice > 0 then
+			if shield then
+				it.shieldState = shield.state
+				it.shieldAnchorPrice = shield.anchorPrice
+				it.shieldAnchorIsOwn = shield.anchorIsOwn
+				it.shieldAnchorIsSynthetic = shield.anchorIsSynthetic
+				it.shieldAnchorRowIdx = shield.anchorRowIdx
+				it.shieldCleanMarketPrice = shield.cleanMarketPrice
+				it.shieldRawAsk1 = shield.rawAsk1
+				it.shieldAsk1Qty = shield.ask1Qty
+				it.shieldAsk1Sellers = shield.ask1Sellers
+				it.shieldAsk1DepthPct = shield.ask1DepthPct
+				it.shieldAsk2Price = shield.ask2Price
+				it.shieldAsk2Qty = shield.ask2Qty
+				it.shieldAsk2Sellers = shield.ask2Sellers
+				it.shieldSkippedTiers = shield.skippedTiers
+				it.shieldSkippedQty = shield.skippedQty
+				it.shieldTotalCompQty = shield.totalCompQty
+				it.shieldCompSellers = shield.totalCompSellers
+				it.shieldBodyPrice = shield.bodyPrice
+				it.shieldRawSpikePrice = shield.rawSpikePrice
+				it.shieldFirstBidOnlyPrice = shield.firstBidOnlyPrice
+				it.shieldScanSerial = (it.shieldScanSerial or 0) + 1
+				if (prevRawAsk1 ~= nil and prevRawAsk1 ~= shield.rawAsk1) or ps.reason == "refresh" then
+					it.shieldBypassed = false
+				end
+				if shield.state == "bid_only" then
+					it.liveUnit = nil
+					it.liveIsOwn = false
+					it.existingValue = nil
+				elseif shield.anchorIsOwn and (shield.anchorPrice or 0) > 0 then
+					it.liveUnit = shield.anchorPrice
+					it.liveIsOwn = true
+					it.existingValue = shield.anchorPrice
+				elseif shield.state == "self_lowball" and (shield.ownTopPrice or 0) > 0 then
+					it.liveUnit = shield.ownTopPrice
+					it.liveIsOwn = true
+					it.existingValue = shield.ownTopPrice
+				elseif (shield.rawAsk1 or 0) > 0 then
+					it.liveUnit = shield.rawAsk1
+					it.liveIsOwn = false
+					it.existingValue = shield.rawAsk1
+				elseif chosenPrice and chosenPrice > 0 then
+					it.liveUnit = chosenPrice
+					it.liveIsOwn = chosenIsOwn
+					it.existingValue = chosenPrice
+				else
+					it.liveUnit = nil
+					it.liveIsOwn = false
+					it.existingValue = nil
+				end
+			elseif chosenPrice and chosenPrice > 0 then
 				it.liveUnit = chosenPrice
 				it.liveIsOwn = chosenIsOwn
 				it.existingValue = chosenPrice
@@ -16368,6 +16931,17 @@ do
 		end
 
 		local recMin = isCommodity and sellBuyoutMin or allBuyoutMin
+		if shield then
+			-- Anti-poisoning: write clean shielded anchor (Ask #2 / body), NEVER 1u lowball bait or 1u upward spike!
+			if shield.state == "lowball_wick_solo" or shield.state == "upward_spike"
+				or shield.state == "sandwich_clamped" or shield.state == "bid_only" then
+				recMin = nil
+			elseif (isCommodity or OrderFlow._sh.isShieldedPricingState(shield.state)) and (shield.cleanMarketPrice or 0) > 0 then
+				if isCommodity or not isRandSufScan then
+					recMin = shield.cleanMarketPrice
+				end
+			end
+		end
 		local recQty = isCommodity and sellObservedQty or allObservedQty
 		if sellNeedMore and ah then
 			ps.pagesFetched = (ps.pagesFetched or 0) + 1
@@ -16917,7 +17491,9 @@ do
 		end
 		if sl.warningConfirm then
 			local canPost = OrderFlow.GetSellPostButtonState(sl.warningConfirm.itemIndex)
-			local warnLbl = (sl.warningConfirm.reason == "high_deposit_24h") and "Confirm 24h Post" or "Confirm Low Price"
+			local wReason = sl.warningConfirm.reason
+			local warnLbl = (wReason == "high_deposit_24h") and "Confirm 24h Post"
+				or ((wReason == "below_breakeven") and "Confirm Loss Post" or "Confirm Low Price")
 			return {
 				label = warnLbl,
 				enabled = canPost,

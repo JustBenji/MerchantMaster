@@ -635,6 +635,8 @@ ns.AHCancelTab = AHCancelTab
 			return "Bid", H.palHex("hexGold", isLight and "8a5a00" or "f5cc5c")
 		elseif st == "safe" then
 			return "Safe", H.palHex("hexPositive", "30d158")
+		elseif st == "hold_micro_grief" or st == "hold_below_cost" or st == "hold_deposit_roi" then
+			return "Hold", H.palHex("hexWarning", "ff9230")
 		elseif st == "cached_safe" then
 			return "~Safe", isLight and "|cff2e7d52" or "|cff6bbf84"
 		elseif st == "no_results" then

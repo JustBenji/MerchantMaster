@@ -16,6 +16,7 @@ Data_CratesAndWrits.lua
 Data_Recipes.lua
 Data_DisenchantMeta.lua
 Data_BoECatalog.lua
+MarketDefenseCore.lua
 Disenchant.lua
 Pricing.lua
 Calculators.lua

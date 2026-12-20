@@ -182,6 +182,17 @@ ns.AHCancelEngine = AHCancelEngine
 		parsedSearchNeedle = "",
 		parsedSearchExact = nil,
 		options = readPersistedOptions(),
+		v8Cfg = {
+			enabled = true,
+			minCommExternalAhead = 2,
+			commDailySoldShare = 0.05,
+			commStackShare = 0.15,
+			minItemMicroGapCopper = 10,
+			minItemMicroGapPct = 0.005,
+			depositRoiMult = 2.0,
+			griefDepositFloorC = 1000,
+			depositProceedsFloorPct = 0.25,
+		},
 		scanning = false,
 		paused = false,
 		scanStatus = "idle",
@@ -976,6 +987,15 @@ ns.AHCancelEngine = AHCancelEngine
 			elseif raw == "safe" then
 				row.status = "safe"
 				row.statusLabel = "Safe"
+			elseif raw == "hold_micro_grief" then
+				row.status = "hold_micro_grief"
+				row.statusLabel = "1u Grief - Hold"
+			elseif raw == "hold_below_cost" then
+				row.status = "hold_below_cost"
+				row.statusLabel = "Below Cost - Hold"
+			elseif raw == "hold_deposit_roi" then
+				row.status = "hold_deposit_roi"
+				row.statusLabel = "High Dep - Hold"
 			elseif raw == "no_results" then
 				row.status = "no_results"
 				row.statusLabel = "No Results"
@@ -1021,6 +1041,10 @@ ns.AHCancelEngine = AHCancelEngine
 		row._sortRank = computeSortRank(row)
 	end
 
+	S._isHoldStatus = function(st)
+		return st == "hold_micro_grief" or st == "hold_below_cost" or st == "hold_deposit_roi"
+	end
+
 	local function matchesItemGroup(row)
 		local gKey = S.selectedItemGroupKey
 		if not gKey or gKey == "" then return true end
@@ -1047,7 +1071,7 @@ ns.AHCancelEngine = AHCancelEngine
 			return row.status == "own_alt" or row.status == "own_alt_est"
 		end
 		if filterKey == "safe" then
-			return row.status == "safe" or row.status == "cached_safe"
+			return row.status == "safe" or row.status == "cached_safe" or S._isHoldStatus(row.status)
 		end
 		if filterKey == "has_bid" then
 			return row.hasBid == true or row.status == "has_bid"
@@ -1191,7 +1215,7 @@ ns.AHCancelEngine = AHCancelEngine
 				return "ownAltEst", risk, risk, isCancelable, canVal
 			end
 			return "ownAltEst", 0, 0, isCancelable, canVal
-		elseif row.status == "safe" then
+		elseif row.status == "safe" or S._isHoldStatus(row.status) then
 			return "safe", 0, 0, isCancelable, canVal
 		elseif row.status == "cached_safe" then
 			return "cachedSafe", 0, 0, isCancelable, canVal
@@ -1352,7 +1376,7 @@ ns.AHCancelEngine = AHCancelEngine
 					g.primaryAuctionID = row.auctionID
 				end
 			else
-				if row.status == "safe" or row.status == "cached_safe" then
+				if row.status == "safe" or row.status == "cached_safe" or S._isHoldStatus(row.status) then
 					g.safeCount = g.safeCount + 1
 				end
 				if g.sortRank > 3 then
@@ -2482,6 +2506,126 @@ ns.AHCancelEngine = AHCancelEngine
 		v.truncatedFallback = truncFallback and true or false
 	end
 
+	-- V8 Anti-1u-Grief, Below-Cost Hold & Deposit-ROI Floor (mk-1 V8)
+	local function estimateRowRelistDeposit(row)
+		if not row then return 0 end
+		local iid = row.itemID
+		local qty = math.max(1, safeInt(row.quantity) or 1)
+		local vs = 0
+		if iid and iid > 0 and type(ns.GetVendorSellPrice) == "function" then
+			local okV, v = pcall(ns.GetVendorSellPrice, iid)
+			if okV and safeNum(v) and v > 0 then vs = math.floor(v + 0.5) end
+		end
+		if vs <= 0 then return 0 end
+		local cut = (type(ns.GetDynamicAHCut) == "function" and safeNum(ns.GetDynamicAHCut())) or 0.05
+		local rate = (cut >= 0.14) and 25 or 5
+		local tl = safeNum(row.timeLeftSeconds) or 0
+		local durH = (tl > 28800) and 24 or 8
+		return math.max(100, math.floor(vs * qty * rate * durH / 200))
+	end
+
+	local function evaluateV8HoldStatus(row, isComm, externalAhead, minExternalPrice, myPrice, foundOwn)
+		local cfg = S.v8Cfg
+		if not (cfg and cfg.enabled ~= false) then
+			return nil, 0
+		end
+		local qty = math.max(1, safeInt(row.quantity) or 1)
+		local relistDep = estimateRowRelistDeposit(row)
+		local newPrice = (minExternalPrice and minExternalPrice > 0) and minExternalPrice or (myPrice or 0)
+		local priceGap = (myPrice and myPrice > newPrice) and (myPrice - newPrice) or 0
+
+		-- 1. Anti-1u LIFO / -1c griefing guard
+		if isComm then
+			local minExt = cfg.minCommExternalAhead or 2
+			local microGapMax = math.max(cfg.minItemMicroGapCopper or 10, math.floor((myPrice or 0) * (cfg.minItemMicroGapPct or 0.005)))
+			if externalAhead < minExt then
+				-- Block 1u LIFO/micro-gap grief on any listing, or any 1u bait/troll ahead of a multi-unit stack or high-deposit lot
+				if priceGap <= microGapMax or qty >= minExt or relistDep >= (cfg.griefDepositFloorC or 1000) then
+					return "hold_micro_grief", relistDep
+				end
+			end
+			local dailySold = 0
+			if row.itemID and row.itemID > 0 and type(ns.GetDailySold) == "function" then
+				local okD, ds = pcall(ns.GetDailySold, row.itemID)
+				if okD and safeNum(ds) and ds > 0 then dailySold = ds end
+			end
+			local dustCap = math.max(minExt - 1, math.floor(dailySold * (cfg.commDailySoldShare or 0.05)))
+			if dailySold > 0 and externalAhead <= dustCap
+				and externalAhead < qty * (cfg.commStackShare or 0.15)
+				and priceGap <= microGapMax then
+				return "hold_micro_grief", relistDep
+			end
+		elseif foundOwn == true then
+			local microCopper = cfg.minItemMicroGapCopper or 10
+			local microPct = cfg.minItemMicroGapPct or 0.005
+			if externalAhead <= 1 and priceGap > 0 and priceGap <= microCopper
+				and ((myPrice or 0) >= 2000 or relistDep >= (cfg.griefDepositFloorC or 1000)) then
+				return "hold_micro_grief", relistDep
+			end
+			if externalAhead <= 1 and relistDep >= (cfg.griefDepositFloorC or 1000)
+				and (myPrice or 0) > 0 and priceGap <= math.floor(myPrice * microPct) then
+				return "hold_micro_grief", relistDep
+			end
+		end
+
+		-- 2. Below-cost hold floor & Deposit-ROI gate
+		local cutRate = (type(ns.GetDynamicAHCut) == "function" and safeNum(ns.GetDynamicAHCut())) or 0.05
+		if cutRate < 0 or cutRate >= 1 then cutRate = 0.05 end
+		local netAtNew = (newPrice > 0) and math.floor(newPrice * (1.0 - cutRate) + 1e-9) or 0
+		local unitCost = 0
+		local isSharedRandomSuffix = false
+		if (not isComm) and row.itemID and row.itemID > 0 then
+			if resolveRowSuffixID(row.compareKey or row.itemKey, row.itemLink) ~= 0 then
+				isSharedRandomSuffix = true
+			else
+				local ad = ns.ArmoryData
+				if type(ad) == "table" then
+					local df = nil
+					if type(ad.GetSellPriceIfLoaded) == "function" then
+						local okD, _, dVal = pcall(ad.GetSellPriceIfLoaded, row.itemID)
+						if okD and safeNum(dVal) then df = safeNum(dVal) end
+					end
+					if df == nil and type(ad.GetItem) == "function"
+						and (type(ad.IsLoaded) ~= "function" or ad.IsLoaded() == true) then
+						local okI, rec = pcall(ad.GetItem, row.itemID)
+						if okI and type(rec) == "table" then df = safeNum(rec.dynFlags) or 0 end
+					end
+					if df == nil and type(ad.GetItemSuffixPool) == "function" then
+						local okP, pool = pcall(ad.GetItemSuffixPool, row.itemID)
+						if okP and type(pool) == "table" and next(pool) ~= nil then df = 1 end
+					end
+					if (df or 0) > 0 then isSharedRandomSuffix = true end
+				end
+			end
+		end
+		if (not isSharedRandomSuffix) and row.itemID and row.itemID > 0 and type(ns.GetItemCostBasis) == "function" then
+			local okC, rawU, kind = pcall(ns.GetItemCostBasis, row.itemID)
+			if okC and safeNum(rawU) and rawU > 0 and kind ~= "loot" then
+				unitCost = math.floor(rawU + 0.5)
+			end
+		end
+		if unitCost > 0 and newPrice > 0 then
+			local unitDep = (relistDep > 0) and math.ceil(relistDep / qty) or 0
+			if netAtNew < (unitCost + unitDep) then
+				return "hold_below_cost", relistDep
+			end
+			if relistDep > 0 then
+				local remTotalProfit = (netAtNew - unitCost) * qty
+				if remTotalProfit < (cfg.depositRoiMult or 2.0) * relistDep then
+					return "hold_deposit_roi", relistDep
+				end
+			end
+		elseif relistDep > 0 and newPrice > 0 then
+			local netProceeds = math.floor(newPrice * qty * (1.0 - cutRate) + 1e-9)
+			if netProceeds > 0 and relistDep >= math.floor(netProceeds * (cfg.depositProceedsFloorPct or 0.25))
+				and externalAhead <= math.max(2, math.floor(qty * 0.25)) then
+				return "hold_deposit_roi", relistDep
+			end
+		end
+
+		return nil, relistDep
+	end
+
 	local function evaluateCommodityRungsForRow(row, rungs)
 		local externalAhead = 0
 		local altAhead = 0
@@ -2566,8 +2710,17 @@ ns.AHCancelEngine = AHCancelEngine
 		local aheadCount = foundOwn and totalAhead or notFoundAhead
 		row.liveScanned = true
 		row.truncatedFallback = (hasLotIDs and not foundOwn) and true or false
+		row.externalAhead = externalAhead
+		row.holdReason = nil
 		if externalAhead > 0 then
-			row.rawLiveStatus = "undercut"
+			local holdStatus, relDep = evaluateV8HoldStatus(row, true, externalAhead, minExternalPrice or minPrice, myPrice, foundOwn)
+			row.relistDeposit = relDep
+			if holdStatus then
+				row.rawLiveStatus = holdStatus
+				row.holdReason = holdStatus
+			else
+				row.rawLiveStatus = "undercut"
+			end
 			row.itemsAhead = aheadCount
 			row.minPrice = minExternalPrice or minPrice
 			row.altName = nil
@@ -2674,12 +2827,22 @@ ns.AHCancelEngine = AHCancelEngine
 
 		row.liveScanned = true
 		row.truncatedFallback = false
+		row.externalAhead = externalAhead
+		row.holdReason = nil
 
 		if not foundOwn then
 			-- Base-key truncation fallback when own auctionID is absent on page 1
 			if minExternalPrice and myBuyout > 0 and minExternalPrice <= myBuyout then
-				row.rawLiveStatus = "undercut"
-				row.itemsAhead = math.max(1, externalAhead)
+				local effExt = math.max(1, externalAhead)
+				local holdStatus, relDep = evaluateV8HoldStatus(row, false, effExt, minExternalPrice, myBuyout, false)
+				row.relistDeposit = relDep
+				if holdStatus then
+					row.rawLiveStatus = holdStatus
+					row.holdReason = holdStatus
+				else
+					row.rawLiveStatus = "undercut"
+				end
+				row.itemsAhead = effExt
 				row.minPrice = minExternalPrice
 				row.altName = nil
 				row.truncatedFallback = true
@@ -2702,7 +2865,14 @@ ns.AHCancelEngine = AHCancelEngine
 				row.altName = nil
 			end
 		elseif externalAhead > 0 then
-			row.rawLiveStatus = "undercut"
+			local holdStatus, relDep = evaluateV8HoldStatus(row, false, externalAhead, minExternalPrice or minPrice, myBuyout, true)
+			row.relistDeposit = relDep
+			if holdStatus then
+				row.rawLiveStatus = holdStatus
+				row.holdReason = holdStatus
+			else
+				row.rawLiveStatus = "undercut"
+			end
 			row.itemsAhead = totalAhead
 			row.minPrice = minExternalPrice or minPrice
 			row.altName = nil
@@ -3441,6 +3611,16 @@ ns.AHCancelEngine = AHCancelEngine
 		return S
 	end
 
+	function AHCancelEngine.GetV8Config()
+		return S.v8Cfg
+	end
+
+	function AHCancelEngine.SetV8Config(key, value)
+		if type(key) ~= "string" or S.v8Cfg[key] == nil then return false end
+		S.v8Cfg[key] = value
+		return true
+	end
+
 	function AHCancelEngine.GetVariantUndercutMap(econKey)
 		if (not S.ownedLoaded) or type(S.ownedRows) ~= "table" or #S.ownedRows == 0 then
 			return {}
@@ -3856,10 +4036,15 @@ ns.AHCancelEngine = AHCancelEngine
 		updateSingleItemGroup(row.itemID)
 		advanceSelectionAfterCancel(aid)
 		syncEventRegistration()
-		setNotice(string.format("Canceling %s x%d (%s)...",
+		local depLoss = safeNum(row.relistDeposit) or estimateRowRelistDeposit(row)
+		local depSuffix = (depLoss and depLoss > 0)
+			and (" [Dep: -" .. formatNoticePrice(depLoss) .. "]")
+			or ""
+		setNotice(string.format("Canceling %s x%d (%s)%s...",
 			tostring(row.name or "auction"),
 			row.quantity or 1,
-			formatNoticePrice(row.unitPrice)), "info")
+			formatNoticePrice(row.unitPrice),
+			depSuffix), "info")
 
 		local okCall = pcall(ah.CancelAuction, aid)
 		if not okCall then

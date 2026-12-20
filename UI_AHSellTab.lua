@@ -171,7 +171,33 @@ local SELL_STATIC = {
 			fillL = { 0.92, 0.93, 0.95, 0.96 }, fillD = { 0.10, 0.14, 0.16, 0.85 },
 			strokeL = { 0.55, 0.60, 0.66, 0.65 }, strokeD = { 0.55, 0.62, 0.68, 0.55 },
 		},
+		shield_bait = {
+			tip = "Lowball Shield skipped a thin bait listing and anchored to a clean market tier. Click to match Ask #1 instead.",
+			fillL = { 0.99, 0.93, 0.80, 0.98 }, fillD = { 0.28, 0.16, 0.04, 0.94 },
+			strokeL = { 0.72, 0.44, 0.04, 0.86 }, strokeD = { 0.96, 0.64, 0.18, 0.90 },
+		},
+		shield_spike = {
+			tip = "Spike Guard capped an outlier ask against normalized market body. Click to match Ask #1 instead.",
+			fillL = { 0.99, 0.93, 0.80, 0.98 }, fillD = { 0.28, 0.16, 0.04, 0.94 },
+			strokeL = { 0.72, 0.44, 0.04, 0.86 }, strokeD = { 0.96, 0.64, 0.18, 0.90 },
+		},
+		shield_wall = {
+			tip = "Deep lowball wall detected well below normalized market body. Click to jump to Body price.",
+			fillL = { 0.99, 0.91, 0.78, 0.98 }, fillD = { 0.28, 0.13, 0.04, 0.94 },
+			strokeL = { 0.72, 0.38, 0.04, 0.88 }, strokeD = { 0.96, 0.56, 0.16, 0.90 },
+		},
+		shield_bypass = {
+			tip = "Lowball Shield ignored: pricing directly off raw Ask #1. Click to re-enable Shield.",
+			fillL = { 0.99, 0.96, 0.88, 0.98 }, fillD = { 0.14, 0.11, 0.05, 0.92 },
+			strokeL = { 0.72, 0.44, 0.04, 0.86 }, strokeD = { 0.96, 0.64, 0.18, 0.88 },
+		},
 	},
+	shieldBtnFillL = { 0.98, 0.91, 0.76, 1.0 },
+	shieldBtnFillD = { 0.30, 0.17, 0.04, 0.96 },
+	shieldBtnStrokeL = { 0.72, 0.44, 0.04, 0.90 },
+	shieldBtnStrokeD = { 0.96, 0.64, 0.18, 0.92 },
+	shieldBtnTextL = { 0.44, 0.24, 0.00, 1.0 },
+	shieldBtnTextD = { 1.00, 0.92, 0.74, 1.0 },
 }
 
 local function formatSellTitle(of, item)
@@ -713,11 +739,18 @@ local function isSellSpaceEligible()
 	local isLegacy = (_G.IsUsingLegacyAuctionClient and _G.IsUsingLegacyAuctionClient() == true)
 	local hasAHContext = (cur ~= nil and cur.channel ~= "vendor")
 		or (sl ~= nil and sl.pendingPost ~= nil)
-	return (not isLegacy)
-		and isAHOpensafe()
-		and AHSellTab.IsShown()
-		and hasAHContext
-		and not (sl and sl.warningConfirm ~= nil)
+	if not ((not isLegacy) and isAHOpensafe() and AHSellTab.IsShown() and hasAHContext) then
+		return false
+	end
+	if sl and sl.warningConfirm ~= nil then
+		return false
+	end
+	if cur and (sl == nil or sl.pendingPost == nil) and of and type(of.IsSellItemBelowBreakEven) == "function" then
+		if of.IsSellItemBelowBreakEven(cur) == true then
+			return false
+		end
+	end
+	return true
 end
 
 function AHSellTab.SyncSpaceBinding(forceClear)
@@ -984,6 +1017,15 @@ local function updateSellSummaryReadouts(of, cur, qty, effUnit, curDur, isLight,
 	end
 	local lowMoney = (playerMoney ~= nil and dep > playerMoney)
 
+	if AHSellTab.sellDepRow then
+		AHSellTab.sellDepRow._curItem = cur
+		AHSellTab.sellDepRow._postQty = q
+		AHSellTab.sellDepRow._effUnit = unit
+		AHSellTab.sellDepRow._curDur = dur
+		AHSellTab.sellDepRow._dep = dep
+		AHSellTab.sellDepRow._netTotal = netTotal
+		AHSellTab.sellDepRow._cutRate = cutRate
+	end
 	if AHSellTab.sellDepRow and AHSellTab.sellDepRow.plate then
 		local depPlateKey = (lowMoney and "1:" or "0:") .. (isLight and "L" or "D")
 		if AHSellTab.sellDepRow._depPlateKey ~= depPlateKey then
@@ -1531,7 +1573,35 @@ AHSellTab._h = {
 		local isDepWarn = (sref.depositCaution == true) or isDmr2h
 		local expFailedRelists = tonumber(sref.expectedFailedRelists)
 			or (efRow and tonumber(efRow.expectedFailedRelists))
-			or ((sellOddsPct and sellOddsPct > 0 and sellOddsPct < 100) and ((100 - sellOddsPct) / sellOddsPct) or 0.5)
+			or ((sellOddsPct and sellOddsPct > 0 and sellOddsPct < 100) and ((100 - sellOddsPct) / sellOddsPct) or nil)
+		if expFailedRelists == nil then
+			local md = ns.MarketDefense
+			local vel = (cur.itemID and ns.Pricing and type(ns.Pricing.GetItemSnapshotVelocityRaw) == "function")
+				and ns.Pricing.GetItemSnapshotVelocityRaw(cur.itemID, econKey) or nil
+			if md and type(md.EvalCompetitionAndFill) == "function" and type(vel) == "table"
+				and (tonumber(vel.estDailySold) or 0) > 0 then
+				local h24 = (ns.Pricing and type(ns.Pricing.GetItemSnapshotHist24) == "function")
+					and ns.Pricing.GetItemSnapshotHist24(cur.itemID, econKey) or nil
+				local sellersEst = math.max(1, tonumber(cur.shieldCompSellers) or 1)
+				local uc24 = (type(md.ComputeUndercutFreq24h) == "function")
+					and md.ComputeUndercutFreq24h(h24, sellersEst) or 0.25
+				local _, _, _, burnC = md.EvalCompetitionAndFill(
+					sellersEst,
+					math.max(1, tonumber(cur.shieldTotalCompQty) or 1),
+					vel.estDailySold,
+					0.15,
+					1,
+					uc24,
+					cur.isCommodity == true,
+					8,
+					0,
+					0
+				)
+				expFailedRelists = tonumber(burnC) or 0.5
+			else
+				expFailedRelists = 0.5
+			end
+		end
 		local estGross = math.max(0, (safeExitCap or fairClearPrice or tonumber(sref.suggestCopper) or 0))
 		local rawStopBudget = math.floor(unitDep * expFailedRelists + 0.5)
 		local maxStopCap = math.floor(estGross * 0.25 + 0.5)
@@ -1575,7 +1645,7 @@ AHSellTab._h = {
 			if wide then
 				local parts = {}
 				if hasM5 then
-					parts[#parts + 1] = (safeExitCap and safeExitCap > 0) and "M5 Cap" or "M5"
+					parts[#parts + 1] = (safeExitCap and safeExitCap > 0) and "Safe Cap" or "Safe"
 				else
 					local tagStr = tostring(sref.tag or "")
 					if tagStr ~= "" then parts[#parts + 1] = tagStr end
@@ -1739,6 +1809,223 @@ AHSellTab._h = {
 		self._hovered = false
 		AHSellTab._h.paintSellSuggestRowChrome(self, isLightTheme(), self._stateKind or "normal", false)
 		if _G.GameTooltip and _G.GameTooltip.Hide then _G.GameTooltip:Hide() end
+	end,
+	-- Zero-alloc active undercut check against AHCancelEngine.GetState().ownedRows
+	hasActiveUndercutForItem = function(cur)
+		if type(cur) ~= "table" or not cur.itemID or cur.itemID <= 0 then return false end
+		local eng = ns.AHCancelEngine
+		if not (eng and type(eng.GetState) == "function") then return false end
+		local st = eng.GetState()
+		local rows = st and st.ownedRows
+		if type(rows) ~= "table" or #rows == 0 then return false end
+		local cid = cur.itemID
+		local isComm = (cur.isCommodity == true)
+		local curSuf = (not isComm) and (tonumber(cur.suffixID) or 0) or 0
+		if (not isComm) and curSuf == 0 and type(cur.itemLink) == "string" and cur.itemLink ~= "" then
+			if cur._ucSufLink == cur.itemLink then
+				curSuf = cur._ucSufID or 0
+			else
+				local ad = ns.ArmoryData
+				if ad and type(ad.ResolveSuffixFromLink) == "function" then
+					local okS, _, _, ls = pcall(ad.ResolveSuffixFromLink, cur.itemLink)
+					if okS and tonumber(ls) then curSuf = math.floor(tonumber(ls)) end
+				end
+				cur._ucSufLink = cur.itemLink
+				cur._ucSufID = curSuf
+			end
+		end
+		for i = 1, #rows do
+			local r = rows[i]
+			if r and r.itemID == cid and (not r.isSold) and (not r.isCanceled) and (not r.pendingCancel)
+				and r.liveScanned == true and r.status == "undercut" then
+				if isComm or curSuf == 0 then
+					return true
+				end
+				local rSuf = (r.compareKey and tonumber(r.compareKey.itemSuffix))
+					or (r.itemKey and tonumber(r.itemKey.itemSuffix)) or 0
+				if rSuf == 0 or rSuf == curSuf then
+					return true
+				end
+			end
+		end
+		return false
+	end,
+	-- Dynamic deposit & Max Relists Before Loss hover tooltip on sellDepRow
+	onSellDepEnter = function(self)
+		local tt = _G.GameTooltip
+		if not (tt and tt.SetOwner) then return end
+		tt:SetOwner(self, "ANCHOR_TOP")
+		tt:AddLine("Auction Deposit & Relist Burn", 1.0, 0.85, 0.35)
+		tt:AddLine("Upfront deposit refunded on sale; forfeited if canceled or expired.", 0.84, 0.86, 0.90, true)
+		local cur = self._curItem
+		local of = getOrderFlow()
+		local q = math.max(1, tonumber(self._postQty) or 1)
+		local curDur = tonumber(self._curDur) or 2
+		local curDep = math.max(0, tonumber(self._dep) or 0)
+		local function tipMoney(copper)
+			if ns.FormatMoneyCompact then return ns.FormatMoneyCompact(copper) end
+			return formatSellCoinMoney(copper)
+		end
+		if cur and of and type(of.ComputeSellDeposit) == "function" then
+			local r1 = of.ComputeSellDeposit(cur, 1, q)
+			local r2 = of.ComputeSellDeposit(cur, 2, q)
+			local r3 = of.ComputeSellDeposit(cur, 3, q)
+			local d1 = math.max(0, math.floor(tonumber(r1) or 0))
+			local d2 = math.max(0, math.floor(tonumber(r2) or 0))
+			local d3 = math.max(0, math.floor(tonumber(r3) or 0))
+			tt:AddDoubleLine("2h / 8h / 24h Deposit",
+				tipMoney(d1) .. "  /  " .. tipMoney(d2) .. "  /  " .. tipMoney(d3),
+				0.90, 0.92, 0.95, 0.96, 0.97, 0.99)
+		end
+		local costRow = AHSellTab.sellCostRow
+		local ref = (costRow and costRow._lastCur == cur) and costRow._costRef or nil
+		local netTot = tonumber(self._netTotal) or 0
+		if ref and (not costRow._isLoot) and (not costRow._isZeroCost) and (tonumber(ref.unitCost) or 0) > 0 and netTot > 0 then
+			local estProfitTotal = netTot - math.floor(ref.unitCost * q + 0.5)
+			if curDep > 0 then
+				if estProfitTotal > 0 then
+					local pctOfProfit = (curDep / estProfitTotal) * 100
+					local maxRelists = math.floor(estProfitTotal / curDep)
+					local lr, lg, lb = (maxRelists <= 2) and 1.0 or 0.30, (maxRelists <= 2) and 0.65 or 0.88, (maxRelists <= 2) and 0.18 or 0.45
+					tt:AddDoubleLine("Deposit / Est. Profit", string.format("%.1f%% (%s)", pctOfProfit, SELL_DUR_LABELS[curDur] or "8h"), 0.90, 0.92, 0.95, lr, lg, lb)
+					tt:AddDoubleLine("Max Relists Before Loss", tostring(maxRelists), 0.90, 0.92, 0.95, lr, lg, lb)
+				else
+					tt:AddDoubleLine("Max Relists Before Loss", "0 (Below Break-Even)", 0.90, 0.92, 0.95, 1.0, 0.38, 0.36)
+				end
+			end
+		elseif curDep > 0 then
+			tt:AddDoubleLine("Max Relists Before Loss", "N/A (no cost basis)", 0.90, 0.92, 0.95, 0.72, 0.76, 0.82)
+		end
+		if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(tt) end
+		tt:Show()
+	end,
+	-- Zero-shift shield notice banner + pooled sellShieldOverrideBtn updater (cached -> 0 alloc steady state)
+	updateShieldNotice = function(cur, sl, isLight, themeSig)
+		local bar = AHSellTab.noticeBar
+		local fs = AHSellTab.noticeFs
+		local btn = AHSellTab.sellShieldOverrideBtn
+		if not (bar and fs) then return end
+		local C = AHSellTab._c
+		local hasPriority = (sl ~= nil and (sl.warningConfirm ~= nil or sl.pendingPost ~= nil))
+		local shState = (not hasPriority and cur ~= nil) and cur.shieldState or nil
+		local isShieldBanner = (shState == "lowball_wick" or shState == "lowball_wick_solo"
+			or shState == "upward_spike" or shState == "sandwich_clamped"
+			or shState == "deep_lowball_wall" or shState == "self_lowball"
+			or shState == "deep_spike_warn" or shState == "thin_spread_info"
+			or shState == "bid_only")
+		local shBypass = (cur ~= nil and cur.shieldBypassed == true)
+		local shSerial = (cur ~= nil and cur.shieldScanSerial) or 0
+		local wide = (AHSellTab._isWideTopBar ~= false)
+		local rawNotice = sl and sl.notice or nil
+		local rawKind = sl and sl.noticeKind or nil
+
+		if bar._snCur == cur and bar._snSerial == shSerial and bar._snBypass == shBypass
+			and bar._snState == shState and bar._snPriority == hasPriority
+			and bar._snNotice == rawNotice and bar._snKind == rawKind
+			and bar._snLight == isLight and bar._snWide == wide and bar._snSkin == themeSig then
+			return
+		end
+		bar._snCur = cur
+		bar._snSerial = shSerial
+		bar._snBypass = shBypass
+		bar._snState = shState
+		bar._snPriority = hasPriority
+		bar._snNotice = rawNotice
+		bar._snKind = rawKind
+		bar._snLight = isLight
+		bar._snWide = wide
+		bar._snSkin = themeSig
+
+		local effNotice = rawNotice
+		local effKind = rawKind
+		local btnAction, btnLabel = nil, nil
+
+		if isShieldBanner and cur then
+			local fmt = ns.FormatMoneyCompact
+			local function fm(c)
+				return (fmt and c and c > 0) and fmt(c) or "0c"
+			end
+			effKind = (shState == "thin_spread_info") and "info" or "warning"
+			if shBypass then
+				if shState == "self_lowball" and (cur.liveUnit or 0) > 0 then
+					effNotice = string.format("Shield ignored: matching own listing (%s).", fm(cur.liveUnit))
+				else
+					effNotice = string.format("Shield ignored: matching Ask #1 (%s).", fm(cur.shieldRawAsk1))
+				end
+				btnAction = "reenable"
+				btnLabel = "Re-enable"
+			elseif shState == "lowball_wick" then
+				effNotice = string.format("Lowball bait skipped: %du @ %s (%d%% depth) -> Ask #2 (%s, %du).",
+					cur.shieldSkippedQty or 1, fm(cur.shieldRawAsk1), cur.shieldAsk1DepthPct or 0,
+					fm(cur.shieldAsk2Price or cur.shieldAnchorPrice), cur.shieldAsk2Qty or 0)
+				btnAction = "bypass"
+				btnLabel = "Match Ask #1"
+			elseif shState == "lowball_wick_solo" then
+				effNotice = string.format("%du bait @ %s vs %s body -> anchored to %s body.",
+					cur.shieldAsk1Qty or 1, fm(cur.shieldRawAsk1), fm(cur.shieldBodyPrice), fm(cur.shieldBodyPrice))
+				btnAction = "bypass"
+				btnLabel = "Match Ask #1"
+			elseif shState == "upward_spike" then
+				effNotice = string.format("Spike capped: %du @ %s vs %s body -> anchored to %s.",
+					cur.shieldAsk1Qty or 1, fm(cur.shieldRawSpikePrice), fm(cur.shieldBodyPrice), fm(cur.shieldAnchorPrice))
+				btnAction = "bypass"
+				btnLabel = "Match Ask #1"
+			elseif shState == "sandwich_clamped" then
+				effNotice = string.format("Bait (%s) & spike (%s) skipped -> anchored to %s.",
+					fm(cur.shieldRawAsk1), fm(cur.shieldRawSpikePrice), fm(cur.shieldAnchorPrice))
+				btnAction = "bypass"
+				btnLabel = "Match Ask #1"
+			elseif shState == "deep_lowball_wall" then
+				effNotice = string.format("Deep wall: %du (%d%% depth) @ %s vs %s body. Check loss.",
+					cur.shieldAsk1Qty or 0, cur.shieldAsk1DepthPct or 0, fm(cur.shieldRawAsk1), fm(cur.shieldBodyPrice))
+				if (cur.shieldBodyPrice or 0) > 0 then
+					btnAction = "use_body"
+					btnLabel = "Use Body"
+				end
+			elseif shState == "self_lowball" then
+				effNotice = string.format("Own 1u lowball skipped -> anchored to rival (%s).", fm(cur.shieldAnchorPrice))
+				btnAction = "bypass"
+				btnLabel = "Match Own"
+			elseif shState == "deep_spike_warn" then
+				effNotice = string.format("Market +200%% vs body (%s) - high relist risk.", fm(cur.shieldBodyPrice))
+			elseif shState == "thin_spread_info" then
+				effNotice = string.format("Wide spread: %s vs %s (no history).", fm(cur.shieldRawAsk1), fm(cur.shieldAsk2Price))
+			elseif shState == "bid_only" then
+				effNotice = "Bid-only market (no buyouts) - verify Buyout price."
+			end
+		end
+
+		local showBtn = (btn ~= nil and btnAction ~= nil)
+		if btn then
+			btn._action = btnAction
+			if showBtn then
+				local bw = wide and 108 or 92
+				if btn._lastW ~= bw then
+					btn._lastW = bw
+					btn:SetWidth(bw)
+				end
+				C.setBtnText(btn, btnLabel or "Match Ask #1")
+				C.syncBtn(btn, true, "sh:" .. themeSig,
+					isLight and SELL_STATIC.shieldBtnFillL or SELL_STATIC.shieldBtnFillD,
+					isLight and SELL_STATIC.shieldBtnStrokeL or SELL_STATIC.shieldBtnStrokeD,
+					isLight and SELL_STATIC.shieldBtnTextL or SELL_STATIC.shieldBtnTextD)
+				C.setShown(btn, true)
+			else
+				C.setShown(btn, false)
+			end
+		end
+
+		if bar._snBtnShown ~= showBtn then
+			bar._snBtnShown = showBtn
+			fs:ClearAllPoints()
+			fs:SetPoint("LEFT", bar, "LEFT", 8, 0)
+			if showBtn and btn then
+				fs:SetPoint("RIGHT", btn, "LEFT", -6, 0)
+			else
+				fs:SetPoint("RIGHT", bar, "RIGHT", -8, 0)
+			end
+		end
+		AHChrome.PaintNoticeBanner(bar, fs, effNotice, effKind, isLight)
 	end,
 	onHistorySparkEnter = function(self)
 		local tt = _G.GameTooltip
@@ -2508,34 +2795,75 @@ local function buildUI()
 			{ 0.34, 0.83, 0.91, 0.65 },
 			{ layer = "BACKGROUND", sub = 0, cornerSize = 6, noSpecular = true })
 		priceSrcPill:SetScript("OnClick", function(self)
-			if self._srcKey ~= "custom" then return end
+			local sk = self._srcKey
+			if sk ~= "custom" and sk ~= "shield_bait" and sk ~= "shield_spike"
+				and sk ~= "shield_wall" and sk ~= "shield_bypass" then
+				return
+			end
 			clearSellInputFocus()
 			local of = getOrderFlow()
 			local sl = of and of.GetState and of.GetState().stages.sell
 			local cur = sl and sl.items and sl.items[sl.activeIndex]
-			if cur and of.SetSellItemPrice then
-				local prevSerial = AHSellTab._renderSerial or 0
-				AHSellTab._forceSyncPriceBoxes = true
-				local okCall = pcall(of.SetSellItemPrice, sl.activeIndex, nil, nil)
-				if okCall and (AHSellTab._renderSerial or 0) == prevSerial then
-					pcall(AHSellTab.Render)
-				end
-				AHSellTab._forceSyncPriceBoxes = false
+			if not cur then return end
+			local prevSerial = AHSellTab._renderSerial or 0
+			AHSellTab._forceSyncPriceBoxes = true
+			local okCall = false
+			if sk == "custom" and of.SetSellItemPrice then
+				okCall = pcall(of.SetSellItemPrice, sl.activeIndex, nil, nil)
+			elseif (sk == "shield_bait" or sk == "shield_spike") and of.SetSellShieldBypass then
+				okCall = pcall(of.SetSellShieldBypass, sl.activeIndex, true)
+			elseif sk == "shield_bypass" and of.SetSellShieldBypass then
+				okCall = pcall(of.SetSellShieldBypass, sl.activeIndex, false)
+			elseif sk == "shield_wall" and of.ApplySellBodyPrice then
+				okCall = pcall(of.ApplySellBodyPrice, sl.activeIndex)
 			end
+			if okCall and (AHSellTab._renderSerial or 0) == prevSerial then
+				pcall(AHSellTab.Render)
+			end
+			AHSellTab._forceSyncPriceBoxes = false
 		end)
 		priceSrcPill:SetScript("OnEnter", function(self)
-			if self._srcKey == "custom" and self.plate and self.plate.SetStroke then
+			local sk = self._srcKey
+			local isInteractive = (sk == "custom" or sk == "shield_bait" or sk == "shield_spike"
+				or sk == "shield_wall" or sk == "shield_bypass")
+			if isInteractive and self.plate and self.plate.SetStroke then
 				self.plate:SetStroke(1.00, 0.84, 0.36, 0.98)
 			end
 			if not (_G.GameTooltip and _G.GameTooltip.SetOwner) then return end
 			_G.GameTooltip:SetOwner(self, "ANCHOR_TOP")
-			_G.GameTooltip:AddLine(self._srcKey == "custom" and "Custom Price (Click to Reset)" or "Price Source", 1, 0.85, 0.35)
-			_G.GameTooltip:AddLine(self._srcTip or "Active pricing source used for the current Unit Price.", 0.86, 0.86, 0.90, true)
+			local cur = self._curItem
+			local fm = ns.FormatMoneyCompact
+			if sk == "custom" then
+				_G.GameTooltip:AddLine("Custom Price (Click to Reset)", 1, 0.85, 0.35)
+				_G.GameTooltip:AddLine(self._srcTip or "Active pricing source used for the current Unit Price.", 0.86, 0.86, 0.90, true)
+			elseif sk == "shield_bait" and cur and fm then
+				_G.GameTooltip:AddLine("Lowball Shield Active (Click to Match Ask #1)", 1.0, 0.72, 0.22)
+				_G.GameTooltip:AddLine(string.format("Skipped: %du @ %s (%d%% depth)", cur.shieldSkippedQty or 1, fm(cur.shieldRawAsk1 or 0), cur.shieldAsk1DepthPct or 0), 0.92, 0.92, 0.95)
+				_G.GameTooltip:AddLine(string.format("Clean Anchor: %s | Body: %s", fm(cur.shieldAnchorPrice or 0), (cur.shieldBodyPrice or 0) > 0 and fm(cur.shieldBodyPrice) or "n/a"), 0.86, 0.88, 0.92)
+			elseif sk == "shield_spike" and cur and fm then
+				_G.GameTooltip:AddLine("Upward Spike Guard (Click to Match Ask #1)", 1.0, 0.72, 0.22)
+				_G.GameTooltip:AddLine(string.format("Raw Ask: %s vs Body: %s", fm(cur.shieldRawSpikePrice or 0), fm(cur.shieldBodyPrice or 0)), 0.92, 0.92, 0.95)
+				_G.GameTooltip:AddLine(string.format("Capped Anchor: %s (1.5x scarcity cap)", fm(cur.shieldAnchorPrice or 0)), 0.86, 0.88, 0.92)
+			elseif sk == "shield_wall" and cur and fm then
+				_G.GameTooltip:AddLine("Deep Market Drop (Click to Use Body)", 1.0, 0.65, 0.20)
+				_G.GameTooltip:AddLine(string.format("Wall: %du (%d%% depth) @ %s", cur.shieldAsk1Qty or 0, cur.shieldAsk1DepthPct or 0, fm(cur.shieldRawAsk1 or 0)), 0.92, 0.92, 0.95)
+				_G.GameTooltip:AddLine(string.format("Normalized Body: %s", fm(cur.shieldBodyPrice or 0)), 0.86, 0.88, 0.92)
+			elseif sk == "shield_bypass" and cur and fm then
+				_G.GameTooltip:AddLine("Shield Ignored (Click to Re-enable)", 1.0, 0.72, 0.22)
+				_G.GameTooltip:AddLine(string.format("Using raw Ask #1: %s", fm(cur.shieldRawAsk1 or 0)), 0.92, 0.92, 0.95)
+				_G.GameTooltip:AddLine("Click to snap back to shielded clean anchor.", 0.86, 0.88, 0.92)
+			else
+				_G.GameTooltip:AddLine("Price Source", 1, 0.85, 0.35)
+				_G.GameTooltip:AddLine(self._srcTip or "Active pricing source used for the current Unit Price.", 0.86, 0.86, 0.90, true)
+			end
 			if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(_G.GameTooltip) end
 			_G.GameTooltip:Show()
 		end)
 		priceSrcPill:SetScript("OnLeave", function(self)
-			if self._srcKey == "custom" and self.plate and self.plate.SetStroke and self._baseStroke then
+			local sk = self._srcKey
+			local isInteractive = (sk == "custom" or sk == "shield_bait" or sk == "shield_spike"
+				or sk == "shield_wall" or sk == "shield_bypass")
+			if isInteractive and self.plate and self.plate.SetStroke and self._baseStroke then
 				local s = self._baseStroke
 				self.plate:SetStroke(s[1], s[2], s[3], s[4])
 			end
@@ -2811,7 +3139,16 @@ local function buildUI()
 			{ 0.725, 0.541, 0.180, 0.74 },
 			{ layer = "BACKGROUND", sub = 0, cornerSize = 6, noSpecular = true })
 		H.decorateObsidianWell(depRow, "glass_r8", 6)
-		addTip(depRow, "Auction Deposit", "Upfront deposit held while your auction is active. Refunded when sold; forfeited if canceled or expired.")
+		if depRow.SetScript then
+			depRow:SetScript("OnEnter", function(self)
+				if AHSellTab._h and AHSellTab._h.onSellDepEnter then
+					AHSellTab._h.onSellDepEnter(self)
+				end
+			end)
+			depRow:SetScript("OnLeave", function()
+				if _G.GameTooltip and _G.GameTooltip.Hide then _G.GameTooltip:Hide() end
+			end)
+		end
 		AHSellTab.sellDepRow = depRow
 
 		local depLbl = depRow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -2988,10 +3325,36 @@ local function buildUI()
 		AHSellTab.sellNetValFs = netValFs
 	end
 
-	-- Always-Shown Zero-Shift Notice Banner directly under Top Sale Bar
+	-- Always-Shown Zero-Shift Notice Banner directly under Top Sale Bar (+ 1 pooled shield override button)
 	local noticeBar, noticeFs = AHChrome.BuildNoticeBanner(tabFrame, topBar)
 	AHSellTab.noticeBar = noticeBar
 	AHSellTab.noticeFs = noticeFs
+	local shieldOverrideBtn = makeFramedBtn(noticeBar, 108, 18, "Match Ask #1", 9)
+	shieldOverrideBtn:SetPoint("RIGHT", noticeBar, "RIGHT", -4, 0)
+	shieldOverrideBtn:SetScript("OnClick", function(self)
+		clearSellInputFocus()
+		local of = getOrderFlow()
+		local sl = of and of.GetState and of.GetState().stages.sell
+		local cur = sl and sl.items and sl.items[sl.activeIndex]
+		if not cur then return end
+		local act = self._action
+		local prevSerial = AHSellTab._renderSerial or 0
+		AHSellTab._forceSyncPriceBoxes = true
+		local okCall = false
+		if act == "bypass" and of.SetSellShieldBypass then
+			okCall = pcall(of.SetSellShieldBypass, sl.activeIndex, true)
+		elseif act == "reenable" and of.SetSellShieldBypass then
+			okCall = pcall(of.SetSellShieldBypass, sl.activeIndex, false)
+		elseif act == "use_body" and of.ApplySellBodyPrice then
+			okCall = pcall(of.ApplySellBodyPrice, sl.activeIndex)
+		end
+		if okCall and (AHSellTab._renderSerial or 0) == prevSerial then
+			pcall(AHSellTab.Render)
+		end
+		AHSellTab._forceSyncPriceBoxes = false
+	end)
+	shieldOverrideBtn:Hide()
+	AHSellTab.sellShieldOverrideBtn = shieldOverrideBtn
 
 	-- Bottom-Left Categorized Bag Pane (permanently anchored below noticeBar for zero layout shift)
 	local bagPane = CreateFrame("Frame", nil, tabFrame)
@@ -3391,6 +3754,25 @@ local function buildUI()
 			else
 				GameTooltip:AddLine("Click: Undercut using Rule", 1.0, 0.85, 0.35)
 				GameTooltip:AddLine("Shift-Click: Match exact price", 0.72, 0.86, 1.0)
+			end
+			local rec = self._listing
+			local rq = math.max(1, tonumber(rec.quantity) or 1)
+			local totD = math.max(rq, tonumber(self._totalDepthQty) or rq)
+			local pctD = math.floor(rq * 100 / totD + 0.5)
+			local sCnt = tonumber(rec.totalNumberOfOwners) or (type(rec.owners) == "table" and #rec.owners) or tonumber(rec.auctionCount) or 0
+			local sTxt = (sCnt > 0) and tostring(math.floor(sCnt)) or "?"
+			GameTooltip:AddLine(string.format("Depth: %du (%d%% of %du) | Sellers: %s", rq, pctD, totD, sTxt), 0.78, 0.82, 0.88)
+			if self._pBait == true then
+				local curIt = self._curItem
+				local refP = curIt and (tonumber(curIt.shieldAsk2Price) or tonumber(curIt.shieldBodyPrice) or tonumber(curIt.shieldAnchorPrice)) or 0
+				local recP = tonumber(rec.price) or 0
+				if refP > 0 and recP > 0 and recP < refP then
+					local dropPct = math.floor((1 - (recP / refP)) * 100 + 0.5)
+					local refLbl = (curIt and (tonumber(curIt.shieldAsk2Price) or 0) > 0) and "Ask #2" or "body"
+					GameTooltip:AddLine(string.format("Skipped by Lowball Shield (-%d%% vs %s)", dropPct, refLbl), 1.0, 0.68, 0.20)
+				else
+					GameTooltip:AddLine("Skipped by Lowball Shield", 1.0, 0.68, 0.20)
+				end
 			end
 			if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(GameTooltip) end
 			GameTooltip:Show()
@@ -4646,9 +5028,13 @@ renderPricesList = function(of, sl, cur, isLight)
 	local warnHex = palHex("hexWarning", "ff9230")
 	for i = 1, SELL_PRICES_VISIBLE_ROWS do
 		local pr = AHSellTab.sellPricesRows[i]
-		local rec = (i <= visPRows) and listings[pricesScrollOffset + i] or nil
+		local rowIdx = pricesScrollOffset + i
+		local rec = (i <= visPRows) and listings[rowIdx] or nil
 		if rec then
 			pr._listing = rec
+			pr._rowIdx = rowIdx
+			pr._curItem = cur
+			pr._totalDepthQty = totalDepthQty
 			local recHasBuyout = (rec.price ~= nil and rec.price > 0)
 			local recIsBidOnly = (not recHasBuyout) and (rec.bidPrice ~= nil and rec.bidPrice > 0)
 			local recPrice = recHasBuyout and rec.price or rec.bidPrice
@@ -4680,6 +5066,18 @@ renderPricesList = function(of, sl, cur, isLight)
 					end
 				end
 			end
+			local isBaitRow = false
+			if cur and (not isOwn) and (not ownAltName) and recHasBuyout and (cur.shieldSkippedTiers or 0) > 0 then
+				local shSt = cur.shieldState
+				if shSt == "lowball_wick" and (cur.shieldAnchorRowIdx or 0) > 0 then
+					isBaitRow = (rowIdx < cur.shieldAnchorRowIdx)
+				elseif shSt == "lowball_wick_solo" then
+					isBaitRow = true
+				elseif shSt == "sandwich_clamped" then
+					local rawSpk = tonumber(cur.shieldRawSpikePrice) or 0
+					isBaitRow = (rawSpk > 0 and rec.price < rawSpk)
+				end
+			end
 			local dirty = pr._pInit ~= true
 				or pr._pPrice ~= rec.price
 				or pr._pBid ~= rec.bidPrice
@@ -4688,6 +5086,7 @@ renderPricesList = function(of, sl, cur, isLight)
 				or pr._pOwn ~= isOwn
 				or pr._pOwnCnt ~= ownCnt
 				or pr._pAlt ~= ownAltName
+				or pr._pBait ~= isBaitRow
 				or pr._pSel ~= isSelected
 				or pr._pRunD ~= runningDepthQty
 				or pr._pTotD ~= totalDepthQty
@@ -4705,6 +5104,7 @@ renderPricesList = function(of, sl, cur, isLight)
 				pr._pOwn = isOwn
 				pr._pOwnCnt = ownCnt
 				pr._pAlt = ownAltName
+				pr._pBait = isBaitRow
 				pr._pSel = isSelected
 				pr._pRunD = runningDepthQty
 				pr._pTotD = totalDepthQty
@@ -4715,7 +5115,7 @@ renderPricesList = function(of, sl, cur, isLight)
 				pr._pCurRev = curRev
 				pr._lastRenderVer = (pr._lastRenderVer or 0) + 1
 
-				local bgMode = isOwn and 1 or (isSelected and 2 or (((i % 2) == 0) and 3 or 4))
+				local bgMode = isOwn and 1 or (isSelected and 2 or (isBaitRow and 5 or (((i % 2) == 0) and 3 or 4)))
 				if pr._bgMode ~= bgMode or pr._bgLight ~= isLight then
 					pr._bgMode = bgMode
 					pr._bgLight = isLight
@@ -4723,6 +5123,8 @@ renderPricesList = function(of, sl, cur, isLight)
 						pr.bg:SetColorTexture(isLight and 0.00 or 0.06, isLight and 0.48 or 0.24, isLight and 0.18 or 0.14, isLight and 0.12 or 0.55)
 					elseif bgMode == 2 then
 						pr.bg:SetColorTexture(isLight and 0.82 or 0.85, isLight and 0.62 or 0.68, isLight and 0.14 or 0.22, isLight and 0.18 or 0.20)
+					elseif bgMode == 5 then
+						pr.bg:SetColorTexture(isLight and 0.88 or 0.96, isLight and 0.54 or 0.64, isLight and 0.08 or 0.18, isLight and 0.16 or 0.14)
 					elseif bgMode == 3 then
 						pr.bg:SetColorTexture(isLight and 0.00 or 1.00, isLight and 0.00 or 1.00, isLight and 0.00 or 1.00, isLight and 0.03 or 0.04)
 					else
@@ -4783,6 +5185,8 @@ renderPricesList = function(of, sl, cur, isLight)
 					end
 				elseif ownAltName then
 					C.setText(pr.c5, warnHex .. "Alt|r")
+				elseif isBaitRow then
+					C.setText(pr.c5, warnHex .. "Bait|r")
 				else
 					C.setText(pr.c5, mutedDash)
 				end
@@ -4790,6 +5194,8 @@ renderPricesList = function(of, sl, cur, isLight)
 			C.setShown(pr, true)
 		else
 			pr._listing = nil
+			pr._curItem = nil
+			pr._pBait = false
 			pr._isSelected = false
 			pr._depthFrac = nil
 			pr._pInit = nil
@@ -5522,8 +5928,8 @@ function AHSellTab.Render()
 	local skinKey = C.getSkinKey()
 	local themeSig = (isLight and "L:" or "D:") .. tostring(skinKey)
 
-	-- Always-Shown Zero-Shift Notice Banner (never hides or re-anchors bottom panes)
-	AHChrome.PaintNoticeBanner(AHSellTab.noticeBar, AHSellTab.noticeFs, sl.notice, sl.noticeKind, isLight)
+	-- Always-Shown Zero-Shift Notice Banner + Pooled Shield Override Button
+	AHSellTab._h.updateShieldNotice(cur, sl, isLight, themeSig)
 
 	-- Compute active item commodity flag & post qty/limit ONCE per Render
 	local isCommItem = false
@@ -5580,28 +5986,72 @@ function AHSellTab.Render()
 		C.setText(AHSellTab.activeFs, titleStr)
 		C.setText(AHSellTab.spotSubFs, palTextHex("hexMutedText", "hexMuted", "aeaeb2") .. subStr .. "|r")
 		if AHSellTab.spotMetaFs then
-			local kindTag
-			if isCommItem then
-				kindTag = "Commodity"
-			else
-				local cid = slotCur.classID
-				if not cid and slotCur.itemID and _G.C_Item and _G.C_Item.GetItemInfoInstant then
-					local okI, _, _, _, _, _, instCid = pcall(_G.C_Item.GetItemInfoInstant, slotCur.itemLink or slotCur.itemID)
-					if okI and type(instCid) == "number" then cid = instCid end
-				end
-				local isPet = (cid == 17) or (type(slotCur.itemLink) == "string" and slotCur.itemLink:find("battlepet:", 1, true) ~= nil)
-				if isPet then
-					kindTag = "Battle Pet"
-				elseif cid == 2 or cid == 4 or cid == 19 then
-					kindTag = "Equipment"
+			local smFs = AHSellTab.spotMetaFs
+			local isScanning = (sl.pendingSearch ~= nil and sl.pendingSearch.itemID == slotCur.itemID)
+			local isUndercut = (not isScanning) and AHSellTab._h.hasActiveUndercutForItem(slotCur)
+			local wideMeta = (AHSellTab._isWideTopBar ~= false)
+			local shSer = slotCur.shieldScanSerial or 0
+			local scanned = (slotCur.listingsScanned == true)
+			if smFs._smCur ~= slotCur or smFs._smSerial ~= shSer or smFs._smScan ~= isScanning
+				or smFs._smScanned ~= scanned or smFs._smUc ~= isUndercut
+				or smFs._smWide ~= wideMeta or smFs._smLight ~= isLight
+				or smFs._smComm ~= isCommItem then
+				smFs._smCur = slotCur
+				smFs._smSerial = shSer
+				smFs._smScan = isScanning
+				smFs._smScanned = scanned
+				smFs._smUc = isUndercut
+				smFs._smWide = wideMeta
+				smFs._smLight = isLight
+				smFs._smComm = isCommItem
+				local kindTag
+				if isCommItem then
+					kindTag = "Commodity"
 				else
-					kindTag = "Item"
+					local cid = slotCur.classID
+					if not cid and slotCur.itemID and _G.C_Item and _G.C_Item.GetItemInfoInstant then
+						local okI, _, _, _, _, _, instCid = pcall(_G.C_Item.GetItemInfoInstant, slotCur.itemLink or slotCur.itemID)
+						if okI and type(instCid) == "number" then cid = instCid end
+					end
+					local isPet = (cid == 17) or (type(slotCur.itemLink) == "string" and slotCur.itemLink:find("battlepet:", 1, true) ~= nil)
+					if isPet then
+						kindTag = "Battle Pet"
+					elseif cid == 2 or cid == 4 or cid == 19 then
+						kindTag = "Equipment"
+					else
+						kindTag = "Item"
+					end
+				end
+				local secHex = palHex("hexSecondary", "c8d0ca")
+				local warnHexM = palHex("hexWarning", isLight and "8c4c00" or "ffb340")
+				local ucSuffix = isUndercut and (" | " .. warnHexM .. "Undercut|r") or ""
+				if isScanning then
+					local scanTag = palHex("hexInfo", "56d4e8") .. "Scanning AH...|r"
+					C.setText(smFs, secHex .. kindTag .. "  |  |r" .. scanTag)
+				elseif scanned and (slotCur.shieldTotalCompQty or 0) > 0 then
+					local sellers = tonumber(slotCur.shieldCompSellers) or 0
+					local q1 = tonumber(slotCur.shieldAsk1Qty) or 0
+					local q2 = tonumber(slotCur.shieldAsk2Qty) or 0
+					local sellPart = (sellers > 0) and string.format("%d %s", sellers, sellers == 1 and "seller" or "sellers") or nil
+					local ladderPart = (q2 > 0) and string.format("#1: %du -> #2: %du", q1, q2) or string.format("#1: %du", q1)
+					if wideMeta then
+						if sellPart then
+							C.setText(smFs, secHex .. kindTag .. " | " .. sellPart .. " | " .. ladderPart .. "|r" .. ucSuffix)
+						else
+							C.setText(smFs, secHex .. kindTag .. " | " .. ladderPart .. "|r" .. ucSuffix)
+						end
+					else
+						if sellPart then
+							C.setText(smFs, secHex .. sellPart .. " | #1: " .. tostring(q1) .. "u|r" .. ucSuffix)
+						else
+							C.setText(smFs, secHex .. "#1: " .. tostring(q1) .. "u|r" .. ucSuffix)
+						end
+					end
+				else
+					local scanTag = palHex("hexPositive", "30d158") .. "AH Ready|r"
+					C.setText(smFs, secHex .. kindTag .. "  |  |r" .. scanTag .. ucSuffix)
 				end
 			end
-			local scanTag = (sl.pendingSearch and sl.pendingSearch.itemID == slotCur.itemID)
-				and (palHex("hexInfo", "56d4e8") .. "Scanning AH...|r")
-				or (palHex("hexPositive", "30d158") .. "AH Ready|r")
-			C.setText(AHSellTab.spotMetaFs, palHex("hexSecondary", "c8d0ca") .. kindTag .. "  |  |r" .. scanTag)
 		end
 	elseif postedCleared then
 		local grayHex = isLight and "|cff5e626a" or "|cff8e9299"
@@ -5695,10 +6145,23 @@ function AHSellTab.Render()
 	C.setText(AHSellTab.sellMaxInfoFs, palTextHex("hexMutedText", "hexMuted", "aeaeb2") .. string.format("(max %d)|r", postLimit))
 
 	local srcKey = priceSrc or "none"
+	local widePill = (AHSellTab._isWideTopBar ~= false)
 	local srcTag, srcTxt
 	if srcKey == "custom" then
 		srcTag = SELL_STATIC.srcTags.custom
 		srcTxt = palHex("hexGold", isLight and "8a5a00" or "f7d57c") .. "Custom|r"
+	elseif srcKey == "shield_bait" then
+		srcTag = SELL_STATIC.srcTags.shield_bait
+		srcTxt = palHex("hexWarning", isLight and "8a4b00" or "ffb340") .. (widePill and "Bait Skip|r" or "Shield|r")
+	elseif srcKey == "shield_spike" then
+		srcTag = SELL_STATIC.srcTags.shield_spike
+		srcTxt = palHex("hexWarning", isLight and "8a4b00" or "ffb340") .. "Spike Cap|r"
+	elseif srcKey == "shield_wall" then
+		srcTag = SELL_STATIC.srcTags.shield_wall
+		srcTxt = palHex("hexWarning", isLight and "8a4b00" or "ffb340") .. "Mkt Drop|r"
+	elseif srcKey == "shield_bypass" then
+		srcTag = SELL_STATIC.srcTags.shield_bypass
+		srcTxt = palHex("hexWarning", isLight and "8a4b00" or "ffb340") .. "Ask #1|r"
 	elseif srcKey == "live_own" then
 		srcTag = SELL_STATIC.srcTags.live_own
 		srcTxt = palHex("hexPositive", "30d158") .. "Own Top|r"
@@ -5728,9 +6191,13 @@ function AHSellTab.Render()
 	if srcTag then
 		C.setText(AHSellTab.sellPriceSrcFs, srcTxt)
 		if AHSellTab.sellPriceSrcPill then
-			local pillSig = tostring(srcKey) .. ":" .. themeSig
-			if AHSellTab.sellPriceSrcPill._mmPillSig ~= pillSig then
-				AHSellTab.sellPriceSrcPill._mmPillSig = pillSig
+			AHSellTab.sellPriceSrcPill._curItem = cur
+			if AHSellTab.sellPriceSrcPill._mmPillKey ~= srcKey
+				or AHSellTab.sellPriceSrcPill._mmPillLight ~= isLight
+				or AHSellTab.sellPriceSrcPill._mmPillSkin ~= skinKey then
+				AHSellTab.sellPriceSrcPill._mmPillKey = srcKey
+				AHSellTab.sellPriceSrcPill._mmPillLight = isLight
+				AHSellTab.sellPriceSrcPill._mmPillSkin = skinKey
 				local sf = isLight and srcTag.fillL or srcTag.fillD
 				local ss = isLight and srcTag.strokeL or srcTag.strokeD
 				AHSellTab.sellPriceSrcPill._srcKey = srcKey
@@ -5744,10 +6211,11 @@ function AHSellTab.Render()
 	else
 		C.setText(AHSellTab.sellPriceSrcFs, "")
 		if AHSellTab.sellPriceSrcPill then
+			AHSellTab.sellPriceSrcPill._curItem = nil
 			AHSellTab.sellPriceSrcPill._srcKey = nil
 			AHSellTab.sellPriceSrcPill._srcTip = nil
 			AHSellTab.sellPriceSrcPill._baseStroke = nil
-			AHSellTab.sellPriceSrcPill._mmPillSig = nil
+			AHSellTab.sellPriceSrcPill._mmPillKey = nil
 			C.setShown(AHSellTab.sellPriceSrcPill, false)
 		end
 	end
