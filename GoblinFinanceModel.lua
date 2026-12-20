@@ -402,6 +402,165 @@ local CACHE = {
 }
 
 local H = {}
+H._mdBuf = {}
+H._mdOut = {}
+H._mdDepthOpts = { listedQty = 0, maxTipQty = 5, refHistC = nil }
+H._hampelPool = {}
+H._hampelBars = {}
+
+-- Robust 7-day price center: returns Log-IQR/MAD body median whenever an outlier wick exists,
+-- preserving exact arithmetic mean on clean wick-free series (zero steady-state allocs).
+function H.robustMean7d(vals, n, isGold)
+    if not vals or n <= 0 then return nil end
+    if n == 1 then return vals[1] end
+    local sum = 0.0
+    local buf = H._mdBuf
+    local scale = isGold and 10000.0 or 1.0
+    local minV, maxV = vals[1], vals[1]
+    for i = 1, n do
+        local v = vals[i]
+        sum = sum + v
+        if v < minV then minV = v end
+        if v > maxV then maxV = v end
+        if isGold then
+            buf[i] = max(1, floor(v * scale + 0.5))
+        else
+            buf[i] = v
+        end
+    end
+    local md = ns.MarketDefense
+    if md and type(md.NormalizeSeriesInto) == "function" then
+        local out = H._mdOut
+        md.NormalizeSeriesInto(out, buf, n, false, true)
+        if out.bodyMid and out.bodyMid > 0 then
+            local mid = out.bodyMid / scale
+            if (out.upperWicks or 0) > 0 or (out.lowerWicks or 0) > 0 or (out.flags or 0) > 0
+                or maxV > mid * 1.50 or minV < mid * 0.65 then
+                return mid
+            end
+        end
+        return sum / n
+    end
+    if minV > 0 and maxV > minV * 1.35 then
+        local trim = n + 1
+        while buf[trim] ~= nil do buf[trim] = nil; trim = trim + 1 end
+        tsort(buf)
+        local mid = floor(n / 2)
+        local med = ((n % 2) == 1) and buf[mid + 1] or ((buf[mid] + buf[mid + 1]) * 0.5)
+        return med / scale
+    end
+    return sum / n
+end
+
+-- 3-bar Hampel spike clamp (including endpoints i=1 and i=vis) on a reusable scratch copy (+0 steady allocs)
+function H.clampHourlyBarsHampel(useBars, offset, vis)
+    if type(useBars) ~= "table" or vis < 3 then
+        return useBars, offset, vis
+    end
+    local function endpointRef(cCur, cA, cB)
+        if cCur and cA and cB and cCur > 0 and cA > 0 and cB > 0 then
+            local hi, lo = (cA >= cB) and cA or cB, (cA <= cB) and cA or cB
+            if hi <= lo * 1.35 then
+                local ref = 0.5 * (cA + cB)
+                if cCur > ref * 1.45 or cCur < ref * 0.65 then
+                    return ref
+                end
+            end
+        end
+        return nil
+    end
+    local endFirstRef = endpointRef(useBars[offset + 1].close, useBars[offset + 2].close, useBars[offset + 3].close)
+    local endLastRef = endpointRef(useBars[offset + vis].close, useBars[offset + vis - 1].close, useBars[offset + vis - 2].close)
+    local hasSpike = (endFirstRef ~= nil) or (endLastRef ~= nil)
+    if not hasSpike then
+        for i = 2, vis - 1 do
+            local a = useBars[offset + i - 1].close
+            local b = useBars[offset + i].close
+            local c = useBars[offset + i + 1].close
+            if a and b and c and a > 0 and b > 0 and c > 0 then
+                local med3
+                if a <= b then
+                    if b <= c then med3 = b
+                    elseif a <= c then med3 = c
+                    else med3 = a end
+                else
+                    if a <= c then med3 = a
+                    elseif b <= c then med3 = c
+                    else med3 = b end
+                end
+                if med3 > 0 and (b > med3 * 1.45 or b < med3 * 0.65) then
+                    hasSpike = true
+                    break
+                end
+            end
+        end
+    end
+    if not hasSpike then
+        return useBars, offset, vis
+    end
+    local dst = H._hampelBars
+    local pool = H._hampelPool
+    for i = 1, vis do
+        local src = useBars[offset + i]
+        local slot = pool[i]
+        if not slot then
+            slot = {}
+            pool[i] = slot
+        end
+        slot.open = src.open
+        slot.high = src.high
+        slot.low = src.low
+        slot.close = src.close
+        slot.volume = src.volume
+        slot.ts = src.ts
+        slot.isReal = src.isReal
+        dst[i] = slot
+    end
+    local trim = vis + 1
+    while dst[trim] ~= nil do
+        dst[trim] = nil
+        trim = trim + 1
+    end
+    local function clampSlotTo(slot, ref)
+        slot.close = ref
+        if slot.open and (slot.open > ref * 1.45 or slot.open < ref * 0.65) then
+            slot.open = ref
+        end
+        if slot.high and slot.high > ref * 1.45 then
+            slot.high = ref
+        elseif slot.high and slot.high < ref then
+            slot.high = ref
+        end
+        if slot.low and slot.low < ref * 0.65 then
+            slot.low = ref
+        elseif slot.low and slot.low > ref then
+            slot.low = ref
+        end
+    end
+    if endFirstRef then clampSlotTo(dst[1], endFirstRef) end
+    if endLastRef then clampSlotTo(dst[vis], endLastRef) end
+    for i = 2, vis - 1 do
+        local a = useBars[offset + i - 1].close
+        local b = useBars[offset + i].close
+        local c = useBars[offset + i + 1].close
+        if a and b and c and a > 0 and b > 0 and c > 0 then
+            local med3
+            if a <= b then
+                if b <= c then med3 = b
+                elseif a <= c then med3 = c
+                else med3 = a end
+            else
+                if a <= c then med3 = a
+                elseif b <= c then med3 = c
+                else med3 = b end
+            end
+            if med3 > 0 and (b > med3 * 1.45 or b < med3 * 0.65) then
+                clampSlotTo(dst[i], med3)
+            end
+        end
+    end
+    return dst, 0, vis
+end
 
 ---------------------------------------------------------------------------------------------------
 -- 1. Safe Primitives, Clock, Realm & Deterministic Pure-Lua PRNG
@@ -1458,6 +1617,60 @@ function H.evalRecipeUnitCostG(rec, econKey, requireListed)
             else
                 ahC = lp.priceCopper
             end
+            if ahC and ahC > 0 and (not vendC or vendC <= 0 or ahC < vendC) then
+                local histRefC = (lp.historicalGold and lp.historicalGold > 0) and floor(lp.historicalGold * 10000.0 + 0.5) or nil
+                local d = nil
+                if lp.isLiveScanOverride == true then
+                    if type(ns.GetSavedItemLots) == "function" then
+                        local okL, lots, lotAt = pcall(ns.GetSavedItemLots, rgID, econKey)
+                        local lts = H.safeNum(lotAt, 0) or 0
+                        local lpTs = H.safeNum(lp.timestamp, 0) or 0
+                        if okL and type(lots) == "table" and #lots >= 2 and (lts <= 0 or lpTs <= 0 or lts >= lpTs) then
+                            d = lots
+                        end
+                    end
+                elseif ns.Pricing then
+                    local dFn = (type(ns.Pricing.GetItemSnapshotDepthRaw) == "function") and ns.Pricing.GetItemSnapshotDepthRaw
+                        or ((type(ns.Pricing.GetItemSnapshotDepth) == "function") and ns.Pricing.GetItemSnapshotDepth or nil)
+                    if dFn then
+                        local okD, tiers = pcall(dFn, rgID, econKey, true)
+                        if okD and type(tiers) == "table" and #tiers >= 2 then
+                            d = tiers
+                        end
+                    end
+                end
+                if d then
+                    local r1, r2 = d[1], d[2]
+                    local p1 = type(r1) == "table" and (r1.price or r1[1]) or nil
+                    local q1 = type(r1) == "table" and (r1.qty or r1[2]) or nil
+                    local p2 = type(r2) == "table" and (r2.price or r2[1]) or nil
+                    local q2 = type(r2) == "table" and (r2.qty or r2[2]) or nil
+                    local needDustStrip = not (p1 and p1 > 0 and q1 and q1 > 0 and p2 and p2 > 0 and q2 and q2 > 0
+                        and (q1 > 5 or p1 > p2 * 0.80))
+                    if needDustStrip then
+                        local md = ns.MarketDefense
+                        if md and type(md.EvalDepthBodyFloor) == "function" then
+                            local dOpts = H._mdDepthOpts
+                            dOpts.listedQty = H.safeNum(lp.listed, 0) or 0
+                            dOpts.maxTipQty = 5
+                            dOpts.refHistC = histRefC
+                            local _, _, _, _, rStart = md.EvalDepthBodyFloor(d, nil, dOpts)
+                            if rStart and rStart > 1 and type(d[rStart]) == "table" then
+                                local bodyP = H.safeNum(d[rStart].price or d[rStart][1], nil)
+                                if bodyP and bodyP > ahC then
+                                    ahC = bodyP
+                                end
+                            end
+                        elseif q1 and q1 <= 2 and q2 and q2 >= 2 and p1 and p2 and p1 <= p2 * 0.80 then
+                            ahC = p2
+                        end
+                    end
+                end
+                -- Upward thin-reagent spike guard using historical anchor (never marketValue alone per M3)
+                if (lp.listed ~= nil and lp.listed <= 2) and histRefC and histRefC > 0 and ahC > histRefC * 1.35 then
+                    ahC = floor(histRefC * 1.15)
+                end
+            end
         end
         local unitC
         if vendC and vendC > 0 and ahC and ahC > 0 then
@@ -1747,18 +1960,19 @@ function H.scanRealmSnapshotSectors(econKey, now)
             local h7 = h7Fn(id, econKey)
             if type(h7) == "table" and type(h7.prices) == "table" then
                 local maxD, prevD = -1, -1
-                local sumP, cntP, hi7, lo7 = 0, 0, -1, 1e18
+                local cntP, hi7, lo7 = 0, -1, 1e18
+                local pBuf = H._mdBuf
                 for d, p in pairs(h7.prices) do
                     if type(d) == "number" and type(p) == "number" and p > 0 then
-                        sumP = sumP + p
                         cntP = cntP + 1
+                        pBuf[cntP] = p
                         if p > hi7 then hi7 = p end
                         if p < lo7 then lo7 = p end
                         if d > maxD then prevD = maxD; maxD = d
                         elseif d > prevD then prevD = d end
                     end
                 end
-                if cntP >= 1 then mktAvg7C = sumP / cntP end
+                if cntP >= 1 then mktAvg7C = H.robustMean7d(pBuf, cntP, false) end
                 local prevP = nil
                 if maxD > 0 and maxD < curDay then
                     prevP = h7.prices[maxD]
@@ -3460,7 +3674,8 @@ function H.computeRealHourlyTech(itemID, econKey, now, liveSnap)
     local nFull = #useBars
     local vis = min(nFull, C.VISIBLE_BARS)
     local offset = max(0, nFull - vis)
-    local visBars, ind = H.computeRatingOnlyIndicators(useBars, offset, vis)
+    local cleanBars, cleanOff, cleanVis = H.clampHourlyBarsHampel(useBars, offset, vis)
+    local visBars, ind = H.computeRatingOnlyIndicators(cleanBars, cleanOff, cleanVis)
     return H.computeTechnicalRatingScoreOnly(visBars, ind, nFull)
 end
 
@@ -4012,13 +4227,14 @@ function H.readDepthSummary(itemID, econKey, spotPx, listedQty)
             local merged = H.bucketDepthTiers(tiers)
             if #merged >= 1 then
                 local wallNot, wallP = -1, merged[1].rawPx
+                local wallCapPx = merged[1].rawPx * 3.0
                 local totQty, totNot = 0, 0
                 for i = 1, #merged do
                     local b = merged[i]
                     local nt = b._notRaw or (b.qty * b.rawPx)
                     totQty = totQty + b.qty
                     totNot = totNot + nt
-                    if nt > wallNot then wallNot = nt; wallP = b.rawPx end
+                    if b.rawPx <= wallCapPx and nt > wallNot then wallNot = nt; wallP = b.rawPx end
                 end
                 rawMinAskPx = merged[1].rawPx
                 minAskPx = merged[1].px
@@ -4086,15 +4302,19 @@ function H.finalizeSecurityObject(spec, dailyBars, dataMode, liveSnap, realDaily
     local chg = (abs(last) < 1.0) and H.round(rawChg, 4) or H.round(rawChg, 2)
     local pct = (not isSpotOnly and prev > 0) and ((rawChg / prev) * 100.0) or 0
 
-    -- Real 7D Market Avg (exact 7 days of real h7d daily prices) & honest 30D Hist Avg (nil when absent!)
+    -- Real 7D Market Avg (exact 7 days of real h7d daily prices, Log-IQR wick-shielded) & honest 30D Hist Avg
     local marketAvg7d = nil
     if isRealDaily then
-        local s7, c7 = 0, 0
+        local c7 = 0
+        local p7 = H._mdBuf
         for i = max(1, #dailyBars - 6), #dailyBars do
-            s7 = s7 + dailyBars[i].close
-            c7 = c7 + 1
+            local cl = dailyBars[i].close
+            if cl and cl > 0 then
+                c7 = c7 + 1
+                p7[c7] = cl
+            end
         end
-        if c7 > 0 then marketAvg7d = H.roundPrice(s7 / c7) end
+        if c7 > 0 then marketAvg7d = H.roundPrice(H.robustMean7d(p7, c7, true)) end
     end
     if not marketAvg7d and liveSnap and liveSnap.marketValueGold and liveSnap.marketValueGold > 0 then
         marketAvg7d = H.roundPrice(liveSnap.marketValueGold)
@@ -7310,6 +7530,10 @@ M._top20Helpers = {
     resolveRealmName = H.resolveRealmName,
     isSecret = H.isSecret,
     makeSyntheticTicker = H.makeSyntheticTicker,
+    robustMean7d = H.robustMean7d,
+    clampHourlyBarsHampel = H.clampHourlyBarsHampel,
+    readDepthSummary = H.readDepthSummary,
+    evalRecipeUnitCostG = H.evalRecipeUnitCostG,
 }
 
 return M

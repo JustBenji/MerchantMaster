@@ -25,6 +25,14 @@ local C = {
     NEWS_BTN_H = 20,
     SENT_PILL_W = 26,
     SENT_PILL_H = 15,
+    RISK_PILL_W = 48,
+    RISK_PILL_H = 15,
+    ACT_LABELS = {
+        Craft = { ["A+"] = "CRAFT A+", ["A"] = "CRAFT A", ["B"] = "CRAFT B", [""] = "CRAFT" },
+        Dip   = { ["A+"] = "FLIP A+",  ["A"] = "FLIP A",  ["B"] = "FLIP B",  [""] = "FLIP" },
+    },
+    SCOPE_LABELS = { all = "All", myprofs = "My Profs", known = "Known" },
+    RANK_STRS = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20" },
     SENT_POP_W = 348,
     SENT_POP_H = 352,
     SENT_MAX_ACTIVE_ROWS = 5,
@@ -97,6 +105,12 @@ local C = {
         infoTagBrd   = { 0.220, 0.741, 0.973, 0.44 },
         violetTagBg  = { 0.506, 0.549, 0.973, 0.16 },
         violetTagBrd = { 0.506, 0.549, 0.973, 0.44 },
+        craftActBg   = { 0.460, 0.240, 0.820, 0.24 },
+        craftActBrd  = { 0.655, 0.545, 0.980, 0.62 },
+        craftActTxt  = { 0.867, 0.827, 1.000, 1.00 },
+        buymatBg     = { 0.078, 0.722, 0.651, 0.18 },
+        buymatBrd    = { 0.220, 0.741, 0.973, 0.55 },
+        buymatTxt    = { 0.800, 0.984, 0.945, 1.00 },
         sentPopover    = { 0.063, 0.086, 0.133, 0.99 }, -- #101622
         sentPosBg      = { 0.063, 0.725, 0.506, 0.18 },
         sentPosBrd     = { 0.063, 0.725, 0.506, 0.65 },
@@ -117,12 +131,12 @@ local C = {
         { key = "edge",     label = "BUY EDGE", w = 122,     align = "CENTER", tip = "Verified buying reason after the 5% AH cut, 1H technical trend, and NPC price caps (Flip, Below Mats, Event Buy, Tech Trend, Vendor Floor, or Dip)." },
     },
     PROVEN_BUY_COLS = {
-        { key = "name",       label = "#  ITEM",    flex = true, align = "LEFT",   tip = "Rank and item name. Ranked Craft-first, then grade, then EV g/hr. Hover any row for the Why it passes breakdown." },
-        { key = "invGrade",   label = "GRADE",      w = 58,      align = "CENTER", tip = "OOS-calibrated InvAlpha tier (Craft priority over Dip): Craft A+ (85%), A (80%), B (78%), Dip A+ (75%)." },
-        { key = "invBuy",     label = "BUY <=",     w = 60,      align = "RIGHT",  tip = "Max buy price per unit (live spot with DEPTH VWAP <= 5% guard for Dip, or 1.05x mats for Craft)." },
-        { key = "invSell",    label = "SELL AT",    w = 60,      align = "RIGHT",  tip = "Target exit price per unit (dynamic multi-relist +12% capped at 0.96x anchor for Dip, or 0.97x floor for Craft)." },
-        { key = "invQtyHold", label = "QTY/HOLD",   w = 68,      align = "RIGHT",  tip = "Capped lot (max 50u / 400g default, DEPTH VWAP <= 5% guard) and est. hold hours (72h exit stop)." },
-        { key = "invOddsNet", label = "ODDS / NET", w = 108,     align = "CENTER", tip = "Calibrated OOS win odds (75%-85%) and net profit after AH cut and multi-relist deposits (Craft-first EV g/hr)." },
+        { key = "name",       label = "#  ITEM",    flex = true, align = "LEFT",   tip = "Rank and item name. Ranked Craft-first, then grade, then EV g/d. Hover any row for the Why it passes breakdown." },
+        { key = "invGrade",   label = "ACTION",     w = 64,      align = "CENTER", tip = "Physical action and OOS tier: Violet CRAFT = buy mats & craft (do NOT buy finished item); Emerald FLIP = buy finished off AH." },
+        { key = "invBuy",     label = "COST <=",    w = 60,      align = "RIGHT",  tip = "Max cost per unit (reagent craft cost for CRAFT rows; max live AH buy for FLIP rows)." },
+        { key = "invSell",    label = "SELL AT",    w = 58,      align = "RIGHT",  tip = "Target exit price per unit (0.95x clean floor for CRAFT, or dynamic anchor cap for FLIP)." },
+        { key = "invQtyHold", label = "QTY/HOLD",   w = 64,      align = "RIGHT",  tip = "Capped lot (max 50u / 400g default, DEPTH VWAP guard) and blended fill hours (48h Craft stop / 24h SpotPeg)." },
+        { key = "invOddsNet", label = "ODDS / NET", w = 108,     align = "CENTER", tip = "Competition-calibrated win odds and net profit after AH cut and expected relist deposits." },
     },
     EMPTY_PROVEN_BUY_TEXT = "No InvAlpha setups found right now (all items failed liquidity, deposit, VWAP, mania, or edge filters).",
     SELL_COLS = {
@@ -411,8 +425,8 @@ end
 function H.buyEdgeStyle(kind)
     if kind == "FLIP" then
         return C.COLORS.posTagBg, C.COLORS.posTagBrd, C.COLORS.textMint
-    elseif kind == "CRAFT" then
-        return C.COLORS.infoTagBg, C.COLORS.infoTagBrd, C.COLORS.textSkyLight
+    elseif kind == "CRAFT" or kind == "BUY_MAT" then
+        return C.COLORS.buymatBg, C.COLORS.buymatBrd, C.COLORS.buymatTxt
     elseif kind == "CATALYST" then
         return C.COLORS.warnTagBg, C.COLORS.warnTagBrd, C.COLORS.warnLight
     elseif kind == "TECH" then
@@ -423,6 +437,22 @@ function H.buyEdgeStyle(kind)
     return C.COLORS.tealTagBg, C.COLORS.tealTagBrd, C.COLORS.posBright
 end
 
+function H.buyEdgeDisplayText(r)
+    local raw = H.buyEdgeText(r)
+    local k = H.buyEdgeKind(r)
+    if (k == "CRAFT" or k == "BUY_MAT") and raw:sub(1, 6) == "< MATS" then
+        return "BUY <MAT" .. raw:sub(7)
+    end
+    return raw
+end
+
+function H.invActionStyle(kind)
+    if kind == "Craft" then
+        return C.COLORS.craftActBg, C.COLORS.craftActBrd, C.COLORS.craftActTxt
+    end
+    return C.COLORS.posTagBg, C.COLORS.posTagBrd, C.COLORS.textMint
+end
+
 function H.invGradeStyle(grade)
     if grade == "A+" then
         return C.COLORS.posTagBg, C.COLORS.posTagBrd, C.COLORS.posBright
@@ -430,6 +460,34 @@ function H.invGradeStyle(grade)
         return C.COLORS.tealTagBg, C.COLORS.tealTagBrd, C.COLORS.textMint
     end
     return C.COLORS.infoTagBg, C.COLORS.infoTagBrd, C.COLORS.infoBright
+end
+
+-- Zero-alloc highest-priority Risk Chip selector (WICK > WAR > REP LOCK > UNOWNED > CRWD > WASH > CAP)
+function H.resolveRowRiskChip(d, ia)
+    if type(d) ~= "table" then return nil, nil, nil, nil end
+    if d.wickShieldActive == true or d.isDownWick == true or (ia and ia.rgWickShielded == true) then
+        return "WICK", C.COLORS.warnTagBg, C.COLORS.timeExitBrd, C.COLORS.warnLight
+    end
+    local ct = (ia and ia.compTier) or d.compTier
+    if ct == "WAR" then
+        return "WAR", C.COLORS.negTagBg, C.COLORS.bearDumpBrd, C.COLORS.textRoseLight
+    end
+    if ia and ia.recipeGate == "REP LOCK" then
+        return "REP LOCK", C.COLORS.warnTagBg, C.COLORS.timeExitBrd, C.COLORS.warnLight
+    end
+    if ia and (ia.recipeGate == "UNOWNED" or ia.recipeKnown == false) then
+        return "UNOWNED", C.COLORS.warnTagBg, C.COLORS.timeExitBrd, C.COLORS.warnLight
+    end
+    if ct == "CRWD" or ct == "CROWD" then
+        return "CRWD", C.COLORS.warnTagBg, C.COLORS.timeExitBrd, C.COLORS.warnLight
+    end
+    if ia and ia.washSuspect == true then
+        return "WASH", C.COLORS.warnTagBg, C.COLORS.timeExitBrd, C.COLORS.warnLight
+    end
+    if ia and ia.spikeCapped30d == true then
+        return "CAP", C.COLORS.infoTagBg, C.COLORS.infoTagBrd, C.COLORS.infoBright
+    end
+    return nil, nil, nil, nil
 end
 
 function H.sellQty(r)
@@ -862,43 +920,87 @@ function H.syncNewsBtnVisuals(view, force)
     H.paintNewsBtn(view, cnt, bearN, bullN, nextExp)
 end
 
-function H.renderRowSentimentBadge(r, d, card)
+function H.renderRowSentimentBadge(r, d, card, ia)
     local sp = r and r._sentPill
-    if not sp then return end
+    local rp = r and r._riskPill
     local fullW = (card and card._nameW) or 100
-    if not d or (card and (card._col1W or 0) < 145) then
-        sp:Hide()
-        r._nameFs:SetWidth(fullW)
-        return
-    end
-    local sign = tonumber(d.sentimentSign)
-    local src = d.sentimentSource
-    if (sign == nil or sign == 0) and d.itemID then
-        local mdl = H.top20Model()
-        if mdl and type(mdl.ResolveItemSentiment) == "function" then
-            local ok, s, sr = pcall(mdl.ResolveItemSentiment, d.itemID)
-            if ok and tonumber(s) and tonumber(s) ~= 0 then
-                sign = tonumber(s)
-                src = sr
+    local col1W = (card and card._col1W) or 0
+    local reservedW = 0
+
+    local sentShown = false
+    if sp then
+        if d and col1W >= 145 then
+            local sign = tonumber(d.sentimentSign)
+            local src = d.sentimentSource
+            if (sign == nil or sign == 0) and d.itemID then
+                local mdl = H.top20Model()
+                if mdl and type(mdl.ResolveItemSentiment) == "function" then
+                    local ok, s, sr = pcall(mdl.ResolveItemSentiment, d.itemID)
+                    if ok and tonumber(s) and tonumber(s) ~= 0 then
+                        sign = tonumber(s)
+                        src = sr
+                    end
+                end
+            end
+            if sign == 1 or sign == -1 then
+                local isDirect = (src == "item" or src == "category" or d.sentimentDirect == true)
+                local bg, brd, tc, lbl = H.sentBadgeStyle(sign, isDirect)
+                if bg and lbl then
+                    if sp._lastLbl ~= lbl or sp._lastBg ~= bg then
+                        sp._lastLbl = lbl
+                        sp._lastBg = bg
+                        H.setSurfaceColor(sp._bg, bg)
+                        H.setSurfaceColor(sp._brd, brd)
+                        H.setSurfaceShown(sp._brd, true)
+                        H.setTextColor(sp._txt, tc)
+                        sp._txt:SetText(lbl)
+                    end
+                    sp:Show()
+                    sentShown = true
+                    reservedW = reservedW + C.SENT_PILL_W + 4
+                end
             end
         end
-    end
-    if sign == 1 or sign == -1 then
-        local isDirect = (src == "item" or src == "category" or d.sentimentDirect == true)
-        local bg, brd, tc, lbl = H.sentBadgeStyle(sign, isDirect)
-        if bg and lbl then
-            H.setSurfaceColor(sp._bg, bg)
-            H.setSurfaceColor(sp._brd, brd)
-            H.setSurfaceShown(sp._brd, true)
-            H.setTextColor(sp._txt, tc)
-            sp._txt:SetText(lbl)
-            sp:Show()
-            r._nameFs:SetWidth(max(44, fullW - 30))
-            return
+        if not sentShown then
+            sp:Hide()
         end
     end
-    sp:Hide()
-    r._nameFs:SetWidth(fullW)
+
+    if rp then
+        local minW = sentShown and 205 or 175
+        local rTxt, rBg, rBrd, rCol = nil, nil, nil, nil
+        if d and col1W >= minW then
+            rTxt, rBg, rBrd, rCol = H.resolveRowRiskChip(d, ia)
+        end
+        if rTxt and rBg then
+            if rp._lastTxt ~= rTxt or rp._lastBg ~= rBg then
+                rp._lastTxt = rTxt
+                rp._lastBg = rBg
+                H.setSurfaceColor(rp._bg, rBg)
+                H.setSurfaceColor(rp._brd, rBrd)
+                H.setSurfaceShown(rp._brd, true)
+                H.setTextColor(rp._txt, rCol)
+                rp._txt:SetText(rTxt)
+            end
+            local rOffX = sentShown and (-(C.SENT_PILL_W + 7)) or -4
+            if rp._lastOffX ~= rOffX or rp._lastCol1W ~= col1W then
+                rp:ClearAllPoints()
+                rp:SetPoint("RIGHT", r, "LEFT", col1W + rOffX, 0)
+                rp._lastOffX = rOffX
+                rp._lastCol1W = col1W
+            end
+            rp:Show()
+            reservedW = reservedW + C.RISK_PILL_W + 4
+        else
+            rp:Hide()
+        end
+    end
+
+    local targetNameW = max(44, fullW - reservedW)
+    if r._lastNameW ~= targetNameW then
+        r._lastNameW = targetNameW
+        r._nameFs:SetWidth(targetNameW)
+    end
 end
 
 function H.hideSentSearchDrop(view)
@@ -1693,7 +1795,14 @@ function H.buySortCmp(a, b)
         if ga ~= gb then
             if sd == 1 then return ga < gb else return ga > gb end
         end
-        return H.cmpNullableNum(tonumber(a.invAlpha.evGph), tonumber(b.invAlpha.evGph), sd, a, b, H.buyTieBreak)
+        local ra = tonumber(a.invAlpha.rankGpd) or tonumber(a.invAlpha.evGpdSlot) or tonumber(a.invAlpha.evGph)
+        local rb = tonumber(b.invAlpha.rankGpd) or tonumber(b.invAlpha.evGpdSlot) or tonumber(b.invAlpha.evGph)
+        if ra ~= rb then
+            return H.cmpNullableNum(ra, rb, sd, a, b, H.buyTieBreak)
+        end
+        local ea = tonumber(a.invAlpha.evGpdSlot) or tonumber(a.invAlpha.evGph)
+        local eb = tonumber(b.invAlpha.evGpdSlot) or tonumber(b.invAlpha.evGph)
+        return H.cmpNullableNum(ea, eb, sd, a, b, H.buyTieBreak)
     end
     return H.cmpNullableNum(tonumber(a.score), tonumber(b.score), sd, a, b, H.buyTieBreak)
 end
@@ -1857,6 +1966,11 @@ function H.repositionCardRows(card)
     local maxOff = max(0, totalRows - visRows)
     local off = H.clamp(card._scrollOffset or 0, 0, maxOff)
     card._scrollOffset = off
+    if card._lastPosOff == off and card._lastPosRowH == rowH then
+        return
+    end
+    card._lastPosOff = off
+    card._lastPosRowH = rowH
     for i = 1, C.MAX_ROWS do
         local r = card._rows[i]
         r:ClearAllPoints()
@@ -1899,9 +2013,10 @@ function H.buyRowEnter(btn)
     local name = tostring(row.name or row.sym or "Item")
     local ia = (type(row.invAlpha) == "table") and row.invAlpha or nil
     if view._provenOnly and ia then
-        local _, _, gCol = H.invGradeStyle(ia.grade)
-        local rightTitle = format("Why it passes | %s %s (%d%%)", tostring(ia.grade or ""), tostring(ia.kind or ""), tonumber(ia.winOddsPct) or 0)
-        local foot = "Hold stop: 72h (3d) max | Click row to open Deep Dive."
+        local _, _, gCol = H.invActionStyle(ia.kind)
+        local actLbl = (ia.kind == "Craft") and "CRAFT" or "FLIP"
+        local rightTitle = format("Why it passes | %s %s (%d%%)", actLbl, tostring(ia.grade or ""), tonumber(ia.winOddsPct) or 0)
+        local foot = "Hold stop: 48h Craft (24h SpotPeg) / 72h Dip | Click row to open Deep Dive."
         local lines = (type(ia.whyLines) == "table" and #ia.whyLines > 0) and ia.whyLines or row.tipLines
         if type(lines) == "table" and #lines > 0 then
             H.showLinesTooltip(btn, name, rightTitle, gCol, lines, foot)
@@ -2056,11 +2171,20 @@ function H.syncProvenToggleVisuals(view)
     local card = view._buyCard
     local pBtn = card._provenBtn
     local bBtn = card._boeBtn
+    local sBtn = card._scopeBtn
     local nBtn = view._newsBtn
     if not pBtn or not bBtn then return end
     local isProven = (view._provenOnly == true)
     local isBoe = (view._includeBoE == true)
     local isNarrow = (view._isNarrow == true)
+    local scope = view._recipeScope or "all"
+    if card._titleFs then
+        local wantTitle = isProven and "TOP 20 CRAFT & FLIP (PROVEN)" or "TOP 20 BUY OPPORTUNITIES"
+        if card._lastTitleTxt ~= wantTitle then
+            card._titleFs:SetText(wantTitle)
+            card._lastTitleTxt = wantTitle
+        end
+    end
     local rightAnchor = pBtn
     if isProven then
         H.setSurfaceColor(pBtn._bg, C.COLORS.posTagBg)
@@ -2082,12 +2206,34 @@ function H.syncProvenToggleVisuals(view)
             bBtn._txt:SetText("Strict")
         end
         rightAnchor = bBtn
+        if sBtn then
+            sBtn:Show()
+            sBtn._txt:SetText(C.SCOPE_LABELS[scope] or "All")
+            if scope == "known" then
+                H.setSurfaceColor(sBtn._bg, C.COLORS.craftActBg)
+                H.setSurfaceColor(sBtn._brd, C.COLORS.craftActBrd)
+                H.setSurfaceShown(sBtn._brd, true)
+                H.setTextColor(sBtn._txt, C.COLORS.craftActTxt)
+            elseif scope == "myprofs" then
+                H.setSurfaceColor(sBtn._bg, C.COLORS.infoTagBg)
+                H.setSurfaceColor(sBtn._brd, C.COLORS.infoTagBrd)
+                H.setSurfaceShown(sBtn._brd, true)
+                H.setTextColor(sBtn._txt, C.COLORS.infoBright)
+            else
+                H.setSurfaceColor(sBtn._bg, C.COLORS.chipIdle)
+                H.setSurfaceColor(sBtn._brd, C.COLORS.borderStrong)
+                H.setSurfaceShown(sBtn._brd, true)
+                H.setTextColor(sBtn._txt, C.COLORS.textSecondary)
+            end
+            rightAnchor = sBtn
+        end
     else
         H.setSurfaceColor(pBtn._bg, C.COLORS.chipIdle)
         H.setSurfaceColor(pBtn._brd, C.COLORS.borderStrong)
         H.setSurfaceShown(pBtn._brd, true)
         H.setTextColor(pBtn._txt, C.COLORS.textSecondary)
         bBtn:Hide()
+        if sBtn then sBtn:Hide() end
     end
     if nBtn then
         nBtn:ClearAllPoints()
@@ -2121,7 +2267,31 @@ end
 
 function H.provenBtnEnter(btn)
     H.showDoubleTooltip(btn, "InvAlpha Picks (75%+)", "InvAlpha Filter", C.COLORS.posBright, nil, 0,
-        "Show only InvAlpha setups (Craft A+/A/B priority, Dip A+ only; max 50u / 400g cap, 72h stop, DEPTH VWAP <= 5% guard).")
+        "Show only InvAlpha Craft & Flip setups (48h Craft stop / 24h SpotPeg, 72h Dip stop, max 50u / 400g cap, DEPTH VWAP <= 5% guard).")
+end
+
+function H.scopeBtnClick(btn)
+    local view = btn and btn._view
+    if not view then return end
+    local cur = view._recipeScope or "all"
+    local nxt = (cur == "all") and "myprofs" or ((cur == "myprofs") and "known" or "all")
+    view._recipeScope = nxt
+    view._scopeTouched = true
+    if type(_G.MerchantMasterDB) == "table" then
+        _G.MerchantMasterDB.top20RecipeScope = nxt
+    end
+    view._isDirectSnap = false
+    view._dirty = true
+    H.syncProvenToggleVisuals(view)
+    view:Render()
+end
+
+function H.scopeBtnEnter(btn)
+    local view = btn and btn._view
+    local scope = (view and view._recipeScope) or "all"
+    local lbl = C.SCOPE_LABELS[scope] or "All"
+    H.showDoubleTooltip(btn, "Recipe Scope: " .. lbl, "Cycle", C.COLORS.craftActTxt, nil, 0,
+        "All = show all craftable recipes (tags UNOWNED / REP LOCK). My Profs = only recipes for your professions. Known = only learned recipes.")
 end
 
 function H.boeBtnClick(btn)
@@ -2215,6 +2385,29 @@ function H.mkRowButton(parent, view, idx, isSell)
     sentPill._txt = spTxt
     sentPill:Hide()
 
+    local riskPill = CreateFrame("Frame", nil, b)
+    riskPill:SetSize(C.RISK_PILL_W, C.RISK_PILL_H)
+    local rpBg, rpBrd = H.createPillSurface(riskPill, C.COLORS.warnTagBg, C.COLORS.timeExitBrd, "BACKGROUND", 1)
+    local rpTxt = H.mkFS(riskPill, 7, "bold", "CENTER", C.COLORS.warnLight)
+    rpTxt:SetAllPoints(riskPill)
+    if rpTxt.SetWordWrap then rpTxt:SetWordWrap(false) end
+    riskPill._bg = rpBg
+    riskPill._brd = rpBrd
+    riskPill._txt = rpTxt
+    riskPill:Hide()
+
+    local actPill = CreateFrame("Frame", nil, b)
+    actPill:SetSize(56, 16)
+    local apBg, apBrd = H.createPillSurface(actPill, C.COLORS.craftActBg, C.COLORS.craftActBrd, "BACKGROUND", 1)
+    local apTxt = H.mkFS(actPill, 7.5, "bold", "CENTER", C.COLORS.craftActTxt)
+    apTxt:SetPoint("LEFT", actPill, "LEFT", 2, 0)
+    apTxt:SetPoint("RIGHT", actPill, "RIGHT", -2, 0)
+    if apTxt.SetWordWrap then apTxt:SetWordWrap(false) end
+    actPill._bg = apBg
+    actPill._brd = apBrd
+    actPill._txt = apTxt
+    actPill:Hide()
+
     b._stripe = stripe
     b._hover = hover
     b._sep = sep
@@ -2223,6 +2416,8 @@ function H.mkRowButton(parent, view, idx, isSell)
     b._iconTex = iconTex
     b._nameFs = nameFs
     b._sentPill = sentPill
+    b._riskPill = riskPill
+    b._actPill = actPill
     b._c2Fs = c2Fs
     b._c3Fs = c3Fs
     b._c4Fs = c4Fs
@@ -2272,7 +2467,7 @@ function H.buildTableCard(view, isSell)
     sub:SetPoint("RIGHT", hdr, "RIGHT", -10, 0)
     if sub.SetWordWrap then sub:SetWordWrap(false) end
 
-    local provenBtn, boeBtn = nil, nil
+    local provenBtn, boeBtn, scopeBtn = nil, nil, nil
     if not isSell then
         provenBtn = CreateFrame("Button", nil, hdr)
         H.zeroPush(provenBtn)
@@ -2300,6 +2495,20 @@ function H.buildTableCard(view, isSell)
         boeBtn:SetScript("OnEnter", H.boeBtnEnter)
         boeBtn:SetScript("OnLeave", H.hideTooltip)
         boeBtn:Hide()
+
+        scopeBtn = CreateFrame("Button", nil, hdr)
+        H.zeroPush(scopeBtn)
+        scopeBtn:SetSize(56, 20)
+        scopeBtn:SetPoint("RIGHT", boeBtn, "LEFT", -4, 0)
+        scopeBtn._bg, scopeBtn._brd = H.createPillSurface(scopeBtn, C.COLORS.chipIdle, C.COLORS.borderStrong, "BACKGROUND", 2)
+        scopeBtn._txt = H.mkFS(scopeBtn, 7.5, "bold", "CENTER", C.COLORS.textSecondary)
+        scopeBtn._txt:SetAllPoints(scopeBtn)
+        scopeBtn._txt:SetText("All")
+        scopeBtn._view = view
+        scopeBtn:SetScript("OnClick", H.scopeBtnClick)
+        scopeBtn:SetScript("OnEnter", H.scopeBtnEnter)
+        scopeBtn:SetScript("OnLeave", H.hideTooltip)
+        scopeBtn:Hide()
 
         local newsBtn = CreateFrame("Button", nil, hdr)
         H.zeroPush(newsBtn)
@@ -2406,6 +2615,7 @@ function H.buildTableCard(view, isSell)
     card._subFs = sub
     card._provenBtn = provenBtn
     card._boeBtn = boeBtn
+    card._scopeBtn = scopeBtn
     card._body = body
     card._thead = thead
     card._colBtns = colBtns
@@ -2464,8 +2674,27 @@ function H.syncNarrowVisuals(view)
     local bBtn = view._narrowBuyBtn
     local sBtn = view._narrowSellBtn
 
-    bBtn._txt:SetText(format("BUY (%d)", view._buyRowCount or 0))
-    sBtn._txt:SetText(format("SELL (%d)", view._sellRowCount or 0))
+    local isProven = (view._provenOnly == true)
+    local buyN = view._buyRowCount or 0
+    local sellN = view._sellRowCount or 0
+    if view._lastNarrowBuyN ~= buyN or view._lastNarrowProven ~= isProven then
+        bBtn._txt:SetText(format(isProven and "PLAYS (%d)" or "BUY (%d)", buyN))
+        view._lastNarrowBuyN = buyN
+        view._lastNarrowProven = isProven
+    end
+    if view._lastNarrowSellN ~= sellN then
+        sBtn._txt:SetText(format("SELL (%d)", sellN))
+        view._lastNarrowSellN = sellN
+    end
+
+    local bHov = (bBtn._hovered == true)
+    local sHov = (sBtn._hovered == true)
+    if view._lastNarrowAct == isBuyAct and view._lastNarrowBHov == bHov and view._lastNarrowSHov == sHov then
+        return
+    end
+    view._lastNarrowAct = isBuyAct
+    view._lastNarrowBHov = bHov
+    view._lastNarrowSHov = sHov
 
     if isBuyAct then
         H.setSurfaceColor(bBtn._bg, C.COLORS.posTagBg)
@@ -2565,6 +2794,8 @@ function H.layoutTableCard(card, cols, colX, colW, cardW, cardH, rowH)
     local maxOff = max(0, totalRows - visRows)
     local scrollOff = H.clamp(card._scrollOffset or 0, 0, maxOff)
     card._scrollOffset = scrollOff
+    card._lastPosOff = scrollOff
+    card._lastPosRowH = rowH
 
     local iconSz = (rowH >= 24) and 18 or 16
     local nameFontSz = (rowH <= 23) and 9 or 9.5
@@ -2596,6 +2827,7 @@ function H.layoutTableCard(card, cols, colX, colW, cardW, cardH, rowH)
         r._nameFs:ClearAllPoints()
         r._nameFs:SetPoint("LEFT", r, "LEFT", nameX, 0)
         r._nameFs:SetWidth(nameW)
+        r._lastNameW = nameW
         if r._lastNameSz ~= nameFontSz then
             H.applyFont(r._nameFs, nameFontSz, "semibold")
             r._lastNameSz = nameFontSz
@@ -2604,6 +2836,15 @@ function H.layoutTableCard(card, cols, colX, colW, cardW, cardH, rowH)
             r._sentPill:ClearAllPoints()
             r._sentPill:SetPoint("RIGHT", r, "LEFT", colX[1] + colW[1] - 4, 0)
             r._sentPill:SetSize(C.SENT_PILL_W, C.SENT_PILL_H)
+        end
+        if r._riskPill then
+            r._riskPill:SetSize(C.RISK_PILL_W, C.RISK_PILL_H)
+            r._riskPill._lastCol1W = nil
+        end
+        if r._actPill then
+            r._actPill:ClearAllPoints()
+            r._actPill:SetPoint("CENTER", r, "LEFT", colX[2] + floor(colW[2] * 0.5), 0)
+            r._actPill:SetSize(max(44, colW[2] - 6), pillH)
         end
 
         r._c2Fs:ClearAllPoints()
@@ -2637,6 +2878,16 @@ end
 ---------------------------------------------------------------------------------------------------
 function H.updateHeaderArrows(card, sortKey, sortDir)
     local btns = card._colBtns
+    local firstDef = btns[1] and btns[1]._colDef
+    local secondDef = btns[2] and btns[2]._colDef
+    if card._lastHdrKey == sortKey and card._lastHdrDir == sortDir
+        and card._lastHdrDef1 == firstDef and card._lastHdrDef2 == secondDef then
+        return
+    end
+    card._lastHdrKey = sortKey
+    card._lastHdrDir = sortDir
+    card._lastHdrDef1 = firstDef
+    card._lastHdrDef2 = secondDef
     for i = 1, #btns do
         local b = btns[i]
         local col = b._colDef
@@ -2684,17 +2935,29 @@ function H.renderBuyCard(view, snap)
     H.updateHeaderArrows(card, sk, sd)
 
     local isProven = (view._provenOnly == true)
+    local isBoe = (view._includeBoE == true)
+    local scope = (isProven and (meta.recipeScope or view._recipeScope or "all")) or ""
     local scanned = tonumber(meta.totalRealmItems or meta.totalScanned or meta.scannedCount or meta.realmItemsTracked or meta.itemCount) or 0
     local dataMode = meta.dataMode or (type(snap) == "table" and snap.dataMode) or "live"
-    if isProven then
-        local boeTag = (view._includeBoE == true) and "+BoE" or "Strict"
-        card._subFs:SetText(format("%d InvAlpha (%s)", n, boeTag))
-    elseif dataMode == "anchored" then
-        card._subFs:SetText(format("%d anchored opportunities", n))
-    elseif scanned > 0 then
-        card._subFs:SetText(format("%d qualified | %s AH items scanned", n, H.fmtComma(scanned)))
-    else
-        card._subFs:SetText(format("%d qualified", n))
+    if card._subN ~= n or card._subProven ~= isProven or card._subBoe ~= isBoe
+        or card._subScope ~= scope or card._subScanned ~= scanned or card._subMode ~= dataMode then
+        card._subN = n
+        card._subProven = isProven
+        card._subBoe = isBoe
+        card._subScope = scope
+        card._subScanned = scanned
+        card._subMode = dataMode
+        if isProven then
+            local boeTag = isBoe and "+BoE" or "Strict"
+            local scopeTag = C.SCOPE_LABELS[scope] or "All"
+            card._subFs:SetText(format("%d InvAlpha (%s | %s)", n, boeTag, scopeTag))
+        elseif dataMode == "anchored" then
+            card._subFs:SetText(format("%d anchored opportunities", n))
+        elseif scanned > 0 then
+            card._subFs:SetText(format("%d qualified | %s AH items scanned", n, H.fmtComma(scanned)))
+        else
+            card._subFs:SetText(format("%d qualified", n))
+        end
     end
     card._rowCount = n
     H.repositionCardRows(card)
@@ -2704,6 +2967,9 @@ function H.renderBuyCard(view, snap)
             local r = card._rows[i]
             r._rowData = nil
             r._hover:Hide()
+            if r._actPill then r._actPill:Hide() end
+            if r._riskPill then r._riskPill:Hide() end
+            if r._sentPill then r._sentPill:Hide() end
             r:Hide()
         end
         card._emptyFs:SetText(isProven and C.EMPTY_PROVEN_BUY_TEXT or C.EMPTY_BUY_TEXT)
@@ -2718,105 +2984,184 @@ function H.renderBuyCard(view, snap)
                 r._hover:Hide()
 
                 local rankNum = tonumber(d.rank) or i
-                r._rankFs:SetText(tostring(rankNum))
-                if rankNum <= 3 then
-                    H.setTextColor(r._rankFs, C.COLORS.warnGold)
-                else
-                    H.setTextColor(r._rankFs, C.COLORS.textMuted)
+                if r._lRank ~= rankNum then
+                    r._lRank = rankNum
+                    r._rankFs:SetText(C.RANK_STRS[rankNum] or tostring(rankNum))
+                    H.setTextColor(r._rankFs, rankNum <= 3 and C.COLORS.warnGold or C.COLORS.textMuted)
                 end
 
-                if r._iconTex.SetTexture then
-                    r._iconTex:SetTexture(H.resolveRowIcon(d))
+                local ic = H.resolveRowIcon(d)
+                if r._lIcon ~= ic then
+                    r._lIcon = ic
+                    if r._iconTex.SetTexture then r._iconTex:SetTexture(ic) end
                 end
 
-                r._nameFs:SetText(tostring(d.name or d.sym or ""))
-                H.renderRowSentimentBadge(r, d, card)
+                local nm = d.name or d.sym or ""
+                if r._lName ~= nm then
+                    r._lName = nm
+                    r._nameFs:SetText(type(nm) == "string" and nm or tostring(nm))
+                end
 
                 local ia = (isProven and type(d.invAlpha) == "table") and d.invAlpha or nil
+                H.renderRowSentimentBadge(r, d, card, ia)
+
                 if ia then
-                    local gBg, gBrd, gTxtCol = H.invGradeStyle(ia.grade)
-                    r._c2Fs:SetText(format("%s %s", tostring(ia.grade or ""), tostring(ia.kind or "")))
-                    H.setTextColor(r._c2Fs, gTxtCol)
+                    local isCraft = (ia.kind == "Craft")
+                    local aBg, aBrd, aTxtCol = H.invActionStyle(ia.kind)
+                    if r._c2Fs then r._c2Fs:Hide() end
+                    if r._actPill then
+                        local lblMap = C.ACT_LABELS[ia.kind] or C.ACT_LABELS.Dip
+                        local actTxt = lblMap[ia.grade or ""] or lblMap[""]
+                        if r._lActTxt ~= actTxt or r._lActCraft ~= isCraft then
+                            r._lActTxt = actTxt
+                            r._lActCraft = isCraft
+                            r._actPill._txt:SetText(actTxt)
+                            H.setSurfaceColor(r._actPill._bg, aBg)
+                            H.setSurfaceColor(r._actPill._brd, aBrd)
+                            H.setSurfaceShown(r._actPill._brd, true)
+                            H.setTextColor(r._actPill._txt, aTxtCol)
+                        end
+                        r._actPill:Show()
+                    end
 
-                    r._c3Fs:SetText(H.fmtGold(ia.buyAtG or 0))
-                    H.setTextColor(r._c3Fs, C.COLORS.textBright)
+                    local buyAt = tonumber(ia.buyAtG) or 0
+                    if r._lMode ~= 1 or r._lC3 ~= buyAt or r._lC3Craft ~= isCraft then
+                        r._lC3 = buyAt
+                        r._lC3Craft = isCraft
+                        r._c3Fs:SetText(H.fmtGold(buyAt))
+                        H.setTextColor(r._c3Fs, isCraft and C.COLORS.craftActTxt or C.COLORS.textBright)
+                    end
 
-                    r._c4Fs:SetText(H.fmtGold(ia.sellAtG or 0))
-                    H.setTextColor(r._c4Fs, C.COLORS.textPrimary)
+                    local sellAt = tonumber(ia.sellAtG) or 0
+                    if r._lMode ~= 1 or r._lC4 ~= sellAt then
+                        r._lC4 = sellAt
+                        r._c4Fs:SetText(H.fmtGold(sellAt))
+                        H.setTextColor(r._c4Fs, C.COLORS.textPrimary)
+                    end
 
-                    r._c5Fs:SetText(format("%d / ~%dh", tonumber(ia.maxQty) or 0, tonumber(ia.estHoldH) or 0))
-                    H.setTextColor(r._c5Fs, C.COLORS.textSecondary)
+                    local maxQ = tonumber(ia.maxQty) or 0
+                    local holdH = floor((tonumber(ia.blendH) or tonumber(ia.estHoldH) or 0) + 0.5)
+                    if r._lMode ~= 1 or r._lQty ~= maxQ or r._lHold ~= holdH then
+                        r._lQty = maxQ
+                        r._lHold = holdH
+                        r._c5Fs:SetText(format("%du / %dh", maxQ, holdH))
+                        H.setTextColor(r._c5Fs, C.COLORS.textSecondary)
+                    end
 
+                    local odds = tonumber(ia.winOddsPct) or 0
                     local netG = tonumber(ia.netProfitG) or 0
-                    local netSign = (netG > 0) and "+" or ""
-                    r._pill._txt:SetText(format("%d%% %s%s", tonumber(ia.winOddsPct) or 0, netSign, H.fmtVolGold(abs(netG)) == "--" and "0g" or (netG < 0 and ("-" .. H.fmtVolGold(abs(netG))) or H.fmtVolGold(netG))))
-                    H.setSurfaceColor(r._pill._bg, gBg)
-                    H.setSurfaceColor(r._pill._brd, gBrd)
-                    H.setTextColor(r._pill._txt, gTxtCol)
+                    if r._lMode ~= 1 or r._lOdds ~= odds or r._lNetG ~= netG or r._lPillCraft ~= isCraft then
+                        r._lOdds = odds
+                        r._lNetG = netG
+                        r._lPillCraft = isCraft
+                        local netSign = (netG > 0) and "+" or ""
+                        local magStr = H.fmtVolGold(abs(netG))
+                        local netDisp = (magStr == "--") and "0g" or (netG < 0 and ("-" .. magStr) or magStr)
+                        r._pill._txt:SetText(format("%d%% %s%s", odds, netSign, netDisp))
+                        H.setSurfaceColor(r._pill._bg, aBg)
+                        H.setSurfaceColor(r._pill._brd, aBrd)
+                        H.setTextColor(r._pill._txt, aTxtCol)
+                    end
+                    r._lMode = 1
                 else
-                    r._c2Fs:SetText(H.fmtGold(H.buySpot(d)))
-                    H.setTextColor(r._c2Fs, C.COLORS.textBright)
+                    if r._actPill then r._actPill:Hide() end
+                    if r._c2Fs then r._c2Fs:Show() end
+
+                    local spotV = H.buySpot(d)
+                    if r._lMode ~= 0 or r._lC2 ~= spotV then
+                        r._lC2 = spotV
+                        r._c2Fs:SetText(H.fmtGold(spotV))
+                        H.setTextColor(r._c2Fs, C.COLORS.textBright)
+                    end
 
                     local vs7d = H.buyVs7d(d)
-                    r._c3Fs:SetText(H.fmtSignedPct(vs7d, 1))
-                    if vs7d == nil or abs(vs7d) < 0.05 then
-                        H.setTextColor(r._c3Fs, C.COLORS.textMuted)
-                    elseif vs7d > 0 then
-                        H.setTextColor(r._c3Fs, C.COLORS.posBright)
-                    else
-                        H.setTextColor(r._c3Fs, C.COLORS.negBright)
+                    local vsKey = (vs7d ~= nil) and vs7d or false
+                    if r._lMode ~= 0 or r._lC3 ~= vsKey then
+                        r._lC3 = vsKey
+                        r._c3Fs:SetText(H.fmtSignedPct(vs7d, 1))
+                        if vs7d == nil or abs(vs7d) < 0.05 then
+                            H.setTextColor(r._c3Fs, C.COLORS.textMuted)
+                        elseif vs7d > 0 then
+                            H.setTextColor(r._c3Fs, C.COLORS.posBright)
+                        else
+                            H.setTextColor(r._c3Fs, C.COLORS.negBright)
+                        end
                     end
 
                     local flow = H.buyFlow(d)
-                    r._c4Fs:SetText(H.fmtFlow(flow))
-                    if flow == nil or flow <= 0 then
-                        H.setTextColor(r._c4Fs, C.COLORS.textMuted)
-                    elseif flow >= 1.40 then
-                        H.setTextColor(r._c4Fs, C.COLORS.infoBright)
-                    elseif flow >= 0.70 then
-                        H.setTextColor(r._c4Fs, C.COLORS.textPrimary)
-                    else
-                        H.setTextColor(r._c4Fs, C.COLORS.textSecondary)
+                    local flowKey = (flow ~= nil) and flow or false
+                    if r._lMode ~= 0 or r._lC4 ~= flowKey then
+                        r._lC4 = flowKey
+                        r._c4Fs:SetText(H.fmtFlow(flow))
+                        if flow == nil or flow <= 0 then
+                            H.setTextColor(r._c4Fs, C.COLORS.textMuted)
+                        elseif flow >= 1.40 then
+                            H.setTextColor(r._c4Fs, C.COLORS.infoBright)
+                        elseif flow >= 0.70 then
+                            H.setTextColor(r._c4Fs, C.COLORS.textPrimary)
+                        else
+                            H.setTextColor(r._c4Fs, C.COLORS.textSecondary)
+                        end
                     end
 
                     local turnG = H.buyTurnover(d)
-                    r._c5Fs:SetText(H.fmtVolGold(turnG))
-                    H.setTextColor(r._c5Fs, turnG >= 500 and C.COLORS.textPrimary or C.COLORS.textSecondary)
+                    if r._lMode ~= 0 or r._lC5 ~= turnG then
+                        r._lC5 = turnG
+                        r._c5Fs:SetText(H.fmtVolGold(turnG))
+                        H.setTextColor(r._c5Fs, turnG >= 500 and C.COLORS.textPrimary or C.COLORS.textSecondary)
+                    end
 
-                    local edgeTxt = H.buyEdgeText(d)
-                    local pBg, pBrd, pTxtCol = H.buyEdgeStyle(H.buyEdgeKind(d))
-                    H.setSurfaceColor(r._pill._bg, pBg)
-                    H.setSurfaceColor(r._pill._brd, pBrd)
-                    H.setTextColor(r._pill._txt, pTxtCol)
-                    r._pill._txt:SetText(edgeTxt)
+                    local rawEdge = H.buyEdgeText(d)
+                    local edgeKind = H.buyEdgeKind(d)
+                    if r._lMode ~= 0 or r._lRawEdge ~= rawEdge or r._lEdgeKind ~= edgeKind then
+                        r._lRawEdge = rawEdge
+                        r._lEdgeKind = edgeKind
+                        local edgeTxt = H.buyEdgeDisplayText(d)
+                        local pBg, pBrd, pTxtCol = H.buyEdgeStyle(edgeKind)
+                        H.setSurfaceColor(r._pill._bg, pBg)
+                        H.setSurfaceColor(r._pill._brd, pBrd)
+                        H.setTextColor(r._pill._txt, pTxtCol)
+                        r._pill._txt:SetText(edgeTxt)
+                    end
+                    r._lMode = 0
                 end
 
                 r:Show()
             else
                 r._rowData = nil
                 r._hover:Hide()
+                if r._actPill then r._actPill:Hide() end
+                if r._riskPill then r._riskPill:Hide() end
+                if r._sentPill then r._sentPill:Hide() end
                 r:Hide()
             end
         end
     end
 
     local buyCutPct = H.snapCutPct(snap, nil)
-    if isProven then
-        card._ftLeft:SetText(format("InvAlpha: Craft-first | %d%% cut | 72h stop | max 50u / 400g", buyCutPct))
-    else
-        card._ftLeft:SetText(format("%d%% AH cut & NPC caps applied | Click row for Deep Dive", buyCutPct))
+    if card._ftProven ~= isProven or card._ftCut ~= buyCutPct then
+        card._ftProven = isProven
+        card._ftCut = buyCutPct
+        if isProven then
+            card._ftLeft:SetText(format("InvAlpha: 48h Craft stop | 24h SpotPeg | 72h Dip | %d%% cut | max 50u / 400g", buyCutPct))
+        else
+            card._ftLeft:SetText(format("%d%% AH cut & NPC caps applied | Click row for Deep Dive", buyCutPct))
+        end
     end
     if sk ~= "score" or sd ~= -1 then
         card._ftRight:Hide()
         card._resetBtn:Show()
     else
         card._resetBtn:Hide()
-        if dataMode == "anchored" then
-            card._ftRight:SetText("Anchored Baseline")
-            H.setTextColor(card._ftRight, C.COLORS.infoBright)
-        else
-            card._ftRight:SetText("Live AH Prices")
-            H.setTextColor(card._ftRight, C.COLORS.posBright)
+        if card._ftRightMode ~= dataMode then
+            card._ftRightMode = dataMode
+            if dataMode == "anchored" then
+                card._ftRight:SetText("Anchored Baseline")
+                H.setTextColor(card._ftRight, C.COLORS.infoBright)
+            else
+                card._ftRight:SetText("Live AH Prices")
+                H.setTextColor(card._ftRight, C.COLORS.posBright)
+            end
         end
         card._ftRight:Show()
     end
@@ -2852,21 +3197,27 @@ function H.renderSellCard(view, snap)
 
     local heldN = floor((tonumber(meta.heldSellCount) or 0) + 0.5)
     local heldSummary = (type(meta.heldReasonSummary) == "string" and meta.heldReasonSummary ~= "") and meta.heldReasonSummary or nil
-    if heldN > 0 or heldSummary then
-        card._subFs:SetText(format("%d ready | %d held", n, heldN))
-        card._hdrTipTitle = "Held Stock Breakdown"
-        card._hdrTipRight = format("%d ready | %d held", n, heldN)
-        card._hdrTipBody = heldSummary or format("%d owned tradable items are currently held rather than listed for sale.", heldN)
-    elseif n > 0 then
-        card._subFs:SetText(format("%d actionable | Net %s", n, H.fmtNetPay(totalNetG)))
-        card._hdrTipTitle = nil
-        card._hdrTipRight = nil
-        card._hdrTipBody = nil
-    else
-        card._subFs:SetText("0 actionable windows")
-        card._hdrTipTitle = nil
-        card._hdrTipRight = nil
-        card._hdrTipBody = nil
+    if card._subN ~= n or card._subHeld ~= heldN or card._subSummary ~= heldSummary or card._subNetG ~= totalNetG then
+        card._subN = n
+        card._subHeld = heldN
+        card._subSummary = heldSummary
+        card._subNetG = totalNetG
+        if heldN > 0 or heldSummary then
+            card._subFs:SetText(format("%d ready | %d held", n, heldN))
+            card._hdrTipTitle = "Held Stock Breakdown"
+            card._hdrTipRight = format("%d ready | %d held", n, heldN)
+            card._hdrTipBody = heldSummary or format("%d owned tradable items are currently held rather than listed for sale.", heldN)
+        elseif n > 0 then
+            card._subFs:SetText(format("%d actionable | Net %s", n, H.fmtNetPay(totalNetG)))
+            card._hdrTipTitle = nil
+            card._hdrTipRight = nil
+            card._hdrTipBody = nil
+        else
+            card._subFs:SetText("0 actionable windows")
+            card._hdrTipTitle = nil
+            card._hdrTipRight = nil
+            card._hdrTipBody = nil
+        end
     end
     card._rowCount = n
     H.repositionCardRows(card)
@@ -2876,12 +3227,18 @@ function H.renderSellCard(view, snap)
             local r = card._rows[i]
             r._rowData = nil
             r._hover:Hide()
+            if r._actPill then r._actPill:Hide() end
+            if r._riskPill then r._riskPill:Hide() end
+            if r._sentPill then r._sentPill:Hide() end
             r:Hide()
         end
-        if heldN > 0 then
-            card._emptyFs:SetText(format(C.EMPTY_SELL_HELD_FMT, heldN))
-        else
-            card._emptyFs:SetText(C.EMPTY_SELL_NO_STOCK)
+        if card._emptyHeldN ~= heldN then
+            card._emptyHeldN = heldN
+            if heldN > 0 then
+                card._emptyFs:SetText(format(C.EMPTY_SELL_HELD_FMT, heldN))
+            else
+                card._emptyFs:SetText(C.EMPTY_SELL_NO_STOCK)
+            end
         end
         card._emptyFs:Show()
     else
@@ -2892,70 +3249,108 @@ function H.renderSellCard(view, snap)
             if d then
                 r._rowData = d
                 r._hover:Hide()
+                if r._actPill then r._actPill:Hide() end
 
                 local rankNum = tonumber(d.rank) or i
-                r._rankFs:SetText(tostring(rankNum))
-                if rankNum <= 3 then
-                    H.setTextColor(r._rankFs, C.COLORS.warnGold)
-                else
-                    H.setTextColor(r._rankFs, C.COLORS.textMuted)
+                if r._lRank ~= rankNum then
+                    r._lRank = rankNum
+                    r._rankFs:SetText(C.RANK_STRS[rankNum] or tostring(rankNum))
+                    H.setTextColor(r._rankFs, rankNum <= 3 and C.COLORS.warnGold or C.COLORS.textMuted)
                 end
 
-                if r._iconTex.SetTexture then
-                    r._iconTex:SetTexture(H.resolveRowIcon(d))
+                local ic = H.resolveRowIcon(d)
+                if r._lIcon ~= ic then
+                    r._lIcon = ic
+                    if r._iconTex.SetTexture then r._iconTex:SetTexture(ic) end
                 end
 
-                r._nameFs:SetText(tostring(d.name or d.sym or ""))
-                H.renderRowSentimentBadge(r, d, card)
+                local nm = d.name or d.sym or ""
+                if r._lName ~= nm then
+                    r._lName = nm
+                    r._nameFs:SetText(type(nm) == "string" and nm or tostring(nm))
+                end
+                H.renderRowSentimentBadge(r, d, card, nil)
 
-                r._c2Fs:SetText(H.fmtQty(H.sellQty(d)))
-                H.setTextColor(r._c2Fs, C.COLORS.textPrimary)
+                local qtyV = H.sellQty(d)
+                if r._lC2 ~= qtyV then
+                    r._lC2 = qtyV
+                    r._c2Fs:SetText(H.fmtQty(qtyV))
+                    H.setTextColor(r._c2Fs, C.COLORS.textPrimary)
+                end
 
-                r._c3Fs:SetText(H.fmtGold(H.sellSpot(d)))
-                H.setTextColor(r._c3Fs, C.COLORS.textBright)
+                local spotV = H.sellSpot(d)
+                if r._lC3 ~= spotV then
+                    r._lC3 = spotV
+                    r._c3Fs:SetText(H.fmtGold(spotV))
+                    H.setTextColor(r._c3Fs, C.COLORS.textBright)
+                end
 
                 local vs7d = H.sellVs7d(d)
-                r._c4Fs:SetText(H.fmtSignedPct(vs7d, 1))
-                if vs7d == nil or abs(vs7d) < 0.05 then
-                    H.setTextColor(r._c4Fs, C.COLORS.textMuted)
-                elseif vs7d > 0 then
-                    H.setTextColor(r._c4Fs, C.COLORS.posBright)
-                else
-                    H.setTextColor(r._c4Fs, C.COLORS.negBright)
+                local vsKey = (vs7d ~= nil) and vs7d or false
+                if r._lC4 ~= vsKey then
+                    r._lC4 = vsKey
+                    r._c4Fs:SetText(H.fmtSignedPct(vs7d, 1))
+                    if vs7d == nil or abs(vs7d) < 0.05 then
+                        H.setTextColor(r._c4Fs, C.COLORS.textMuted)
+                    elseif vs7d > 0 then
+                        H.setTextColor(r._c4Fs, C.COLORS.posBright)
+                    else
+                        H.setTextColor(r._c4Fs, C.COLORS.negBright)
+                    end
                 end
 
                 local netPayG = H.sellNetPay(d, snap)
-                r._c5Fs:SetText(H.fmtNetPay(netPayG))
                 local profPct = tonumber(d.netProfitPct)
-                if d.isAtCap == true then
-                    H.setTextColor(r._c5Fs, C.COLORS.warnBright)
-                elseif profPct ~= nil and profPct < 0 then
-                    H.setTextColor(r._c5Fs, C.COLORS.textPrimary)
-                else
-                    H.setTextColor(r._c5Fs, C.COLORS.posBright)
+                local profKey = (profPct ~= nil) and profPct or false
+                local atCap = (d.isAtCap == true)
+                if r._lC5 ~= netPayG or r._lProfPct ~= profKey or r._lAtCap ~= atCap then
+                    r._lC5 = netPayG
+                    r._lProfPct = profKey
+                    r._lAtCap = atCap
+                    r._c5Fs:SetText(H.fmtNetPay(netPayG))
+                    if atCap then
+                        H.setTextColor(r._c5Fs, C.COLORS.warnBright)
+                    elseif profPct ~= nil and profPct < 0 then
+                        H.setTextColor(r._c5Fs, C.COLORS.textPrimary)
+                    else
+                        H.setTextColor(r._c5Fs, C.COLORS.posBright)
+                    end
                 end
 
                 local winTxt = H.sellWinText(d)
-                local pBg, pBrd, pTxtCol = H.sellWinStyle(H.sellWinTone(d))
-                H.setSurfaceColor(r._pill._bg, pBg)
-                H.setSurfaceColor(r._pill._brd, pBrd)
-                H.setTextColor(r._pill._txt, pTxtCol)
-                r._pill._txt:SetText(winTxt)
+                local winTone = H.sellWinTone(d)
+                if r._lWinTxt ~= winTxt or r._lWinTone ~= winTone then
+                    r._lWinTxt = winTxt
+                    r._lWinTone = winTone
+                    local pBg, pBrd, pTxtCol = H.sellWinStyle(winTone)
+                    H.setSurfaceColor(r._pill._bg, pBg)
+                    H.setSurfaceColor(r._pill._brd, pBrd)
+                    H.setTextColor(r._pill._txt, pTxtCol)
+                    r._pill._txt:SetText(winTxt)
+                end
 
                 r:Show()
             else
                 r._rowData = nil
                 r._hover:Hide()
+                if r._actPill then r._actPill:Hide() end
+                if r._riskPill then r._riskPill:Hide() end
+                if r._sentPill then r._sentPill:Hide() end
                 r:Hide()
             end
         end
     end
 
     local sellCutPct = H.snapCutPct(snap, nil)
-    if n > 0 then
-        card._ftLeft:SetText(format("Top %d Est. Net Payout: %s (after %d%% AH fee)", n, H.fmtNetPay(totalNetG), sellCutPct))
-    else
-        card._ftLeft:SetText("Counts bags, bank, mail, in-transit & AH only")
+    if card._ftN ~= n or card._ftNetG ~= totalNetG or card._ftCut ~= sellCutPct then
+        card._ftN = n
+        card._ftNetG = totalNetG
+        card._ftCut = sellCutPct
+        if n > 0 then
+            card._ftLeft:SetText(format("Top %d Est. Net Payout: %s (after %d%% AH fee)", n, H.fmtNetPay(totalNetG), sellCutPct))
+        else
+            card._ftLeft:SetText("Counts bags, bank, mail, in-transit & AH only")
+        end
     end
 
     if sk ~= "score" or sd ~= -1 then
@@ -2964,11 +3359,13 @@ function H.renderSellCard(view, snap)
     else
         card._resetBtn:Hide()
         local vLoss = floor((tonumber(meta.vendorLossCount) or 0) + 0.5)
-        if vLoss > 0 then
-            card._ftRight:SetText(format("%d vendor-loss hidden", vLoss))
-            H.setTextColor(card._ftRight, C.COLORS.textMuted)
-        else
-            card._ftRight:SetText("Excludes soulbound & gear")
+        if card._ftVLoss ~= vLoss then
+            card._ftVLoss = vLoss
+            if vLoss > 0 then
+                card._ftRight:SetText(format("%d vendor-loss hidden", vLoss))
+            else
+                card._ftRight:SetText("Excludes soulbound & gear")
+            end
             H.setTextColor(card._ftRight, C.COLORS.textMuted)
         end
         card._ftRight:Show()
@@ -3002,6 +3399,11 @@ function H.resolveSnapOpts(view)
     end
     merged.provenOnly = (view._provenOnly == true)
     merged.includeBoE = (view._includeBoE == true)
+    if (not view._scopeTouched) and base and base.recipeScope ~= nil then
+        merged.recipeScope = base.recipeScope
+    else
+        merged.recipeScope = view._recipeScope or "all"
+    end
     return merged
 end
 
@@ -3210,6 +3612,11 @@ function M.Create(parent, opts)
     local bg = H.mkSolid(f, C.COLORS.canvas, "BACKGROUND", 0)
     bg:SetAllPoints(f)
 
+    local savedScope = type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB.top20RecipeScope or nil
+    if savedScope ~= "known" and savedScope ~= "myprofs" and savedScope ~= "all" then
+        savedScope = "all"
+    end
+
     local view = setmetatable({
         frame = f,
         opts = opts,
@@ -3228,6 +3635,8 @@ function M.Create(parent, opts)
         _narrowTab = "buy",
         _provenOnly = false,
         _includeBoE = false,
+        _recipeScope = savedScope,
+        _scopeTouched = false,
         _mergedOpts = {},
         _buySortKey = "score",
         _buySortDir = -1,
@@ -3267,6 +3676,7 @@ function M.Create(parent, opts)
     view.narrowSellBtn = view._narrowSellBtn
     view.provenBtn = view._buyCard._provenBtn
     view.boeBtn = view._buyCard._boeBtn
+    view.scopeBtn = view._buyCard._scopeBtn
     view.newsBtn = view._newsBtn
 
     f:SetScript("OnSizeChanged", H.onRootSizeChanged)

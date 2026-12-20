@@ -53,6 +53,18 @@ local SCRATCH = {
     rgVends = {},
     rgHasDepth = {},
     rgSpP = {},
+    rgStartIdx = {},
+    rgBodyP = {},
+    rgSpQ = {},
+    rgSafeP = {},
+    rgDepths = {},
+    usedRgQty = {},
+    depthOpts = { listedQty = 0, maxTipQty = 5, refHistC = nil },
+    normOut = {},
+    evalDef = {},
+    sellDef = {},
+    lastRgBait = { shielded = false, rgId = nil, skipQ = 0, blendedCostC = nil },
+    recMetaOut = {},
 }
 
 local H = {}
@@ -390,7 +402,14 @@ function H.medianOf(vals, count)
     end
     if n <= 0 then return nil end
     if n == 1 then return vals[1] end
-    if n == 2 then return (vals[1] + vals[2]) * 0.5 end
+    if n == 2 then
+        local a, b = vals[1], vals[2]
+        if a and b and a > 0 and b > 0 then
+            if a > b then a, b = b, a end
+            if b > a * 2.5 then return a end
+        end
+        return (vals[1] + vals[2]) * 0.5
+    end
     local sorted = SCRATCH.med
     for i = 1, n do
         sorted[i] = vals[i]
@@ -925,6 +944,10 @@ function H.hydrateInvAlphaHourlyAndQty(id, econKey, spotQty, suppressed, stats)
         stats.med24hC = cached.med24hC
         stats.h24Count = cached.h24Count
         stats.slope72h = (cached.slope72h ~= nil) and cached.slope72h or stats.slope7d
+        stats.h24Spread = cached.h24Spread or 0.0
+        stats.q24Churn = cached.q24Churn or 1.0
+        stats.uc24 = cached.uc24
+        stats.ucValid = cached.ucValid or 0
         if cached.medQ7 and cached.medQ7 > 0 and spotQty and spotQty > 0 then
             stats.qtyRatio = spotQty / cached.medQ7
         else
@@ -938,14 +961,16 @@ function H.hydrateInvAlphaHourlyAndQty(id, econKey, spotQty, suppressed, stats)
         return stats
     end
 
-    -- HIST24 (24 hourly bars) for med_24h, h24Count, and slope_72h (late-12h vs early-12h)
+    -- HIST24 (24 hourly bars) for med_24h, h24Count, slope_72h, h24Spread & causal uc24
     local med24hC, slope72h, h24Count = nil, nil, nil
+    local h24Spread, uc24, ucValid = 0.0, nil, 0
     if getH24 then
         local ok24, h24 = pcall(getH24, id, econKey)
         if ok24 and type(h24) == "table" and type(h24.prices) == "table" then
             local hrs = SCRATCH.invH24
             local hPool = SCRATCH.invH24Pool
             local nH = 0
+            local h24MinP, h24MaxP = nil, nil
             for h, p in pairs(h24.prices) do
                 local nh = (type(h) == "number" and h == h and h > 0) and h or H.safeNum(h, nil)
                 local np = (type(p) == "number" and p == p and p > 0) and p or H.safeNum(p, nil)
@@ -959,9 +984,14 @@ function H.hydrateInvAlphaHourlyAndQty(id, econKey, spotQty, suppressed, stats)
                     slot.h = floor(nh)
                     slot.p = np
                     hrs[nH] = slot
+                    if not h24MinP or np < h24MinP then h24MinP = np end
+                    if not h24MaxP or np > h24MaxP then h24MaxP = np end
                 end
             end
             h24Count = nH
+            if h24MinP and h24MinP > 0 and h24MaxP then
+                h24Spread = (h24MaxP - h24MinP) / h24MinP
+            end
             local trimH = nH + 1
             while hrs[trimH] ~= nil do
                 hrs[trimH] = nil
@@ -987,11 +1017,30 @@ function H.hydrateInvAlphaHourlyAndQty(id, econKey, spotQty, suppressed, stats)
                         slope72h = (medLate - medEarly) / medEarly
                     end
                 end
+                local md = ns.MarketDefense
+                if md and type(md.ComputeUndercutFreq24h) == "function" then
+                    local uVal, uCnt = md.ComputeUndercutFreq24h(h24, nil)
+                    ucValid = uCnt or 0
+                    if ucValid >= 4 then uc24 = uVal end
+                elseif nH >= 5 then
+                    local drops, valid = 0, 0
+                    for i = 2, nH do
+                        if hrs[i].h == hrs[i - 1].h + 1 then
+                            valid = valid + 1
+                            if hrs[i].p < hrs[i - 1].p then drops = drops + 1 end
+                        end
+                    end
+                    ucValid = valid
+                    if valid >= 4 then uc24 = drops / valid end
+                end
             end
         end
     end
     stats.med24hC = med24hC
     stats.h24Count = h24Count
+    stats.h24Spread = h24Spread
+    stats.uc24 = uc24
+    stats.ucValid = ucValid
     if slope72h ~= nil then
         stats.slope72h = slope72h
     else
@@ -1041,20 +1090,27 @@ function H.hydrateInvAlphaHourlyAndQty(id, econKey, spotQty, suppressed, stats)
     end
     stats.qtyRatio = qtyRatio
 
-    -- Optional QTY24 for DrainR18 live Dip (qr24 = spotQty / median(QTY24))
+    -- Optional QTY24 for DrainR18 live Dip (qr24) and wash-cancel churn (q24Churn = max/min)
     local qr24 = nil
     local medQ24 = nil
+    local q24Churn = 1.0
     if getQ24 then
         local okQ24, q24 = pcall(getQ24, id, econKey)
         if okQ24 and type(q24) == "table" and type(q24.prices) == "table" then
             local qb24 = SCRATCH.invQty24
             local nQ24 = 0
+            local q24Min, q24Max = nil, nil
             for _, qv in pairs(q24.prices) do
                 local nqv = (type(qv) == "number" and qv == qv and qv > 0) and qv or H.safeNum(qv, nil)
                 if nqv and nqv > 0 then
                     nQ24 = nQ24 + 1
                     qb24[nQ24] = nqv
+                    if not q24Min or nqv < q24Min then q24Min = nqv end
+                    if not q24Max or nqv > q24Max then q24Max = nqv end
                 end
+            end
+            if q24Min and q24Min > 0 and q24Max then
+                q24Churn = q24Max / q24Min
             end
             if nQ24 >= 1 then
                 medQ24 = H.medianOf(qb24, nQ24)
@@ -1065,6 +1121,7 @@ function H.hydrateInvAlphaHourlyAndQty(id, econKey, spotQty, suppressed, stats)
         end
     end
     stats.qr24 = qr24
+    stats.q24Churn = q24Churn
 
     if h24Cache then
         h24Cache[id] = {
@@ -1073,6 +1130,10 @@ function H.hydrateInvAlphaHourlyAndQty(id, econKey, spotQty, suppressed, stats)
             slope72h = slope72h,
             medQ7 = medQ7,
             medQ24 = medQ24,
+            h24Spread = h24Spread,
+            q24Churn = q24Churn,
+            uc24 = uc24,
+            ucValid = ucValid,
         }
     end
     return stats
@@ -1127,32 +1188,121 @@ function H.readDepthFast(id, econKey, suppressed)
     return nil
 end
 
-function H.trimQtyByDepthVwap(id, econKey, maxQty, maxMult, suppressed)
+-- Zero-alloc dust-strip / lowball body-floor detector delegating to ns.MarketDefense.EvalDepthBodyFloor.
+function H.resolveDepthBodyStart(depth, listedQty, refHistC, needFullBody)
+    if type(depth) ~= "table" or #depth == 0 then
+        return 1, nil, 0, false, nil, false
+    end
+    local r1 = depth[1]
+    local p1 = (type(r1) == "table") and (r1.price or r1[1]) or nil
+    if #depth < 2 then
+        return 1, p1, 0, false, p1, false
+    end
+    if not needFullBody then
+        local r2 = depth[2]
+        local q1 = (type(r1) == "table") and (r1.qty or r1[2]) or nil
+        local p2 = (type(r2) == "table") and (r2.price or r2[1]) or nil
+        local q2 = (type(r2) == "table") and (r2.qty or r2[2]) or nil
+        if p1 and p1 > 0 and q1 and q1 > 0 and p2 and p2 > 0 and q2 and q2 > 0
+            and (q1 > 5 or p1 > p2 * 0.80) then
+            return 1, p1, 0, false, p1, false
+        end
+    end
+    local md = ns.MarketDefense
+    if md and type(md.EvalDepthBodyFloor) == "function" then
+        local opts = SCRATCH.depthOpts
+        opts.listedQty = H.safeNum(listedQty, 0) or 0
+        opts.maxTipQty = 5
+        opts.refHistC = (refHistC and refHistC > 0) and refHistC or nil
+        local bodyFloor, _, isLowball, _, rStart, skippedQ = md.EvalDepthBodyFloor(depth, nil, opts)
+        local sIdx = (rStart and rStart >= 1 and rStart <= #depth) and rStart or 1
+        local bodyP = (type(depth[sIdx]) == "table" and (depth[sIdx].price or depth[sIdx][1])) or bodyFloor or p1
+        return sIdx, bodyP, skippedQ or 0, (sIdx > 1), bodyFloor or bodyP, (isLowball == true)
+    end
+    local n = #depth
+    local visQty = 0
+    for i = 1, n do visQty = visQty + (depth[i].qty or 0) end
+    local maxSkip = min(5, max(2, floor(0.05 * max(visQty, listedQty or 0))))
+    local startIdx, skippedQ = 1, 0
+    while startIdx < n do
+        local rCur, rNxt = depth[startIdx], depth[startIdx + 1]
+        local pCur, qCur = rCur.price or 0, rCur.qty or 0
+        local pNxt, qNxt = rNxt.price or 0, rNxt.qty or 0
+        if pCur <= 0 or pNxt <= 0 then break end
+        if (skippedQ + qCur) > maxSkip then break end
+        if pCur > pNxt * 0.80 then break end
+        if qNxt < 2 and (startIdx + 1) >= n then break end
+        if refHistC and refHistC > 0 and pNxt > refHistC * 1.35 and pCur >= refHistC * 0.70 then break end
+        skippedQ = skippedQ + qCur
+        startIdx = startIdx + 1
+    end
+    local bp = depth[startIdx].price
+    return startIdx, bp, skippedQ, (startIdx > 1), bp, (startIdx > 1)
+end
+
+-- Live-scan vs snapshot depth sync (mk-16): never mix stale snapshot depth with a newer live scan.
+function H.readLiveOrSnapshotDepth(id, econKey, suppressed, liveBank, snapUpdatedAt)
+    if type(liveBank) == "table" and next(liveBank) ~= nil then
+        local priceMode = (type(ns.GetEffectivePriceSource) == "function" and ns.GetEffectivePriceSource()) or "auto"
+        if priceMode ~= "snapshot" then
+            local lrec = liveBank[id] or liveBank[tostring(id)]
+            if type(lrec) == "table" and not H.isSecret(lrec) and lrec.absent ~= true then
+                local lts = H.safeNum(lrec.at or lrec.timestamp or lrec.updatedAt or liveBank._scannedAt, 0) or 0
+                local sts = H.safeNum(snapUpdatedAt, 0) or 0
+                if priceMode == "live_ah" or (lts > 0 and sts > 0 and lts > sts) then
+                    if type(ns.GetSavedItemLots) == "function" then
+                        local okL, lots, lotAt = pcall(ns.GetSavedItemLots, id, econKey)
+                        local lotTs = H.safeNum(lotAt, 0) or 0
+                        if okL and type(lots) == "table" and #lots >= 1 and (lotTs <= 0 or lts <= 0 or lotTs >= lts) then
+                            return lots, true
+                        end
+                    end
+                    return nil, true
+                end
+            end
+        end
+    end
+    return H.readDepthFast(id, econKey, suppressed), false
+end
+
+function H.trimQtyByDepthVwap(id, econKey, maxQty, maxMult, suppressed, startIdxOpt, depthOpt, usedOffsetOpt)
     if maxQty < 1 then return 0, nil end
-    local depth = H.readDepthFast(id, econKey, suppressed)
+    local depth = depthOpt or H.readDepthFast(id, econKey, suppressed)
     if not depth then
         return maxQty, nil
     end
-    local firstRung = depth[1]
-    local minP = type(firstRung) == "table" and firstRung.price or nil
+    local nDepth = #depth
+    local sIdx = (startIdxOpt and startIdxOpt >= 1 and startIdxOpt <= nDepth) and startIdxOpt or 1
+    local usedOff = (usedOffsetOpt and usedOffsetOpt > 0) and floor(usedOffsetOpt + 0.5) or 0
+    local firstRung = depth[sIdx]
+    local minP = type(firstRung) == "table" and (firstRung.price or firstRung[1]) or nil
     if type(minP) ~= "number" or minP <= 0 or minP ~= minP then
         return maxQty, nil
     end
-    local r1Q = firstRung.qty
-    if type(r1Q) == "number" and r1Q >= maxQty and r1Q == r1Q then
+    local r1Q = firstRung.qty or firstRung[2]
+    if usedOff == 0 and type(r1Q) == "number" and r1Q >= maxQty and r1Q == r1Q then
         return maxQty, minP
     end
     local maxVwap = minP * (maxMult or 1.05)
     local okQ = 0
     local rem = maxQty
     local tot = 0.0
-    for j = 1, #depth do
+    for j = sIdx, nDepth do
         local rung = depth[j]
         if type(rung) == "table" then
-            local p = rung.price
-            local rqRaw = rung.qty
+            local p = rung.price or rung[1]
+            local rqRaw = rung.qty or rung[2]
             if type(p) == "number" and p > 0 and p == p and type(rqRaw) == "number" and rqRaw > 0 and rqRaw == rqRaw then
                 local rq = floor(rqRaw + 0.5)
+                if usedOff > 0 then
+                    if rq <= usedOff then
+                        usedOff = usedOff - rq
+                        rq = 0
+                    else
+                        rq = rq - usedOff
+                        usedOff = 0
+                    end
+                end
                 if rq > 0 then
                     local take = min(rem, rq)
                     if p <= maxVwap then
@@ -1181,34 +1331,64 @@ function H.trimQtyByDepthVwap(id, econKey, maxQty, maxMult, suppressed)
     return okQ, (okQ > 0 and (tot / okQ) or nil)
 end
 
--- Locked C2_Vwap101_110 + exact multi-yield batching + vendor buy check + 50% reagent depth cap.
--- Returns: cappedQty, depthUnitCostC (non-nil ONLY when 100% of non-NPC reagent qty is covered <= maxMult*rung1), fullDepthCovered, domRgId
-function H.clampCraftQtyByReagentDepth(id, econKey, maxQty, recipesByOut, craft, suppressed, maxMultOpt)
-    if maxQty < 1 or suppressed or not recipesByOut then return maxQty, nil, false, nil end
-    local entry = recipesByOut[id]
-    if type(entry) ~= "table" then return maxQty, nil, false, nil end
-    local rec = nil
+-- Shared non-CD recipe selector matching exact recipeIdx / (recipeName + recipeProf) for multi-recipe outputs
+function H.pickCraftRecipe(entry, craftOrIa)
+    if type(entry) ~= "table" then return nil end
     if entry.reagents then
-        rec = entry
-    else
-        local wantName = type(craft) == "table" and craft.recipeName or nil
-        for i = 1, #entry do
-            local r = entry[i]
-            if type(r) == "table" and not r.isEnchant and type(r.reagents) == "table" and #r.reagents > 0 then
-                local cdSec = H.safeNum(r.cd, 0) or 0
-                local rnm = tostring(r.name or "")
-                if cdSec <= 0 and rnm:find("Transmute:", 1, true) ~= 1 then
-                    if wantName and rnm == wantName then
-                        rec = r
-                        break
-                    elseif not rec then
-                        rec = r
-                    end
+        local cdSec = H.safeNum(entry.cd, 0) or 0
+        local rnm = tostring(entry.name or "")
+        if not entry.isEnchant and type(entry.reagents) == "table" and #entry.reagents > 0 and cdSec <= 0 and rnm:find("Transmute:", 1, true) ~= 1 then
+            return entry
+        end
+        return nil
+    end
+    local wantIdx = (type(craftOrIa) == "table") and craftOrIa.recipeIdx or nil
+    local wantProf = (type(craftOrIa) == "table" and type(craftOrIa.recipeProf) == "string") and craftOrIa.recipeProf:lower() or nil
+    local wantName = (type(craftOrIa) == "table" and type(craftOrIa.recipeName) == "string") and craftOrIa.recipeName or nil
+    local bestRec, bestScore = nil, -1
+    for i = 1, #entry do
+        local r = entry[i]
+        if type(r) == "table" and not r.isEnchant and type(r.reagents) == "table" and #r.reagents > 0 then
+            local cdSec = H.safeNum(r.cd, 0) or 0
+            local rnm = tostring(r.name or "")
+            if cdSec <= 0 and rnm:find("Transmute:", 1, true) ~= 1 then
+                local sc = 0
+                if wantIdx ~= nil and (r.idx == wantIdx or i == wantIdx) then
+                    return r
+                end
+                local rProf = type(r.prof) == "string" and r.prof:lower() or nil
+                if wantName and rnm == wantName and wantProf and rProf == wantProf then
+                    sc = 3
+                elseif wantProf and rProf == wantProf then
+                    sc = 2
+                elseif wantName and rnm == wantName then
+                    sc = 1
+                end
+                if sc > bestScore then
+                    bestScore = sc
+                    bestRec = r
                 end
             end
         end
     end
-    if not rec or type(rec.reagents) ~= "table" then return maxQty, nil, false, nil end
+    return bestRec
+end
+
+-- Locked C2_Vwap101_110 + Depth BodyFloor wick shield + vendor backstop + blended VWAP + depth==nil clamp + sequential usedRgQty.
+-- Returns: cappedQty, depthUnitCostC, fullDepthCovered, domRgId, blendedUnitCostC
+function H.clampCraftQtyByReagentDepth(id, econKey, maxQty, recipesByOut, craft, suppressed, maxMultOpt, liveBankOpt, snapUpdatedAtOpt, usedRgQtyOpt)
+    local baitInfo = SCRATCH.lastRgBait
+    baitInfo.shielded = false
+    baitInfo.rgId = nil
+    baitInfo.skipQ = 0
+    baitInfo.blendedCostC = nil
+    if maxQty < 1 or suppressed or not recipesByOut then return maxQty, nil, false, nil, nil end
+    local entry = recipesByOut[id]
+    if type(entry) ~= "table" then return maxQty, nil, false, nil, nil end
+    local rec = H.pickCraftRecipe(entry, craft)
+    if not rec or type(rec.reagents) ~= "table" then return maxQty, nil, false, nil, nil end
+    local isMultiScoped = (not entry.reagents) and (#entry > 1) and type(craft) == "table"
+        and (craft.recipeIdx ~= nil or craft.recipeProf ~= nil)
     local yields = max(1, H.safeNum(rec.yield or rec.yieldMin or rec.numMade, 1) or 1)
     local vendTbl = type(ns.VENDOR_REAGENTS) == "table" and ns.VENDOR_REAGENTS or nil
     local getVbp = type(ns.GetVendorBuyPrice) == "function" and ns.GetVendorBuyPrice or nil
@@ -1218,33 +1398,48 @@ function H.clampCraftQtyByReagentDepth(id, econKey, maxQty, recipesByOut, craft,
     local maxMult = maxMultOpt or 1.10
     local getDepthFn = (ns.Pricing and type(ns.Pricing.GetItemSnapshotDepth) == "function") and ns.Pricing.GetItemSnapshotDepth or nil
     local raw = H.getRawSnapshot(econKey)
+    local liveScanAt = (type(liveBankOpt) == "table" and H.safeNum(liveBankOpt._scannedAt, 0)) or 0
+    local hasUsedMap = (type(usedRgQtyOpt) == "table" and next(usedRgQtyOpt) ~= nil)
     local clampCache, clampKey = nil, nil
-    if raw and maxQty <= 255 then
-        if raw._r4ClampEpoch ~= H._r4CacheEpoch or raw._r4ClampMult ~= maxMult or raw._r4ClampFn ~= getDepthFn or raw._r4ClampVbpFn ~= getVbp then
+    if raw and maxQty <= 255 and (not hasUsedMap) and (not isMultiScoped) then
+        if raw._r4ClampEpoch ~= H._r4CacheEpoch or raw._r4ClampMult ~= maxMult or raw._r4ClampFn ~= getDepthFn
+            or raw._r4ClampVbpFn ~= getVbp or raw._r4ClampLiveAt ~= liveScanAt then
             raw._r4ClampCache = {}
             raw._r4ClampEpoch = H._r4CacheEpoch
             raw._r4ClampMult = maxMult
             raw._r4ClampFn = getDepthFn
             raw._r4ClampVbpFn = getVbp
+            raw._r4ClampLiveAt = liveScanAt
         end
         clampCache = raw._r4ClampCache
         clampKey = id * 256 + maxQty
         local cHit = clampCache[clampKey]
         if cHit ~= nil then
-            return cHit[1], cHit[2], cHit[3], cHit[4]
+            baitInfo.shielded = (cHit[6] == true)
+            baitInfo.rgId = cHit[7]
+            baitInfo.skipQ = cHit[8] or 0
+            baitInfo.blendedCostC = cHit[5]
+            return cHit[1], cHit[2], cHit[3], cHit[4], cHit[5]
         end
     end
-    local rgVendCache, rgOkCache = nil, nil
+    local rgVendCache, rgOkCache, rgBodyStartCache, rgBodyPCache, rgBodySkipCache = nil, nil, nil, nil, nil
     if raw then
-        if raw._r4RgEpoch ~= H._r4CacheEpoch or raw._r4RgVbpFn ~= getVbp or raw._r4RgMult ~= maxMult then
+        if raw._r4RgEpoch ~= H._r4CacheEpoch or raw._r4RgVbpFn ~= getVbp or raw._r4RgMult ~= maxMult or raw._r4RgLiveAt ~= liveScanAt then
             raw._r4RgVend = {}
             raw._r4RgOkAllQ = {}
+            raw._r4RgBodyStart = {}
+            raw._r4RgBodyP = {}
+            raw._r4RgBodySkip = {}
             raw._r4RgEpoch = H._r4CacheEpoch
             raw._r4RgVbpFn = getVbp
             raw._r4RgMult = maxMult
+            raw._r4RgLiveAt = liveScanAt
         end
         rgVendCache = raw._r4RgVend
         rgOkCache = raw._r4RgOkAllQ
+        rgBodyStartCache = raw._r4RgBodyStart
+        rgBodyPCache = raw._r4RgBodyP
+        rgBodySkipCache = raw._r4RgBodySkip
     end
 
     local capped = maxQty
@@ -1255,9 +1450,14 @@ function H.clampCraftQtyByReagentDepth(id, econKey, maxQty, recipesByOut, craft,
     local rgVends = SCRATCH.rgVends
     local rgHasDepth = SCRATCH.rgHasDepth
     local rgSpP = SCRATCH.rgSpP
+    local rgStartIdx = SCRATCH.rgStartIdx
+    local rgBodyP = SCRATCH.rgBodyP
+    local rgSpQ = SCRATCH.rgSpQ
+    local rgSafeP = SCRATCH.rgSafeP
+    local rgDepths = SCRATCH.rgDepths
     local nRg = 0
 
-    -- Pass 1: clamp capped by 50% qualifying DEPTH (<= maxMult * rung1) and cache reagent lookups per snapshot
+    -- Pass 1: EvalDepthBodyFloor dust-strip + 50% qualifying DEPTH clamp + vendor backstop + depth==nil clamp
     for i = 1, #rec.reagents do
         local rg = rec.reagents[i]
         if type(rg) == "table" then
@@ -1276,12 +1476,55 @@ function H.clampCraftQtyByReagentDepth(id, econKey, maxQty, recipesByOut, craft,
                     end
                     if rgVendCache then rgVendCache[rgID] = vendC end
                 end
-                local depth = H.readDepthFast(rgID, econKey, suppressed)
-                local r1P = (depth and type(depth[1]) == "table" and type(depth[1].price) == "number" and depth[1].price > 0) and depth[1].price or nil
+                local depth, isLiveDepth = H.readLiveOrSnapshotDepth(rgID, econKey, suppressed, liveBankOpt, snapUpdatedAtOpt)
                 local spRec = parsedItems and parsedItems[rgID] or nil
                 local spP = (type(spRec) == "table" and type(spRec.minBuyout) == "number" and spRec.minBuyout > 0) and spRec.minBuyout or nil
                 local spQ = (type(spRec) == "table" and type(spRec.qty) == "number") and spRec.qty or nil
-                local ahRefP = r1P or spP
+                if isLiveDepth and type(liveBankOpt) == "table" then
+                    local lrec = liveBankOpt[rgID] or liveBankOpt[tostring(rgID)]
+                    if type(lrec) == "table" and not H.isSecret(lrec) and lrec.absent ~= true then
+                        local lp = H.safeNum(lrec.price or lrec.minBuyout, nil)
+                        local lq = H.safeNum(lrec.listed or lrec.qty, nil)
+                        if lp and lp > 0 then spP = lp end
+                        if lq and lq > 0 then spQ = lq end
+                    end
+                end
+                local refHistC = (type(spRec) == "table") and H.safeNum(spRec.historical, nil) or nil
+                local sIdx, bodyP, skipQ, wasBait
+                if rgBodyStartCache and (not isLiveDepth) and rgBodyStartCache[rgID] ~= nil then
+                    sIdx = rgBodyStartCache[rgID]
+                    bodyP = rgBodyPCache[rgID]
+                    if bodyP == 0 then bodyP = nil end
+                    skipQ = rgBodySkipCache[rgID] or 0
+                    wasBait = (sIdx > 1)
+                else
+                    sIdx, bodyP, skipQ, wasBait = H.resolveDepthBodyStart(depth, spQ, refHistC, false)
+                    if rgBodyStartCache and (not isLiveDepth) then
+                        rgBodyStartCache[rgID] = sIdx
+                        rgBodyPCache[rgID] = bodyP or 0
+                        rgBodySkipCache[rgID] = skipQ or 0
+                    end
+                end
+                if wasBait and not baitInfo.shielded then
+                    baitInfo.shielded = true
+                    baitInfo.rgId = rgID
+                    baitInfo.skipQ = skipQ
+                end
+                local safeSpP = spP or 0
+                if (not depth) and spP and spP > 0 and type(spRec) == "table" then
+                    -- Secondary downward-lowball floor permitted by M3 ONLY when DEPTH is absent
+                    local refFloor = H.safeNum(spRec.marketValue, nil) or refHistC
+                    local spNumA = H.safeNum(spRec.numAuctions, 0) or 0
+                    if refFloor and refFloor > 0 and spP < refFloor * 0.70 and ((spQ ~= nil and spQ <= 2) or spNumA >= 2) then
+                        safeSpP = max(spP, floor(refFloor * 0.85))
+                        if not baitInfo.shielded then
+                            baitInfo.shielded = true
+                            baitInfo.rgId = rgID
+                            baitInfo.skipQ = spQ or 1
+                        end
+                    end
+                end
+                local ahRefP = bodyP or ((safeSpP > 0) and safeSpP or spP)
                 local useVendor = (vendC > 0 and (ahRefP == nil or vendC <= ahRefP))
                 nRg = nRg + 1
                 rgIds[nRg] = rgID
@@ -1289,27 +1532,49 @@ function H.clampCraftQtyByReagentDepth(id, econKey, maxQty, recipesByOut, craft,
                 rgVends[nRg] = vendC
                 rgHasDepth[nRg] = (depth ~= nil)
                 rgSpP[nRg] = spP or 0
+                rgStartIdx[nRg] = sIdx
+                rgBodyP[nRg] = bodyP or 0
+                rgSpQ[nRg] = spQ or 0
+                rgSafeP[nRg] = safeSpP
+                rgDepths[nRg] = depth
                 if not useVendor then
                     hasNonNpc = true
-                    if depth then
-                        local okAllQ = rgOkCache and rgOkCache[rgID] or nil
-                        if okAllQ == nil then
-                            okAllQ = H.trimQtyByDepthVwap(rgID, econKey, 1000000, maxMult, suppressed)
-                            if rgOkCache then rgOkCache[rgID] = okAllQ end
-                        end
-                        if okAllQ > 0 then
-                            local availCrafts = floor((okAllQ * 0.5) / reqQty) * yields
-                            if availCrafts < capped then
-                                capped = availCrafts
+                    -- Unlimited vendor backstop: NEVER clamp capped when NPC vendor sells this reagent!
+                    if vendC <= 0 then
+                        local usedOff = (hasUsedMap and usedRgQtyOpt[rgID]) or 0
+                        if depth then
+                            local okAllQ = nil
+                            if rgOkCache and (not isLiveDepth) then
+                                okAllQ = rgOkCache[rgID]
                             end
-                            if capped < 1 then return 0, nil, false, nil end
+                            if okAllQ == nil then
+                                okAllQ = H.trimQtyByDepthVwap(rgID, econKey, 1000000, maxMult, suppressed, sIdx, depth, 0)
+                                if rgOkCache and (not isLiveDepth) then rgOkCache[rgID] = okAllQ end
+                            end
+                            local remAvailQ = max(0, floor(okAllQ * 0.5) - usedOff)
+                            if remAvailQ > 0 then
+                                local availCrafts = floor(remAvailQ / reqQty) * yields
+                                if availCrafts < capped then
+                                    capped = availCrafts
+                                end
+                                if capped < 1 then return 0, nil, false, nil, nil end
+                            else
+                                return 0, nil, false, nil, nil
+                            end
                         else
-                            return 0, nil, false, nil
-                        end
-                    else
-                        fullDepthCovered = false
-                        if spRec ~= nil and spQ ~= nil and spQ <= 0 then
-                            return 0, nil, false, nil
+                            fullDepthCovered = false
+                            if spRec ~= nil and spQ ~= nil then
+                                if spQ <= 0 then
+                                    return 0, nil, false, nil, nil
+                                end
+                                -- mk-13 fix: clamp depth==nil to floor((spQ * 0.5) / reqQty) * yields (minus sequential usedRgQty)
+                                local remSpQ = max(0, floor(spQ * 0.5) - usedOff)
+                                local availCrafts = floor(remSpQ / reqQty) * yields
+                                if availCrafts < capped then
+                                    capped = availCrafts
+                                end
+                                if capped < 1 then return 0, nil, false, nil, nil end
+                            end
                         end
                     end
                 end
@@ -1317,11 +1582,13 @@ function H.clampCraftQtyByReagentDepth(id, econKey, maxQty, recipesByOut, craft,
         end
     end
 
-    if capped < 1 then return 0, nil, false, nil end
+    if capped < 1 then return 0, nil, false, nil, nil end
 
-    -- Pass 2: compute exact batch reagent VWAP at final capped batch size using cached Pass-1 reagent arrays
+    -- Pass 2: exact batch reagent VWAP & mixed-recipe blended VWAP at final capped batch size
     local batches = ceil(capped / yields)
     local totBatchC = 0.0
+    local totBlendedC = 0.0
+    local allBlendedValid = true
     local domRgId = nil
     local domRgC = -1.0
     for i = 1, nRg do
@@ -1329,35 +1596,57 @@ function H.clampCraftQtyByReagentDepth(id, econKey, maxQty, recipesByOut, craft,
         local reqQty = rgQtys[i]
         local vendC = rgVends[i]
         local spP = rgSpP[i]
+        local safeSpP = rgSafeP[i]
         local needRgQ = max(1, ceil(batches * reqQty))
+        local usedOff = (hasUsedMap and usedRgQtyOpt[rgID]) or 0
         local ahP = nil
         local vwapC = nil
+        local okQ = 0
         if rgHasDepth[i] then
-            local okQ
-            okQ, vwapC = H.trimQtyByDepthVwap(rgID, econKey, needRgQ, maxMult, suppressed)
+            okQ, vwapC = H.trimQtyByDepthVwap(rgID, econKey, needRgQ, maxMult, suppressed, rgStartIdx[i], rgDepths[i], usedOff)
             if okQ >= needRgQ and vwapC and vwapC > 0 then
                 ahP = vwapC
             end
         end
-        local refP = ahP or ((spP > 0) and spP or nil)
+        local refP = ahP or ((safeSpP > 0) and safeSpP or ((spP > 0) and spP or nil))
         local useVendor = (vendC > 0 and (refP == nil or vendC <= refP))
         if useVendor then
-            totBatchC = totBatchC + vendC * reqQty
+            local lineC = vendC * reqQty
+            totBatchC = totBatchC + lineC
+            totBlendedC = totBlendedC + (lineC * 1.01)
+        elseif vendC > 0 then
+            -- Vendor backstop: blend cheaper AH qty with unlimited NPC vendor remainder
+            local effUnitC = vendC
+            if ahP and ahP > 0 and ahP < vendC then
+                effUnitC = ahP
+            elseif okQ > 0 and vwapC and vwapC > 0 and vwapC < vendC then
+                local ahTake = min(okQ, needRgQ)
+                effUnitC = (ahTake * vwapC + (needRgQ - ahTake) * vendC) / needRgQ
+            end
+            local lineC = effUnitC * reqQty
+            totBatchC = totBatchC + lineC
+            totBlendedC = totBlendedC + (lineC * 1.01)
         else
             if ahP and ahP > 0 then
                 local lineC = ahP * reqQty
                 totBatchC = totBatchC + lineC
+                totBlendedC = totBlendedC + (lineC * 1.01)
                 if lineC > domRgC then
                     domRgC = lineC
                     domRgId = rgID
                 end
             else
                 fullDepthCovered = false
-                local estP = (vwapC and vwapC > 0) and vwapC or spP
-                local lineC = estP * reqQty
-                if lineC > domRgC then
-                    domRgC = lineC
-                    domRgId = rgID
+                local estP = (vwapC and vwapC > 0) and vwapC or ((safeSpP > 0) and safeSpP or spP)
+                if estP and estP > 0 then
+                    local lineC = estP * reqQty
+                    totBlendedC = totBlendedC + (lineC * 1.05)
+                    if lineC > domRgC then
+                        domRgC = lineC
+                        domRgId = rgID
+                    end
+                else
+                    allBlendedValid = false
                 end
             end
         end
@@ -1369,23 +1658,238 @@ function H.clampCraftQtyByReagentDepth(id, econKey, maxQty, recipesByOut, craft,
     else
         fullDepthCovered = false
     end
+    local blendedUnitCostC = (allBlendedValid and totBlendedC > 0) and ceil(totBlendedC / yields) or nil
+    baitInfo.blendedCostC = blendedUnitCostC
     if clampCache and clampKey then
-        clampCache[clampKey] = { capped, depthUnitCostC, fullDepthCovered, domRgId }
+        clampCache[clampKey] = {
+            capped, depthUnitCostC, fullDepthCovered, domRgId, blendedUnitCostC,
+            baitInfo.shielded, baitInfo.rgId, baitInfo.skipQ,
+        }
     end
-    return capped, depthUnitCostC, fullDepthCovered, domRgId
+    return capped, depthUnitCostC, fullDepthCovered, domRgId, blendedUnitCostC
+end
+
+-- Patch B4: Wash-Cancel & Low-Confidence Velocity Acceleration Guard (+0 upvalues, +0 allocs)
+function H.evalSafeVelAcc(dailySold, est24hSold, velConf, velSource, slope72h, stats)
+    local rawAcc = (est24hSold or dailySold) / max(0.1, dailySold)
+    local velAcc = H.clamp(rawAcc, 0.60, 1.60)
+    local washSuspect = false
+    if (velConf ~= nil and velConf <= 1) or velSource == "local_scan" or velSource == "listing_proxy" then
+        velAcc = min(velAcc, 1.00)
+    end
+    if rawAcc >= 2.50 and slope72h ~= nil and slope72h <= -0.02 then
+        washSuspect = true
+        velAcc = 0.75
+    elseif rawAcc >= 3.00 and (slope72h == nil or slope72h <= 0.02) then
+        washSuspect = true
+        velAcc = 0.85
+    elseif stats and (stats.q24Churn or 1.0) >= 4.0 and (stats.h24Spread or 0.0) <= 0.05 and rawAcc >= 2.20 then
+        washSuspect = true
+        velAcc = min(velAcc, 0.85)
+    end
+    return velAcc, washSuspect, rawAcc
+end
+
+-- Patch B5: Normalize ownership scope ("known" | "myprofs" | "all", defaulting to "all")
+function H.normalizeRecipeScope(scope)
+    if type(scope) ~= "string" then return "all" end
+    local lo = scope:lower()
+    if lo == "known" then return "known"
+    elseif lo == "myprofs" or lo == "my_profs" or lo == "profs" then return "myprofs"
+    end
+    return "all"
+end
+
+function H.resolvePlayerProfsOnce()
+    if type(ns.GetPlayerProfessions) == "function" then
+        local ok, pm = pcall(ns.GetPlayerProfessions)
+        if ok and type(pm) == "table" and not H.isSecret(pm) then
+            local hasAny = (next(pm) ~= nil)
+            return pm, hasAny
+        end
+    end
+    return nil, false
+end
+
+function H.inspectCraftRecipeMeta(id, recipesByOut, craft, recipeScope, playerProfs, hasPlayerProfs, cdIds)
+    local out = SCRATCH.recMetaOut
+    out.prof = nil
+    out.skill = nil
+    out.acqType = nil
+    out.rep = nil
+    out.spellFocusID = nil
+    out.isKnown = nil
+    out.hasProf = nil
+    out.gate = nil
+    out.recipeName = nil
+    out.recipeIdx = nil
+    out.bestRec = nil
+    local scope = H.normalizeRecipeScope(recipeScope)
+    if type(cdIds) == "table" and cdIds[id] then
+        return false, out, nil
+    end
+    local entry = recipesByOut and recipesByOut[id] or nil
+    if type(entry) ~= "table" then
+        return (scope == "all"), out, nil
+    end
+    local isKnownFn = (type(ns.IsRecipeKnown) == "function") and ns.IsRecipeKnown or nil
+    local wantIdx = type(craft) == "table" and craft.recipeIdx or nil
+    local wantProf = (type(craft) == "table" and type(craft.recipeProf) == "string") and craft.recipeProf:lower() or nil
+    local wantName = type(craft) == "table" and craft.recipeName or nil
+    local bestRec, bestIdx, bestKnown, bestHasProf = nil, nil, nil, false
+    local count = entry.reagents and 1 or #entry
+    for i = 1, count do
+        local r = entry.reagents and entry or entry[i]
+        if type(r) == "table" and not r.isEnchant and type(r.reagents) == "table" and #r.reagents > 0 then
+            local cdSec = H.safeNum(r.cd, 0) or 0
+            local rnm = tostring(r.name or "")
+            if cdSec <= 0 and rnm:find("Transmute:", 1, true) ~= 1 then
+                local rk = nil
+                if isKnownFn then
+                    local okK, kn = pcall(isKnownFn, r)
+                    if okK then rk = (kn == true) end
+                end
+                local rProf = type(r.prof) == "string" and r.prof:lower() or nil
+                local rHasP = (rProf ~= nil and type(playerProfs) == "table" and playerProfs[rProf] ~= nil)
+                local matchScope = (scope == "all")
+                    or (scope == "known" and rk == true)
+                    or (scope == "myprofs" and (rHasP or rk == true))
+                if matchScope then
+                    local rIdx = r.idx or i
+                    local exactMatch = (wantIdx ~= nil and rIdx == wantIdx)
+                        or (wantName and rnm == wantName and (wantProf == nil or rProf == wantProf))
+                    local prevExact = (bestRec ~= nil) and (
+                        (wantIdx ~= nil and bestIdx == wantIdx)
+                        or (wantName and tostring(bestRec.name or "") == wantName
+                            and (wantProf == nil or (type(bestRec.prof) == "string" and bestRec.prof:lower() == wantProf)))
+                    )
+                    local better = (bestRec == nil)
+                        or (exactMatch and not prevExact)
+                        or ((not prevExact) and rk == true and bestKnown ~= true)
+                        or ((not prevExact) and rHasP and not bestHasProf and bestKnown ~= true)
+                    if better then
+                        bestRec = r
+                        bestIdx = rIdx
+                        bestKnown = rk
+                        bestHasProf = rHasP
+                    end
+                elseif bestRec == nil and scope == "all" then
+                    bestRec = r
+                    bestIdx = r.idx or i
+                    bestKnown = rk
+                    bestHasProf = rHasP
+                end
+            end
+        end
+    end
+    if not bestRec then
+        return false, out, nil
+    end
+    out.prof = type(bestRec.prof) == "string" and bestRec.prof or nil
+    out.skill = H.safeNum(bestRec.skill or bestRec.req, nil)
+    out.acqType = type(bestRec.acqType) == "string" and bestRec.acqType or (type(bestRec.source) == "string" and bestRec.source or nil)
+    out.rep = H.safeNum(bestRec.rep, nil)
+    out.spellFocusID = H.safeNum(bestRec.spellFocusID or bestRec.sf, nil)
+    out.recipeName = type(bestRec.name) == "string" and bestRec.name or nil
+    out.recipeIdx = bestIdx
+    out.bestRec = bestRec
+    out.isKnown = bestKnown
+    out.hasProf = bestHasProf
+    if bestKnown ~= true then
+        local itemBop = type(ns.ITEM_BOP) == "table" and ns.ITEM_BOP or nil
+        local recItemId = bestRec.recipeItemID or bestRec.ri
+        if (out.rep and out.rep >= 6) or out.acqType == "drop_bop" or out.acqType == "rep"
+            or (recItemId and itemBop and itemBop[recItemId] == true) then
+            out.gate = "REP LOCK"
+        elseif hasPlayerProfs and bestKnown == false then
+            out.gate = "UNOWNED"
+        end
+    end
+    return true, out, bestRec
+end
+
+-- Patch B5: Calibrated mk-3 Competition + mk-4 Smart 8h vs 24h evaluation into caller scratch struct
+function H.evalInvAlphaCompetition(def, id, econKey, spotC, spotQty, numA, dailySold, effIqrCv, isCommodity, dep8C, costC, stats, suppressed, liveBank, snapUpdatedAt, adapt15)
+    local outDepth = H.readLiveOrSnapshotDepth(id, econKey, suppressed, liveBank, snapUpdatedAt)
+    local nRungs = (type(outDepth) == "table" and #outDepth >= 1) and #outDepth or 1
+    local tightRungs = 0
+    if type(outDepth) == "table" and #outDepth >= 1 then
+        local _, outBodyC = H.resolveDepthBodyStart(outDepth, spotQty, nil, false)
+        local baseP = (outBodyC and outBodyC > 0) and outBodyC or spotC
+        local capP = baseP * 1.03
+        for j = 1, #outDepth do
+            local rj = outDepth[j]
+            local pj = (type(rj) == "table") and (rj.price or rj[1]) or nil
+            if pj and pj >= baseP and pj <= capP then
+                tightRungs = tightRungs + 1
+            end
+        end
+    end
+    local ds = max(0.1, dailySold or 0.1)
+    local stockDays = (spotQty or 0) / ds
+    local md = ns.MarketDefense
+    local uc24 = (stats and (stats.ucValid or 0) >= 4 and stats.uc24 ~= nil) and stats.uc24 or nil
+    if uc24 == nil then
+        if md and type(md.ComputeUndercutFreq24h) == "function" then
+            uc24 = md.ComputeUndercutFreq24h(nil, numA)
+        else
+            local na = max(0, H.safeNum(numA, 1) or 1)
+            uc24 = H.clamp(0.06 + 0.085 * math.log(1.0 + na), 0.06, 0.55)
+        end
+    end
+    local dep8Ratio = (costC and costC > 0) and (dep8C / costC) or 0.0
+    local pUc8, pFill, expRelists, burnCycles, compMult, recommend8h, compTier
+    if md and type(md.EvalCompetitionAndFill) == "function" then
+        pUc8, pFill, expRelists, burnCycles, compMult, recommend8h, compTier =
+            md.EvalCompetitionAndFill(numA, spotQty, ds, effIqrCv, nRungs, uc24, isCommodity, 8, tightRungs, dep8Ratio)
+        local use24h = (adapt15 ~= false) and (not recommend8h)
+        if use24h then
+            pUc8, pFill, expRelists, burnCycles, compMult, recommend8h, compTier =
+                md.EvalCompetitionAndFill(numA, spotQty, ds, effIqrCv, nRungs, uc24, isCommodity, 24, tightRungs, dep8Ratio)
+        end
+        def.use24h = use24h
+    else
+        pUc8 = 0.50
+        pFill = 0.36
+        expRelists = 2.78
+        burnCycles = 1.78
+        compMult = 1.0
+        recommend8h = (dep8Ratio > 0.008)
+        compTier = (stockDays >= 2.5) and "CRWD" or "LOW"
+        def.use24h = (adapt15 ~= false) and (not recommend8h)
+    end
+    def.stockDays = stockDays
+    def.nRungs = nRungs
+    def.tightRungs = tightRungs
+    def.uc24 = uc24
+    def.pUc8 = pUc8
+    def.pFill = pFill
+    def.expRelists = expRelists
+    def.burnCycles = burnCycles
+    def.compMult = compMult
+    def.recommend8h = recommend8h
+    def.compTier = compTier
+    return def
 end
 
 function H.buildInvAlphaWhyLines(ia)
     local lines = {}
     if ia.kind == "Dip" then
+        lines[#lines + 1] = "Action: Buy finished item off AH during verified dip below clean 7D body."
         lines[#lines + 1] = format("Dip -%.0f%% below 72h/7d anchor (%s vs %s) | DEPTH VWAP <= 5%%",
             H.roundClean(ia.discAnchorPct or 0, 0),
             H.fmtPriceG(ia.buyAtG or 0),
             H.fmtPriceG(ia.anchorG or 0))
     else
+        lines[#lines + 1] = "Action: Buy mats on AH and craft (do NOT buy finished item off AH)."
         local costLbl = (ia.usedDepthVwap == true) and "cost 1.01x DEPTH VWAP" or "cost 1.05x mats"
         lines[#lines + 1] = format("Craft +%.0f%% margin below 24h/7d floor (%s)",
             H.roundClean(ia.marginPct or 0, 0), costLbl)
+    end
+    if ia.kind == "Craft" and (ia.recipeProf or ia.recipeGate) then
+        local pLbl = ia.recipeProf and (ia.recipeProf:sub(1, 1):upper() .. ia.recipeProf:sub(2)) or "Craft"
+        local gLbl = ia.recipeGate or ((ia.recipeKnown == true) and "Known" or "All Scopes")
+        lines[#lines + 1] = format("Recipe: %s | Status: %s", pLbl, gLbl)
     end
     local s7 = H.roundClean(ia.slope7dPct or 0, 0)
     local s72 = H.roundClean(ia.slope72hPct or 0, 0)
@@ -1401,15 +1905,31 @@ function H.buildInvAlphaWhyLines(ia)
     local stopH = ia.stopHours or ((ia.kind == "Craft") and 48 or 72)
     local showHoldH = floor((ia.blendH or ia.estHoldH or 10) + 0.5)
     local pegNote = (ia.kind == "Craft") and ", 24h SpotPeg" or ""
-    lines[#lines + 1] = format("Sales: %.0f/day | Supply: %.1fx avg -- fills in ~%dh (stop %dh%s)",
-        H.roundClean(ia.dailySold or 0, 0),
-        H.roundClean(ia.qtyRatio or 1.0, 1),
-        showHoldH, stopH, pegNote)
-    local depCapPct = (ia.kind == "Craft") and 3 or 2
     local durH = ia.listDurH or 8
+    local cTier = ia.compTier or "LOW"
+    lines[#lines + 1] = format("Rivals: %d listings (%.1fd supply, %s) | Est. %dh fill (%dx %dh post, stop %dh%s)",
+        ia.numAuctions or 1,
+        H.roundClean(ia.daysOfSupply or 0.0, 1),
+        cTier,
+        showHoldH,
+        ia.estRelists or 1,
+        durH,
+        stopH,
+        pegNote)
+    local depCapPct = (ia.kind == "Craft") and 3 or 2
     lines[#lines + 1] = format("Deposit: %.1f%% of buy per 8h (%dh post, x%d cycle, cap %d%%) | Max 50u / %dg cap",
         H.roundClean(ia.depPct or 0, 1), durH, ia.estRelists or 1, depCapPct, floor((ia.maxPosG or 400) + 0.5))
-    lines[#lines + 1] = "Tip: Craft & post 08:00-11:00 CET (+20:00 CET if 2x/d, Wed reset peak); use 24h when dep <= 1.5%"
+    if ia.rgWickShielded == true then
+        lines[#lines + 1] = format("Wick Shield: Skipped %du lowball bait on %s -> priced at real depth wall.",
+            ia.rgWickSkippedQty or 1, tostring(ia.rgWickName or "reagent"))
+    end
+    if ia.spikeCapped30d == true then
+        lines[#lines + 1] = "Spike Guard: 7D price capped near 30D avg to avoid unbacked buyout trap."
+    end
+    if ia.washSuspect == true then
+        lines[#lines + 1] = "Velocity Guard: 24h surge dampened -- price falling/flat (possible cancel churn)."
+    end
+    lines[#lines + 1] = "Tip: Craft & post 08:00-11:00 CET (+20:00 CET if 2x/d, Wed reset peak); use 8h when crowded or dep > 0.8%"
     local sentLine = H.formatSentimentTipLine(ia)
     if sentLine then
         lines[#lines + 1] = sentLine
@@ -1424,6 +1944,10 @@ function H.evaluateInvAlpha(c, gfm, modeOpts)
     local spotC = H.safeNum(c.spotC, 0) or 0
     local spotQty = max(0, floor((H.safeNum(c.listed, 0) or 0) + 0.5))
     if spotC <= 0 or spotQty <= 0 then return nil end
+    -- Patch B4: reject listing_proxy on full realms (>= 60 items)
+    if c.velSource == "listing_proxy" and (modeOpts.totalRealmItems or 60) >= 60 then
+        return nil
+    end
 
     local econKey = modeOpts.econKey
     local isNeutral = (modeOpts.isNeutral == true)
@@ -1471,22 +1995,47 @@ function H.evaluateInvAlpha(c, gfm, modeOpts)
     local histH = stats.histHours7d or 0
     local spotG = spotC / 10000.0
 
+    -- Pack all defense metrics into hoisted SCRATCH.evalDef (+1 local, +0 upvalues!)
+    local def = SCRATCH.evalDef
+    def.spikeCapped30d = false
+    def.rgWickShielded = false
+    def.rgWickRgId = nil
+    def.rgWickSkipQ = 0
+    def.recipeKnown = nil
+    def.recipeHasProf = nil
+    def.recipeProf = nil
+    def.recipeGate = nil
+    def.recipeAcq = nil
+    def.recipeRep = nil
+    def.recipeStation = nil
+    def.recipeIdx = nil
+    def.recipeName = nil
+    def.bestRec = nil
+
     local isCommodity = (c.isCommodity == true)
     local est24hSold = H.safeNum(c.est24hSold, nil)
-    if (c.isCommodity == nil or est24hSold == nil) and (not suppressed) and ns.Pricing and type(ns.Pricing.GetItemSnapshotVelocity) == "function" then
+    local velConf = H.safeNum(c.velConf, nil)
+    if (c.isCommodity == nil or est24hSold == nil or velConf == nil) and (not suppressed) and ns.Pricing and type(ns.Pricing.GetItemSnapshotVelocity) == "function" then
         local okV, vRec = pcall(ns.Pricing.GetItemSnapshotVelocity, id, econKey, true)
         if okV and type(vRec) == "table" then
             if c.isCommodity == nil and vRec.isCommodity == true then isCommodity = true end
             if est24hSold == nil then est24hSold = H.safeNum(vRec.est24hSold, nil) end
+            if velConf == nil then velConf = H.safeNum(vRec.confidence, nil) end
         end
     end
     local estStackQ = isCommodity and max(1, min(20, floor(0.10 * dailySold))) or 1
     local dep8C = H.calcDep8C(vSellC, isNeutral, isCommodity, estStackQ)
-    local velAcc = H.clamp(((est24hSold or dailySold) / max(0.1, dailySold)), 0.60, 1.60)
+    local velAcc
+    velAcc, def.washSuspect = H.evalSafeVelAcc(dailySold, est24hSold, velConf, c.velSource, s72h, stats)
 
     -- Global mania cap (relaxed 0.50 -> 0.75 on direct +1 ONLY)
     local maniaCap = isDirectBull and H.SENT_CFG.BULL_MANIA_CAP or 0.50
     if s7d ~= nil and s7d > maniaCap then
+        return nil
+    end
+
+    -- Patch B5: Hard glut rejection (stockDays > 3.5d)
+    if (spotQty / max(0.1, dailySold)) > 3.5 then
         return nil
     end
 
@@ -1518,6 +2067,7 @@ function H.evaluateInvAlpha(c, gfm, modeOpts)
         and isLiveSpot
         and (not isBoeItem)
         and (not dipSentBlocked)
+        and (not def.washSuspect)
         and spotC > vSellC
         and histH >= 144
         and (suppressed or stats.h24Count == nil or stats.h24Count >= 12)
@@ -1539,12 +2089,12 @@ function H.evaluateInvAlpha(c, gfm, modeOpts)
                 dipGrade = "A+"
             end
             if dipGrade then
+                H.evalInvAlphaCompetition(def, id, econKey, spotC, spotQty, c.numAuctions, dailySold, iqrCv or 0.0, isCommodity, dep8C, spotC, stats, suppressed, modeOpts.liveBank, modeOpts.snapUpdatedAt, modeOpts.adapt15)
                 dipEstHoldH = max(6, min(40, floor(10 + max(0.0, qr - 1.0) * 10.0 + 0.5)))
-                dipUse24h = (modeOpts.adapt15 ~= false) and ((dep8C / max(1, spotC)) <= 0.015)
-                local dipDurH = dipUse24h and 24.0 or 8.0
+                dipUse24h = (def.use24h == true)
                 local dipCycleDepC = dipUse24h and (3.0 * dep8C) or dep8C
-                dipEstCycles = max(1, ceil(dipEstHoldH / dipDurH))
-                local dipBurnWin = max(0, dipEstCycles - 1)
+                dipEstCycles = max(1, floor(def.expRelists + 0.5))
+                local dipBurnWin = def.burnCycles
                 local qSpotCap = max(1, floor(0.20 * spotQty))
                 local qDsCap = max(1, floor(0.15 * dailySold))
                 local posCap = floor(maxPosG / max(0.0001, spotG))
@@ -1560,7 +2110,8 @@ function H.evaluateInvAlpha(c, gfm, modeOpts)
                     dipSellAtC = min(
                         ceil((dipBuyAtC * 1.15 + dipBurnWin * dipCycleDepC) / max(0.01, ahNet)),
                         floor(dipAnchorC * 0.98))
-                    if (ahNet * dipSellAtC - dipBuyAtC - dipBurnWin * dipCycleDepC) < (0.06 * dipBuyAtC) then
+                    local dipNetMgn = (ahNet * dipSellAtC - dipBuyAtC - dipBurnWin * dipCycleDepC) / max(1, dipBuyAtC)
+                    if dipNetMgn < 0.06 or (def.pFill < 0.25 and dipNetMgn < 0.14) then
                         dipGrade = nil
                     end
                 end
@@ -1568,7 +2119,7 @@ function H.evaluateInvAlpha(c, gfm, modeOpts)
         end
     end
 
-    -- Track 2: R4 Craft Flow v4 (Craft-First Priority, C2_Vwap101_110 w/ 1.05x fallback, 0.95*floor, NewsP4)
+    -- Track 2: R4+B1..B5 Craft Flow (Wick Shield, Unbacked 30d Cap, M1 Conditional Craft B, Calibrated Comp, Smart 8h/24h, Scope)
     local craftGrade = nil
     local craftCostC = nil
     local craftSellAtC = nil
@@ -1587,141 +2138,224 @@ function H.evaluateInvAlpha(c, gfm, modeOpts)
         if craftSentBlocked then
             modeOpts.sentimentBlockedCount = (modeOpts.sentimentBlockedCount or 0) + 1
         else
-            local craft = c.craft
-            if not c.craftComputed and gfm and type(gfm.computeLiveRecipeCraft) == "function" then
-                local raw = (not suppressed) and H.getRawSnapshot(econKey) or nil
-                local craftFn = gfm.computeLiveRecipeCraft
-                local cCache = nil
-                if raw then
-                    local liveAt = modeOpts.liveScannedAt or 0
-                    if raw._r4CraftEpoch ~= H._r4CacheEpoch or raw._r4CraftFn ~= craftFn or raw._r4CraftLiveAt ~= liveAt then
-                        raw._r4CraftCache = {}
-                        raw._r4CraftEpoch = H._r4CacheEpoch
-                        raw._r4CraftFn = craftFn
-                        raw._r4CraftLiveAt = liveAt
-                    end
-                    cCache = raw._r4CraftCache
-                end
-                local cachedC = cCache and cCache[id] or nil
-                if cachedC ~= nil then
-                    craft = (cachedC ~= false) and cachedC or nil
-                else
-                    local resC = craftFn(id, spotG, econKey, H.R4_CRAFT_OPTS)
-                    if type(resC) == "table" then
-                        craft = {
-                            costG = resC.costG,
-                            isCooldown = (resC.isCooldown == true),
-                            recipeName = resC.recipeName,
-                        }
-                        if cCache then cCache[id] = craft end
-                    else
-                        craft = nil
-                        if cCache then cCache[id] = false end
-                    end
+            local scopeNorm = H.normalizeRecipeScope(modeOpts.recipeScope)
+            if scopeNorm ~= "all" and modeOpts.hasPlayerProfs == false then
+                scopeNorm = "all"
+            end
+            local scopeOk = true
+            if scopeNorm ~= "all" then
+                local rMeta, bestR
+                scopeOk, rMeta, bestR = H.inspectCraftRecipeMeta(id, recipesByOut, c.craft, scopeNorm, modeOpts.playerProfs, modeOpts.hasPlayerProfs, cdIds)
+                if scopeOk then
+                    def.recipeKnown = rMeta.isKnown
+                    def.recipeHasProf = rMeta.hasProf
+                    def.recipeProf = rMeta.prof
+                    def.recipeGate = rMeta.gate
+                    def.recipeAcq = rMeta.acqType
+                    def.recipeRep = rMeta.rep
+                    def.recipeStation = rMeta.spellFocusID
+                    def.recipeIdx = rMeta.recipeIdx
+                    def.recipeName = rMeta.recipeName
+                    def.bestRec = bestR
                 end
             end
-            local rawCraftG = (craft and not craft.isCooldown and H.safeNum(craft.costG, 0)) or 0
-            if rawCraftG > 0 then
-                local suppressCraft = false
-                if rawCraftG > spotG and spotG < 1.50 then
-                    local nm = H.resolveItemName(id, nil, gfm)
-                    suppressCraft = H.shouldSuppressCraftFloor(cls, nm, spotG, rawCraftG)
-                end
-                if not suppressCraft then
-                    local rawCraftC = rawCraftG * 10000.0
-                    local estQ = min(50, max(1, floor(0.12 * dailySold)))
-                    local preCap, preDepthUnitC, preFullDepth, preDomRgId =
-                        H.clampCraftQtyByReagentDepth(id, econKey, estQ, recipesByOut, craft, suppressed, 1.10)
-                    craftDomRgId = preDomRgId
-                    if preCap >= 1 then
-                        if preFullDepth and preDepthUnitC and preDepthUnitC > 0 then
-                            craftCostC = ceil(1.01 * preDepthUnitC)
-                            craftUsedDepthVwap = true
-                        else
-                            craftCostC = ceil(1.05 * rawCraftC)
-                            craftUsedDepthVwap = false
+            if scopeOk then
+                local craft = c.craft
+                if scopeNorm ~= "all" and def.bestRec and gfm and type(gfm.evalRecipeUnitCostG) == "function" then
+                    local cg = gfm.evalRecipeUnitCostG(def.bestRec, econKey, true)
+                    if cg and cg > 0 then
+                        craft = {
+                            costG = cg,
+                            isCooldown = false,
+                            recipeName = def.recipeName,
+                            recipeIdx = def.recipeIdx,
+                            recipeProf = def.recipeProf,
+                        }
+                    else
+                        craft = nil
+                    end
+                elseif not c.craftComputed and gfm and type(gfm.computeLiveRecipeCraft) == "function" then
+                    local raw = (not suppressed) and H.getRawSnapshot(econKey) or nil
+                    local craftFn = gfm.computeLiveRecipeCraft
+                    local cCache = nil
+                    if raw then
+                        local liveAt = modeOpts.liveScannedAt or 0
+                        if raw._r4CraftEpoch ~= H._r4CacheEpoch or raw._r4CraftFn ~= craftFn or raw._r4CraftLiveAt ~= liveAt then
+                            raw._r4CraftCache = {}
+                            raw._r4CraftEpoch = H._r4CacheEpoch
+                            raw._r4CraftFn = craftFn
+                            raw._r4CraftLiveAt = liveAt
                         end
-                        local costG = craftCostC / 10000.0
-                        if craftCostC >= 500
-                            and histH >= 100
-                            and (suppressed or stats.h24Count == nil or stats.h24Count >= 8)
-                            and dailySold >= 5.0
-                            and ((modeOpts.totalRealmItems or 60) < 60 or (spotG * dailySold) >= 10.0)
-                            and stats.med7dC and stats.med7dC > 0
-                            and spotC <= 1.25 * stats.med7dC
-                            and (stats.med7dC / rawCraftC) <= 3.0
-                            and (dep8C / craftCostC) <= 0.03 then
-                            local floorRefC = stats.med24hC and min(spotC, min(stats.med24hC, stats.med7dC)) or min(spotC, stats.med7dC)
-                            craftSellAtC = floor(0.95 * floorRefC)
-                            craftUse24h = (modeOpts.adapt15 ~= false) and ((dep8C / craftCostC) <= 0.015)
-                            local cDurH = craftUse24h and 24.0 or 8.0
-                            local cCycleDepC = craftUse24h and (3.0 * dep8C) or dep8C
-                            local effS7 = (s7d ~= nil) and s7d or 0.0
-                            local effIqrCv = (iqrCv ~= nil) and iqrCv or 0.0
-
-                            local cyclesAB = craftUse24h and 1 or ((dailySold >= 10.0) and 1 or 2)
-                            local burnWinAB = max(0, cyclesAB - 1)
-                            local cmAB = (ahNet * craftSellAtC - craftCostC - burnWinAB * cCycleDepC) / craftCostC
-                            local cyclesB = craftUse24h and 1 or max(2, ceil(10.0 / cDurH))
-                            local burnWinB = max(0, cyclesB - 1)
-                            local cmB = (ahNet * craftSellAtC - craftCostC - burnWinB * cCycleDepC) / craftCostC
-
-                            local qFrac = 0.0
-                            if dailySold >= 10.0 and cmAB >= 0.12 and effS7 >= -0.05 and qr <= 1.5 and effIqrCv <= 0.50 then
-                                craftGrade = "A+"
-                                qFrac = 0.10
-                                craftEstHoldH = 6
-                                craftEstCycles = max(1, ceil(6.0 / cDurH))
-                                craftMargin = cmAB
-                            elseif dailySold >= 10.0 and cmAB >= 0.10 and effS7 >= -0.05 and qr <= 1.5 and effIqrCv <= 0.50 then
-                                craftGrade = "A"
-                                qFrac = 0.12
-                                craftEstHoldH = 8
-                                craftEstCycles = max(1, ceil(8.0 / cDurH))
-                                craftMargin = cmAB
-                            elseif dailySold >= 5.0 and cmB >= 0.10 and effS7 <= 0.05 and qr <= 2.5 then
-                                craftGrade = "B"
-                                qFrac = 0.12
-                                craftEstHoldH = 10
-                                craftEstCycles = cyclesB
-                                craftMargin = cmB
+                        cCache = raw._r4CraftCache
+                    end
+                    local cachedC = cCache and cCache[id] or nil
+                    if cachedC ~= nil then
+                        craft = (cachedC ~= false) and cachedC or nil
+                    else
+                        local resC = craftFn(id, spotG, econKey, H.R4_CRAFT_OPTS)
+                        if type(resC) == "table" then
+                            craft = {
+                                costG = resC.costG,
+                                isCooldown = (resC.isCooldown == true),
+                                recipeName = resC.recipeName,
+                            }
+                            if cCache then cCache[id] = craft end
+                        else
+                            craft = nil
+                            if cCache then cCache[id] = false end
+                        end
+                    end
+                end
+                local rawCraftG = (craft and not craft.isCooldown and H.safeNum(craft.costG, 0)) or 0
+                if rawCraftG > 0 then
+                    local suppressCraft = false
+                    if rawCraftG > spotG and spotG < 1.50 then
+                        local nm = H.resolveItemName(id, nil, gfm)
+                        suppressCraft = H.shouldSuppressCraftFloor(cls, nm, spotG, rawCraftG)
+                    end
+                    if not suppressCraft then
+                        local rawCraftC = rawCraftG * 10000.0
+                        local estQ = min(50, max(1, floor(0.12 * dailySold)))
+                        local preCap, preDepthUnitC, preFullDepth, preDomRgId, preBlendedC =
+                            H.clampCraftQtyByReagentDepth(id, econKey, estQ, recipesByOut, craft, suppressed, 1.10, modeOpts.liveBank, modeOpts.snapUpdatedAt, nil)
+                        craftDomRgId = preDomRgId
+                        if SCRATCH.lastRgBait.shielded then
+                            def.rgWickShielded = true
+                            def.rgWickRgId = SCRATCH.lastRgBait.rgId
+                            def.rgWickSkipQ = SCRATCH.lastRgBait.skipQ
+                        end
+                        if preCap >= 1 then
+                            if preFullDepth and preDepthUnitC and preDepthUnitC > 0 then
+                                craftCostC = ceil(1.01 * preDepthUnitC)
+                                craftUsedDepthVwap = true
+                            elseif preBlendedC and preBlendedC > 0 then
+                                craftCostC = ceil(preBlendedC)
+                                craftUsedDepthVwap = false
+                            else
+                                craftCostC = ceil(1.05 * rawCraftC)
+                                craftUsedDepthVwap = false
                             end
-
-                            if craftGrade then
-                                craftMaxQty = min(floor(qFrac * dailySold), min(floor(maxPosG / max(0.0001, costG)), 50))
-                                if craftMaxQty >= 1 then
-                                    local finCap, finDepthUnitC, finFullDepth, finDomRgId
-                                    if craftMaxQty == estQ or (craftMaxQty == preCap and preCap <= estQ) then
-                                        finCap, finDepthUnitC, finFullDepth, finDomRgId = preCap, preDepthUnitC, preFullDepth, preDomRgId
-                                    else
-                                        finCap, finDepthUnitC, finFullDepth, finDomRgId =
-                                            H.clampCraftQtyByReagentDepth(id, econKey, craftMaxQty, recipesByOut, craft, suppressed, 1.10)
+                            local costG = craftCostC / 10000.0
+                            if craftCostC >= 500
+                                and histH >= 100
+                                and (suppressed or stats.h24Count == nil or stats.h24Count >= 8)
+                                and dailySold >= 5.0
+                                and ((modeOpts.totalRealmItems or 60) < 60 or (spotG * dailySold) >= 10.0)
+                                and stats.med7dC and stats.med7dC > 0
+                                and spotC <= 1.25 * stats.med7dC
+                                and (stats.med7dC / rawCraftC) <= 3.0
+                                and (dep8C / craftCostC) <= 0.03 then
+                                local floorRefC = stats.med24hC and min(spotC, min(stats.med24hC, stats.med7dC)) or min(spotC, stats.med7dC)
+                                -- Patch B2 (Conflict M1 & M3): Unbacked 30d spike cap ONLY when detached from BOTH 30d history AND replacement cost
+                                local hist30dC = (type(c.rec) == "table") and H.safeNum(c.rec.historical, nil) or nil
+                                if hist30dC and hist30dC > 0 and (not isDirectBull) and floorRefC > 1.85 * craftCostC then
+                                    local numA = H.safeNum(c.numAuctions, nil)
+                                    local isThinShelf = (numA ~= nil and numA <= 5) or (numA == nil and spotQty <= 5)
+                                    if stats.med7dC > 1.60 * hist30dC and isThinShelf and floorRefC > 1.30 * hist30dC then
+                                        floorRefC = min(floorRefC, floor(1.30 * hist30dC))
+                                        def.spikeCapped30d = true
+                                    elseif floorRefC > 1.80 * hist30dC then
+                                        floorRefC = floor(1.80 * hist30dC)
+                                        def.spikeCapped30d = true
                                     end
-                                    craftMaxQty = finCap
-                                    if finDomRgId then craftDomRgId = finDomRgId end
-                                    if craftMaxQty >= 1 then
-                                        if finFullDepth and finDepthUnitC and finDepthUnitC > 0 then
-                                            craftCostC = ceil(1.01 * finDepthUnitC)
-                                            craftUsedDepthVwap = true
-                                        else
-                                            craftCostC = ceil(1.05 * rawCraftC)
-                                            craftUsedDepthVwap = false
-                                        end
-                                        local finBurnWin = max(0, craftEstCycles - 1)
-                                        craftMargin = (ahNet * craftSellAtC - craftCostC - finBurnWin * cCycleDepC) / craftCostC
-                                        local minReqM = (craftGrade == "A+") and 0.12 or 0.10
-                                        if craftMargin < minReqM then
-                                            if craftGrade == "A+" and craftMargin >= 0.10 then
-                                                craftGrade = "A"
+                                end
+                                craftSellAtC = floor(0.95 * floorRefC)
+                                local effS7 = (s7d ~= nil) and s7d or 0.0
+                                local effIqrCv = (iqrCv ~= nil) and iqrCv or 0.0
+                                local cmGross = (ahNet * craftSellAtC - craftCostC) / craftCostC
+                                if cmGross >= 0.06 then
+                                -- Patch B5: Calibrated mk-3 Competition + Smart 8h vs 24h
+                                H.evalInvAlphaCompetition(def, id, econKey, spotC, spotQty, c.numAuctions, dailySold, effIqrCv, isCommodity, dep8C, craftCostC, stats, suppressed, modeOpts.liveBank, modeOpts.snapUpdatedAt, modeOpts.adapt15)
+                                craftUse24h = (def.use24h == true)
+                                local cCycleDepC = craftUse24h and (3.0 * dep8C) or dep8C
+                                local cmHonest = (ahNet * craftSellAtC - craftCostC - def.burnCycles * cCycleDepC) / craftCostC
+
+                                if cmHonest >= 0.06 and not (def.pFill < 0.25 and cmHonest < 0.14) then
+                                    local qFrac = 0.0
+                                    local craftBBlocked = (effIqrCv > 0.65)
+                                        or (effS7 < -0.20 and (cmHonest < 0.22 or def.stockDays > 2.5))
+                                    if dailySold >= 10.0 and cmHonest >= 0.12 and effS7 >= -0.05 and qr <= 1.5 and effIqrCv <= 0.50
+                                        and def.stockDays <= 2.5 and def.compTier ~= "WAR" then
+                                        craftGrade = "A+"
+                                        qFrac = 0.10
+                                        craftEstHoldH = 6
+                                        craftEstCycles = max(1, floor(def.expRelists + 0.5))
+                                        craftMargin = cmHonest
+                                    elseif dailySold >= 10.0 and cmHonest >= 0.10 and effS7 >= -0.05 and qr <= 1.5 and effIqrCv <= 0.50 then
+                                        craftGrade = "A"
+                                        qFrac = 0.12
+                                        craftEstHoldH = 8
+                                        craftEstCycles = max(1, floor(def.expRelists + 0.5))
+                                        craftMargin = cmHonest
+                                    elseif dailySold >= 5.0 and cmHonest >= 0.10 and effS7 <= 0.05 and qr <= 2.5 and (not craftBBlocked) then
+                                        craftGrade = "B"
+                                        qFrac = 0.12
+                                        craftEstHoldH = 10
+                                        craftEstCycles = max(1, floor(def.expRelists + 0.5))
+                                        craftMargin = cmHonest
+                                    end
+
+                                    if craftGrade then
+                                        craftMaxQty = min(floor(qFrac * dailySold), min(floor(maxPosG / max(0.0001, costG)), 50))
+                                        if craftMaxQty >= 1 then
+                                            local finCap, finDepthUnitC, finFullDepth, finDomRgId, finBlendedC
+                                            if craftMaxQty == estQ or (craftMaxQty == preCap and preCap <= estQ) then
+                                                finCap, finDepthUnitC, finFullDepth, finDomRgId, finBlendedC = preCap, preDepthUnitC, preFullDepth, preDomRgId, preBlendedC
+                                            else
+                                                finCap, finDepthUnitC, finFullDepth, finDomRgId, finBlendedC =
+                                                    H.clampCraftQtyByReagentDepth(id, econKey, craftMaxQty, recipesByOut, craft, suppressed, 1.10, modeOpts.liveBank, modeOpts.snapUpdatedAt, nil)
+                                                if SCRATCH.lastRgBait.shielded then
+                                                    def.rgWickShielded = true
+                                                    def.rgWickRgId = SCRATCH.lastRgBait.rgId
+                                                    def.rgWickSkipQ = SCRATCH.lastRgBait.skipQ
+                                                end
+                                            end
+                                            craftMaxQty = finCap
+                                            if finDomRgId then craftDomRgId = finDomRgId end
+                                            if craftMaxQty >= 1 then
+                                                if finFullDepth and finDepthUnitC and finDepthUnitC > 0 then
+                                                    craftCostC = ceil(1.01 * finDepthUnitC)
+                                                    craftUsedDepthVwap = true
+                                                elseif finBlendedC and finBlendedC > 0 then
+                                                    craftCostC = ceil(finBlendedC)
+                                                    craftUsedDepthVwap = false
+                                                else
+                                                    craftCostC = ceil(1.05 * rawCraftC)
+                                                    craftUsedDepthVwap = false
+                                                end
+                                                craftMargin = (ahNet * craftSellAtC - craftCostC - def.burnCycles * cCycleDepC) / craftCostC
+                                                local minReqM = (craftGrade == "A+") and 0.12 or 0.10
+                                                if craftMargin < 0.06 or (def.pFill < 0.25 and craftMargin < 0.14) then
+                                                    craftGrade = nil
+                                                elseif craftGrade == "B" and effS7 < -0.20 and craftMargin < 0.22 then
+                                                    craftGrade = nil
+                                                elseif craftMargin < minReqM then
+                                                    if craftGrade == "A+" and craftMargin >= 0.10 then
+                                                        craftGrade = "A"
+                                                    else
+                                                        craftGrade = nil
+                                                    end
+                                                end
                                             else
                                                 craftGrade = nil
                                             end
+                                        else
+                                            craftGrade = nil
                                         end
-                                    else
-                                        craftGrade = nil
                                     end
-                                else
-                                    craftGrade = nil
+                                    if craftGrade and scopeNorm == "all" then
+                                        local _, rMeta = H.inspectCraftRecipeMeta(id, recipesByOut, craft, "all", modeOpts.playerProfs, modeOpts.hasPlayerProfs, cdIds)
+                                        def.recipeKnown = rMeta.isKnown
+                                        def.recipeHasProf = rMeta.hasProf
+                                        def.recipeProf = rMeta.prof
+                                        def.recipeGate = rMeta.gate
+                                        def.recipeAcq = rMeta.acqType
+                                        def.recipeRep = rMeta.rep
+                                        def.recipeStation = rMeta.spellFocusID
+                                        def.recipeIdx = rMeta.recipeIdx
+                                        def.recipeName = rMeta.recipeName
+                                    end
+                                end
                                 end
                             end
                         end
@@ -1766,35 +2400,74 @@ function H.evaluateInvAlpha(c, gfm, modeOpts)
         use24h = dipUse24h
         discAnchorPct = H.roundClean(dipDisc * 100.0, 1)
         anchorG = H.roundPrice(dipAnchorC / 10000.0)
+        -- Re-sync def for Dip if Craft ran after Dip
+        H.evalInvAlphaCompetition(def, id, econKey, spotC, spotQty, c.numAuctions, dailySold, iqrCv or 0.0, isCommodity, dep8C, buyAtC, stats, suppressed, modeOpts.liveBank, modeOpts.snapUpdatedAt, modeOpts.adapt15)
     end
 
     local buyAtG = buyAtC / 10000.0
     local sellAtG = sellAtC / 10000.0
     local listDurH = use24h and 24 or 8
     local exactUnitDep8C = H.calcBatchDep8C(vSellC, maxQty, isNeutral, isCommodity) / max(1, maxQty)
+    -- Patch B5 (P1-3): Re-check Smart 8h/24h & profitability at true post-clamp exactUnitDep8C
+    if use24h and (exactUnitDep8C / max(1, buyAtC)) > 0.008 then
+        use24h = false
+        listDurH = 8
+        H.evalInvAlphaCompetition(def, id, econKey, spotC, spotQty, c.numAuctions, dailySold, iqrCv or 0.0, isCommodity, exactUnitDep8C, buyAtC, stats, suppressed, modeOpts.liveBank, modeOpts.snapUpdatedAt, false)
+        estCycles = max(1, floor(def.expRelists + 0.5))
+    end
     local exactCycleDepG = ((use24h and 3.0 or 1.0) * exactUnitDep8C) / 10000.0
-    local burnCyclesWin = max(0, estCycles - 1)
-    local totalDepWinG = burnCyclesWin * exactCycleDepG
+    local totalDepWinG = (def.burnCycles or max(0, estCycles - 1)) * exactCycleDepG
     local netUnitG = (sellAtG * ahNet) - buyAtG - totalDepWinG
+    local exactRoi = netUnitG / max(0.0001, buyAtG)
+    if netUnitG <= 0 or exactRoi < 0.06 or ((def.pFill or 0.35) < 0.25 and exactRoi < 0.14) then
+        return nil
+    end
+    if kind == "Craft" then
+        if grade == "A+" and exactRoi < 0.12 then
+            if exactRoi >= 0.10 then
+                grade = "A"
+                gradeRank = 2
+                estHoldH = 8
+            else
+                return nil
+            end
+        elseif grade == "A" and exactRoi < 0.10 then
+            return nil
+        elseif grade == "B" and (exactRoi < 0.10 or (s7d ~= nil and s7d < -0.20 and exactRoi < 0.22)) then
+            return nil
+        end
+    end
     local netProfitG = H.roundClean(netUnitG * maxQty, 2)
-    local roiPct = H.roundClean((netUnitG / max(0.0001, buyAtG)) * 100.0, 1)
+    local roiPct = H.roundClean(exactRoi * 100.0, 1)
+    if kind == "Craft" then marginPct = roiPct end
     local depPct = H.roundClean((exactUnitDep8C / max(1, buyAtC)) * 100.0, 1)
 
-    local fillH = (5.0 * maxQty) / max(0.1, dailySold / 24.0)
+    local compMult = def.compMult or 1.0
+    local queueMult = 5.0 / max(0.35, min(1.0, compMult))
+    local fillH = (queueMult * maxQty) / max(0.1, dailySold / 24.0)
     local maxBlendH = (kind == "Craft") and 48.0 or 72.0
-    local blendH = max(3.0, min(maxBlendH, 0.5 * estHoldH + 0.5 * fillH))
+    local adjEstHoldH = estHoldH + ((def.compTier == "WAR") and 12 or ((def.compTier == "CRWD") and 6 or 0))
+    local blendH = max(3.0, min(maxBlendH, 0.5 * adjEstHoldH + 0.5 * fillH))
     local winOddsPct = H.invOddsPct(grade, kind)
+    if def.compTier == "WAR" or def.compTier == "CRWD" or (def.pUc8 and def.pUc8 >= 0.70) or (def.pFill and def.pFill < 0.30) then
+        local drag = floor(max(0.0, (def.pUc8 or 0.5) - 0.50) * 28.0 + max(0.0, 0.35 - (def.pFill or 0.35)) * 40.0 + 0.5)
+        winOddsPct = max(55, winOddsPct - drag)
+    end
     local pWin = winOddsPct / 100.0
     local stopLossFrac = (kind == "Dip") and 0.06 or 0.04
-    local lossUnitG = buyAtG * stopLossFrac + estCycles * exactCycleDepG
+    local lossUnitG = buyAtG * stopLossFrac + (def.expRelists or estCycles) * exactCycleDepG
     local expProfitG = (pWin * netUnitG - (1.0 - pWin) * lossUnitG) * maxQty
+    if expProfitG <= 0 then
+        return nil
+    end
     local sentRankMult = isDirectBull and H.SENT_CFG.BULL_RANK_MULT or 1.0
-    local evGph = H.roundClean((expProfitG / blendH) * velAcc * sentRankMult, 4)
-    local evGpdSlot = H.roundClean((expProfitG * (24.0 / blendH)) * velAcc * sentRankMult, 2)
+    local evGph = H.roundClean((expProfitG / blendH) * velAcc * sentRankMult * compMult, 4)
+    local evGpdSlot = H.roundClean((expProfitG * (24.0 / blendH)) * velAcc * sentRankMult * compMult, 2)
     local capG = max(1.0, buyAtG * maxQty)
     local roicPctPerDay = H.roundClean((evGpdSlot / capG) * 100.0, 1)
     local rankGpd = H.roundClean(evGpdSlot / H.sqrt(max(25.0, capG) / 100.0), 4)
     local viaName = (sViaId and sViaId ~= id) and H.resolveItemName(sViaId, nil, gfm) or nil
+    local rgWickName = (def.rgWickShielded and def.rgWickRgId) and H.resolveItemName(def.rgWickRgId, nil, gfm) or nil
 
     local ia = {
         grade = grade,
@@ -1832,6 +2505,31 @@ function H.evaluateInvAlpha(c, gfm, modeOpts)
         slope72hPct = (s72h ~= nil) and H.roundClean(s72h * 100.0, 1) or 0.0,
         qtyRatio = H.roundClean(qr, 2),
         dailySold = H.roundClean(dailySold, 1),
+        numAuctions = c.numAuctions,
+        daysOfSupply = H.roundClean(def.stockDays or 0.0, 2),
+        tightRungs = def.tightRungs or 0,
+        uc24 = H.roundClean(def.uc24 or 0.0, 3),
+        pUc8 = H.roundClean(def.pUc8 or 0.0, 3),
+        pFill = H.roundClean(def.pFill or 0.0, 3),
+        expRelists = H.roundClean(def.expRelists or estCycles, 2),
+        burnCycles = H.roundClean(def.burnCycles or 0.0, 2),
+        compMult = H.roundClean(compMult, 3),
+        compTier = def.compTier or "LOW",
+        recommend8h = (def.recommend8h == true),
+        washSuspect = (def.washSuspect == true),
+        spikeCapped30d = (def.spikeCapped30d == true),
+        rgWickShielded = (kind == "Craft") and (def.rgWickShielded == true) or false,
+        rgWickName = (kind == "Craft") and rgWickName or nil,
+        rgWickSkippedQty = (kind == "Craft") and (def.rgWickSkipQ or 0) or 0,
+        recipeKnown = (kind == "Craft") and def.recipeKnown or nil,
+        recipeHasProf = (kind == "Craft") and def.recipeHasProf or nil,
+        recipeProf = (kind == "Craft") and def.recipeProf or nil,
+        recipeIdx = (kind == "Craft") and def.recipeIdx or nil,
+        recipeName = (kind == "Craft") and def.recipeName or nil,
+        recipeGate = (kind == "Craft") and def.recipeGate or nil,
+        recipeAcq = (kind == "Craft") and def.recipeAcq or nil,
+        recipeRep = (kind == "Craft") and def.recipeRep or nil,
+        recipeStation = (kind == "Craft") and def.recipeStation or nil,
         sentimentSign = sSign,
         sentimentSource = sSrc,
         sentimentHop = sHop,
@@ -2500,9 +3198,73 @@ function H.getEffectiveSentiment(id, econKey, nowSec)
     return r
 end
 
-function H.evalSellDump(id, spotG)
+-- Patch B3: Sell Windows / DUMP (-1) / SpotPeg / Stop-Loss Lowball Shield (+0 upvalues, +0 allocs)
+function H.resolveSafeSellSpot(id, econKey, spotC, listed, numA, rec, spotSrc, suppressed)
+    local rawSpotC = H.safeNum(spotC, 0) or 0
+    if rawSpotC <= 0 then
+        return rawSpotC, 0, false, false, nil
+    end
+    local depth = nil
+    if spotSrc == "live_scan" and type(ns.GetSavedItemLots) == "function" then
+        local okL, lots, lotAt = pcall(ns.GetSavedItemLots, id, econKey)
+        local lts = H.safeNum(lotAt, 0) or 0
+        local recTs = (type(rec) == "table") and (H.safeNum(rec.updatedAt or rec.at or rec.timestamp, 0) or 0) or 0
+        if okL and type(lots) == "table" and #lots >= 1 and (lts <= 0 or recTs <= 0 or lts >= recTs) then
+            depth = lots
+        end
+    else
+        depth = H.readDepthFast(id, econKey, suppressed)
+    end
+    local hist30dC = (type(rec) == "table") and H.safeNum(rec.historical, nil) or nil
+    local safeSpotC = rawSpotC
+    local skipQ = 0
+    local shielded = false
+    if depth and #depth >= 2 then
+        -- Pass hist30dC (never marketValue alone per Conflict M3) as upward-spike veto
+        local sIdx, bodyP, skippedTipQ, wasBait, bodyFloor, isLowball = H.resolveDepthBodyStart(depth, listed, hist30dC, true)
+        if wasBait and bodyP and bodyP > rawSpotC then
+            safeSpotC = bodyP
+            skipQ = skippedTipQ
+            shielded = true
+        elseif isLowball and bodyFloor and bodyFloor > rawSpotC then
+            safeSpotC = bodyFloor
+            skipQ = (type(depth[1]) == "table" and (depth[1].qty or depth[1][2])) or 1
+            shielded = true
+        end
+    elseif not depth then
+        -- Absent-DEPTH secondary downward-lowball floor (allowed by M3 ONLY when DEPTH is absent)
+        local refFloorC = hist30dC or ((type(rec) == "table") and H.safeNum(rec.marketValue, nil) or nil)
+        if refFloorC and refFloorC > 0 and rawSpotC <= refFloorC * 0.65
+            and ((listed ~= nil and listed <= 2) or (numA ~= nil and numA <= 1)) then
+            safeSpotC = floor(refFloorC * 0.85)
+            skipQ = listed or 1
+            shielded = true
+        end
+    end
+    local isThinUpWick = (type(depth) == "table" and #depth == 1
+        and (H.safeNum(depth[1].qty or depth[1][2], 0) or 0) <= 1
+        and hist30dC ~= nil and hist30dC > 0 and rawSpotC > hist30dC * 1.80)
+    return safeSpotC, skipQ, shielded, isThinUpWick, depth
+end
+
+M.ResolveSafeSellSpot = H.resolveSafeSellSpot
+
+function H.evalSellDump(id, spotG, econKey)
     local s, src, _, wn, _, net = H.resolveItemSentiment(id)
     local sg = H.safeNum(spotG, 0) or 0
+    local ek = econKey
+    if (type(ek) ~= "string" or ek == "") and type(ns.GetEconomyKey) == "function" then
+        local okE, resolved = pcall(ns.GetEconomyKey)
+        if okE and type(resolved) == "string" and resolved ~= "" then ek = resolved end
+    end
+    if ek and sg > 0 then
+        local parsed = (type(ns.snapshotParsed) == "table" and not H.isSecret(ns.snapshotParsed)) and ns.snapshotParsed[ek] or nil
+        local rec = (type(parsed) == "table" and type(parsed.items) == "table") and parsed.items[id] or nil
+        local listed = (type(rec) == "table") and H.safeNum(rec.qty, nil) or nil
+        local numA = (type(rec) == "table") and H.safeNum(rec.numAuctions, nil) or nil
+        local safeC = H.resolveSafeSellSpot(id, ek, floor(sg * 10000.0 + 0.5), listed, numA, rec, "snapshot", false)
+        if safeC and safeC > 0 then sg = safeC / 10000.0 end
+    end
     if src == "item" then
         if s == -1 then
             return true, "DUMP (-1)", "bear_dump", 5, 98.0, H.roundPrice(sg * H.SENT_CFG.SELL_DUMP_UNDERCUT)
@@ -2742,8 +3504,8 @@ function M.GetEffectiveSentiment(id, econKey, nowSec)
     return H.getEffectiveSentiment(id, econKey, nowSec)
 end
 
-function M.EvalSellDump(id, spotG)
-    return H.evalSellDump(id, spotG)
+function M.EvalSellDump(id, spotG, econKey)
+    return H.evalSellDump(id, spotG, econKey)
 end
 
 function M.GetSentimentPresets()
@@ -2783,7 +3545,7 @@ M.GetSentimentTags = M.GetSentimentState
 ---------------------------------------------------------------------------------------------------
 -- 2. Cache Key, Strict Live Spot, 7D Reference, Velocity & Item Class Guards
 ---------------------------------------------------------------------------------------------------
-function H.buildCacheKey(econKey, now, hasNowOverride, suppressed, snapUpdatedAt, parsedItems, liveBank, provenOnly, includeBoE, maxPosG, includeLiveDip, bankrollG)
+function H.buildCacheKey(econKey, now, hasNowOverride, suppressed, snapUpdatedAt, parsedItems, liveBank, provenOnly, includeBoE, maxPosG, includeLiveDip, bankrollG, recipeScope)
     local itemsRef = tostring(parsedItems or "")
     local bankRef = tostring(liveBank or "")
     local liveScannedAt = (type(liveBank) == "table" and H.safeNum(liveBank._scannedAt, 0)) or 0
@@ -2814,6 +3576,12 @@ function H.buildCacheKey(econKey, now, hasNowOverride, suppressed, snapUpdatedAt
         timeBucket = floor(now / 300)
     end
     local boeLoaded = (type(ns.BoECatalog) == "table" and type(ns.BoECatalog.IsLoaded) == "function" and ns.BoECatalog.IsLoaded() == true) and 1 or 0
+    local effScope = H.normalizeRecipeScope(recipeScope)
+    if effScope ~= "all" then
+        local _, hasP = H.resolvePlayerProfsOnce()
+        if not hasP then effScope = "all" end
+    end
+    local profRev = (ns.app and H.safeNum(ns.app.profRev, 0)) or 0
     local baseKey = format("%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%d|%d|%d",
         tostring(econKey),
         tostring(snapUpdatedAt or 0),
@@ -2831,13 +3599,15 @@ function H.buildCacheKey(econKey, now, hasNowOverride, suppressed, snapUpdatedAt
         floor(ahCut * 1000 + 0.5),
         boeLoaded,
         sentRev)
-    return format("%s|%d|%d|%d|%d|%d",
+    return format("%s|%d|%d|%d|%d|%d|%s|%d",
         baseKey,
         provenOnly and 1 or 0,
         includeBoE and 1 or 0,
         floor((H.safeNum(maxPosG, provenOnly and 400 or 1000) or (provenOnly and 400 or 1000)) + 0.5),
         includeLiveDip and 1 or 0,
-        floor((H.safeNum(bankrollG, 0) or 0) + 0.5)), baseKey
+        floor((H.safeNum(bankrollG, 0) or 0) + 0.5),
+        effScope,
+        profRev), baseKey
 end
 
 function H.readStrictLiveSpot(id, econKey, parsedItems, liveBank, suppressed, snapUpdatedAt)
@@ -3015,6 +3785,14 @@ function H.calcRef7d(id, econKey, rec, spotC, suppressed, apply30dCap, spotTs, n
         med7RawC = H.medianOf(prices, take)
         lo7C = lo
         hi7C = hi
+        local md = ns.MarketDefense
+        if take >= 3 and md and type(md.NormalizeSeriesInto) == "function" then
+            local nOut = SCRATCH.normOut
+            md.NormalizeSeriesInto(nOut, prices, take, false, false)
+            if nOut.lowerFence and nOut.lowerFence > lo7C then lo7C = nOut.lowerFence end
+            if nOut.upperFence and nOut.upperFence < hi7C then hi7C = nOut.upperFence end
+            if lo7C > hi7C then lo7C, hi7C = lo, hi end
+        end
         usedCount = take
         if usedCount >= 4 then
             local mid = floor(usedCount / 2)
@@ -3161,6 +3939,9 @@ function H.readVelocity(id, econKey, listed, hasRealmVelocity, suppressed, ctx)
             local pairsCount = H.safeNum(lv.scanPairs, 0) or 0
             local lEst = H.safeNum(lv.clearsPerDay, nil)
             if pairsCount >= 2 and lEst ~= nil and lEst >= 0 then
+                if pairsCount < 4 or lv.confidence ~= "High" then
+                    lEst = min(lEst, max(5.0, (listed or 1) * 1.5))
+                end
                 return max(0.0, lEst), "local_scan", lv
             end
         end
@@ -3553,6 +4334,18 @@ function H.buildSellTipLines(row)
         lines[#lines + 1] = format("Event Window: %s (%s)",
             tostring(row.catalystTitle or row.catalystEventId or "Event"),
             tostring(row.catalystCountdown or ""))
+    end
+    if row.wickShieldActive == true then
+        lines[#lines + 1] = format("Wick Shield: Skipped %du lowball at %s -> anchored exit to %s (Ask #2).",
+            row.wickSkippedQty or 1, H.fmtPriceG(row.rawAsk1G or 0), H.fmtPriceG(row.safeSpotG or row.spotG or 0))
+    end
+    if row.isThinUpWick == true then
+        lines[#lines + 1] = format("Thin Ask Notice: Only 1 unit listed at %s -- price near body to avoid relist fees.",
+            H.fmtPriceG(row.spotG or 0))
+    end
+    if row.compTier == "WAR" or row.compTier == "CRWD" then
+        lines[#lines + 1] = format("Competition: %d active listings (%.1fd supply, %s) -- undercut pressure elevated.",
+            row.numAuctions or 1, H.roundClean(row.daysOfSupply or 0.0, 1), tostring(row.compTier))
     end
     if addSnapNote then
         lines[#lines + 1] = "Velocity Note: Hourly Blizzard AH snapshot estimate (no official sales log; intra-hour trades unseen)."
@@ -3982,6 +4775,10 @@ function H.runInvAlphaBuyPipeline(ctx)
     local refTsForDay = (ctx.snapUpdatedAt and ctx.snapUpdatedAt > 0) and ctx.snapUpdatedAt or now
     local curDay = (refTsForDay and refTsForDay > 0) and floor(refTsForDay / 86400) or nil
 
+    local reqScope = H.normalizeRecipeScope(ctx.recipeScope)
+    local playerProfs, hasPlayerProfs = H.resolvePlayerProfsOnce()
+    local recipeScope = hasPlayerProfs and reqScope or "all"
+
     local modeOpts = {
         econKey = econKey,
         ahNet = ahNet,
@@ -3994,7 +4791,12 @@ function H.runInvAlphaBuyPipeline(ctx)
         totalRealmItems = totalRealmItems,
         curDay = curDay,
         now = now,
+        liveBank = liveBank,
+        snapUpdatedAt = ctx.snapUpdatedAt or 0,
         liveScannedAt = (type(liveBank) == "table" and H.safeNum(liveBank._scannedAt, 0)) or 0,
+        recipeScope = recipeScope,
+        playerProfs = playerProfs,
+        hasPlayerProfs = hasPlayerProfs,
         adapt15 = true,
         sentimentBlockedCount = 0,
     }
@@ -4112,6 +4914,11 @@ function H.runInvAlphaBuyPipeline(ctx)
     s1Cfg.liveScannedAt = modeOpts.liveScannedAt
     s1Cfg.candN = 0
     s1Cfg.sentBlocked = 0
+    s1Cfg.recipeScope = recipeScope
+    s1Cfg.playerProfs = playerProfs
+    s1Cfg.hasPlayerProfs = hasPlayerProfs
+    s1Cfg.recipesByOut = recipesByOut
+    s1Cfg.cdIds = cdIds
 
     local function fastReadVel(id, listed)
         if velParsedMap then
@@ -4147,6 +4954,9 @@ function H.runInvAlphaBuyPipeline(ctx)
                 local pairsCount = fastNum(lv.scanPairs) or 0
                 local lEst = fastNum(lv.clearsPerDay)
                 if pairsCount >= 2 and lEst ~= nil and lEst >= 0 then
+                    if pairsCount < 4 or lv.confidence ~= "High" then
+                        lEst = min(lEst, max(5.0, (listed or 1) * 1.5))
+                    end
                     return lEst, "local_scan", lv, nil
                 end
             end
@@ -4189,6 +4999,12 @@ function H.runInvAlphaBuyPipeline(ctx)
         end
 
         local hasNonCdCraft = meta.hasNonCdCraft
+        if hasNonCdCraft and cfg.recipeScope ~= "all" then
+            local scOk = H.inspectCraftRecipeMeta(id, cfg.recipesByOut, nil, cfg.recipeScope, cfg.playerProfs, cfg.hasPlayerProfs, cfg.cdIds)
+            if not scOk then
+                hasNonCdCraft = false
+            end
+        end
         local isBoeItem = meta.isBoeItem
         local canLiveDip = (cfg.includeLiveDip == true) and (not isBoeItem)
             and (spotSource == "live_scan" or spotSource == "live_ah")
@@ -4289,6 +5105,7 @@ function H.runInvAlphaBuyPipeline(ctx)
         cand.estDailySold = estDailySold
         cand.velSource = velSource
         cand.velObsHours = velObsHours
+        cand.velConf = (type(velRec) == "table") and fastNum(velRec.confidence) or nil
         cand.velIsNew = (type(velRec) == "table" and velRec.isNewItem == true)
         cand.turnoverG = turnoverG
         cand.demSup = estDailySold / max(1, listed)
@@ -4571,11 +5388,13 @@ function H.runInvAlphaBuyPipeline(ctx)
         return a.itemID < b.itemID
     end)
 
-    -- LiqCap400 Top-20 selection with 2-hop reagent-family cap (<= 4 slots / <= 25% equity per reagent tree)
+    -- LiqCap400 Top-20 selection with 2-hop reagent-family cap + sequential shared-book usedRgQty decrement (mk-13)
     local famSlots = SCRATCH.famSlots
     local famCapG = SCRATCH.famCapG
+    local usedRgQty = SCRATCH.usedRgQty
     for k in pairs(famSlots) do famSlots[k] = nil end
     for k in pairs(famCapG) do famCapG[k] = nil end
+    for k in pairs(usedRgQty) do usedRgQty[k] = nil end
     local maxFamCapG = (bankrollG and bankrollG > 0) and (0.25 * bankrollG) or nil
 
     local buyRows = {}
@@ -4593,9 +5412,15 @@ function H.runInvAlphaBuyPipeline(ctx)
             if usedSlots >= 4 or (maxFamCapG ~= nil and usedSlots >= 1 and (usedCapG + rCapG) > maxFamCapG) then
                 allowRow = false
             else
-                famSlots[famKey] = usedSlots + 1
-                famCapG[famKey] = usedCapG + rCapG
-                ia.reagentFamilyId = famKey
+                -- Sequential shared-book decrement: prevent #1..#20 from double-claiming same reagent rungs
+                local seqOk = H.applySequentialReagentCap(r, econKey, recipesByOut, suppressed, liveBank, ctx.snapUpdatedAt, usedRgQty, ahNet)
+                if not seqOk then
+                    allowRow = false
+                else
+                    famSlots[famKey] = usedSlots + 1
+                    famCapG[famKey] = usedCapG + (ia.capG or rCapG)
+                    ia.reagentFamilyId = famKey
+                end
             end
         end
         if allowRow then
@@ -4613,8 +5438,115 @@ function H.runInvAlphaBuyPipeline(ctx)
         provenOnly = true,
         includeBoE = includeBoE,
         includeLiveDip = includeLiveDip,
+        recipeScope = recipeScope,
         sentimentBlockedCount = (s1Cfg.sentBlocked or 0) + (modeOpts.sentimentBlockedCount or 0),
     }
+end
+
+-- Patch B1 (mk-13): Sequential shared-book reagent cap & deduction across accepted Top 20 Craft rows (+0 upvalues)
+function H.applySequentialReagentCap(row, econKey, recipesByOut, suppressed, liveBank, snapUpdatedAt, usedRgQty, ahNet)
+    local ia = row and row.invAlpha
+    if not ia or ia.kind ~= "Craft" or not recipesByOut then return true end
+    local id = row.itemID
+    local entry = recipesByOut[id]
+    if type(entry) ~= "table" then return true end
+    local rec = H.pickCraftRecipe(entry, ia)
+    if not rec or type(rec.reagents) ~= "table" then return true end
+    local yields = max(1, H.safeNum(rec.yield or rec.yieldMin or rec.numMade, 1) or 1)
+    local vendTbl = type(ns.VENDOR_REAGENTS) == "table" and ns.VENDOR_REAGENTS or nil
+    local parsed = (econKey and type(ns.snapshotParsed) == "table" and not H.isSecret(ns.snapshotParsed))
+        and ns.snapshotParsed[econKey] or nil
+    local parsedItems = (type(parsed) == "table" and type(parsed.items) == "table") and parsed.items or nil
+    local hasContention = false
+    for i = 1, #rec.reagents do
+        local rg = rec.reagents[i]
+        local rid = type(rg) == "table" and (rg.itemID or rg.id or rg[1]) or nil
+        if rid and (usedRgQty[rid] or 0) > 0 then
+            hasContention = true
+            break
+        end
+    end
+    local finalQty = ia.maxQty or 1
+    if hasContention and (not suppressed) then
+        local seqCap, seqDepthC, seqFull, _, seqBlendedC =
+            H.clampCraftQtyByReagentDepth(id, econKey, finalQty, recipesByOut, ia, suppressed, 1.10, liveBank, snapUpdatedAt, usedRgQty)
+        if not seqCap or seqCap < 1 then
+            return false
+        end
+        if seqCap < finalQty or (seqFull and seqDepthC and seqDepthC > 0) or (seqBlendedC and seqBlendedC > 0) then
+            local oldQty = max(1, finalQty)
+            local oldBuyG = ia.buyAtG or 0.01
+            local oldNetProfitG = ia.netProfitG or 0.0
+            finalQty = seqCap
+            ia.maxQty = finalQty
+            if seqFull and seqDepthC and seqDepthC > 0 then
+                local newCostC = ceil(1.01 * seqDepthC)
+                if newCostC > floor(oldBuyG * 10000.0 + 0.5) then
+                    ia.buyAtG = H.roundPrice(newCostC / 10000.0)
+                end
+            elseif seqBlendedC and seqBlendedC > 0 then
+                local newCostC = ceil(seqBlendedC)
+                if newCostC > floor(oldBuyG * 10000.0 + 0.5) then
+                    ia.buyAtG = H.roundPrice(newCostC / 10000.0)
+                end
+            end
+            local buyG = ia.buyAtG or 0.01
+            local buyChanged = (buyG ~= oldBuyG)
+            local sellG = ia.sellAtG or buyG
+            local depCycleG = ((ia.listDurH == 24) and 3.0 or 1.0) * (ia.dep8G or 0)
+            local netUnitG = (sellG * (ahNet or 0.95)) - buyG - (ia.burnCycles or 0) * depCycleG
+            local seqRoi = netUnitG / max(0.0001, buyG)
+            if netUnitG <= 0 or seqRoi < 0.06 or (ia.pFill and ia.pFill < 0.25 and seqRoi < 0.14) then
+                return false
+            end
+            local newNetProfitG = netUnitG * finalQty
+            ia.netProfitG = H.roundClean(newNetProfitG, 2)
+            ia.roiPct = H.roundClean(seqRoi * 100.0, 1)
+            ia.marginPct = ia.roiPct
+            ia.capG = H.roundClean(max(1.0, buyG * finalQty), 2)
+            if finalQty ~= oldQty or buyChanged then
+                local evScale = (oldNetProfitG > 0.0001) and (newNetProfitG / oldNetProfitG) or (finalQty / oldQty)
+                ia.evGph = H.roundClean((ia.evGph or 0) * evScale, 4)
+                ia.evGpdSlot = H.roundClean((ia.evGpdSlot or 0) * evScale, 2)
+                ia.roicPctPerDay = H.roundClean(((ia.evGpdSlot or 0) / max(1.0, ia.capG)) * 100.0, 1)
+                ia.rankGpd = H.roundClean((ia.evGpdSlot or 0) / H.sqrt(max(25.0, ia.capG) / 100.0), 4)
+                ia.whyLines = H.buildInvAlphaWhyLines(ia)
+                ia.whyText = tconcat(ia.whyLines, " | ")
+                row.tipLines = ia.whyLines
+            end
+        end
+    end
+    local batches = ceil(finalQty / yields)
+    for i = 1, #rec.reagents do
+        local rg = rec.reagents[i]
+        if type(rg) == "table" then
+            local rid = rg.itemID or rg.id or rg[1]
+            local rqty = H.safeNum(rg.qty or rg.count or rg[2], 1) or 1
+            if rid and rqty > 0 then
+                local vendC = (vendTbl and type(vendTbl[rid]) == "number" and vendTbl[rid] > 0) and vendTbl[rid] or 0
+                local trackAh = (vendC <= 0)
+                if not trackAh then
+                    local ahP = nil
+                    if type(liveBank) == "table" and next(liveBank) ~= nil then
+                        local lr = liveBank[rid] or liveBank[tostring(rid)]
+                        if type(lr) == "table" and lr.absent ~= true then
+                            ahP = H.safeNum(lr.price or lr.minBuyout, nil)
+                        end
+                    end
+                    if not ahP and parsedItems and type(parsedItems[rid]) == "table" then
+                        ahP = H.safeNum(parsedItems[rid].minBuyout, nil)
+                    end
+                    if ahP and ahP > 0 and ahP < vendC then
+                        trackAh = true
+                    end
+                end
+                if trackAh then
+                    usedRgQty[rid] = (usedRgQty[rid] or 0) + ceil(batches * rqty)
+                end
+            end
+        end
+    end
+    return true
 end
 
 function H.runBuyPipeline(ctx)
@@ -4993,11 +5925,32 @@ function H.runBuyPipeline(ctx)
                 reject = true
             end
 
-            -- Single-Unit Bait Check across ALL edges
-            if (not reject) and hasRealDepth and ob and type(ob.asks) == "table" and ob.asks[1] and (ob.asks[1].qty or 0) < 2 then
-                local ask2 = ob.asks[2]
-                if (not ask2) or (ask2.rawPx or spotG) > mkt7dG * 0.99 then
-                    reject = true
+            -- Single-Unit & Lowball Bait Check across ALL edges (Patch B2: EvalDepthBodyFloor re-anchor or reject)
+            local isDownWick = false
+            if (not reject) and hasRealDepth and ob and type(ob.asks) == "table" and ob.asks[1] then
+                local refH30C = c.hist30dG and floor(c.hist30dG * 10000.0 + 0.5) or nil
+                local sIdxD, bodyC, _, wasBaitD = H.resolveDepthBodyStart(liveDepth, c.listed, refH30C, true)
+                if wasBaitD and bodyC and bodyC > 0 then
+                    local bodyG = bodyC / 10000.0
+                    isDownWick = true
+                    if bodyG > mkt7dG * 0.99 then
+                        reject = true
+                    else
+                        spotG = bodyG
+                        vs7dPct = H.roundClean(((spotG - mkt7dG) / max(0.0001, mkt7dG)) * 100.0, 2)
+                        secLite.rawMinAskPx = spotG
+                        secLite.minAskPx = spotG
+                        secLite.lastPrice = spotG
+                        secLite.vsMarketPct = vs7dPct
+                        if gfm and type(gfm.buildEconomicGuard) == "function" then
+                            guard = gfm.buildEconomicGuard(secLite, ob, econKey)
+                        end
+                    end
+                elseif (ob.asks[1].qty or 0) < 2 then
+                    local ask2 = ob.asks[2]
+                    if (not ask2) or (ask2.rawPx or spotG) > mkt7dG * 0.99 then
+                        reject = true
+                    end
                 end
             end
 
@@ -5218,6 +6171,7 @@ function H.runBuyPipeline(ctx)
                         craftArbPct = (craft and craft.roiPct ~= nil) and H.roundClean(craft.roiPct, 1) or nil,
                         craftIsCooldown = craftIsCooldown,
                         belowCraftPct = guard.belowCraftPct,
+                        isDownWick = isDownWick,
                         vendorSellG = vendorSellG,
                         vendorCapG = c.vendorCapG,
                         atVendorFloor = (guard.atVendorFloor == true),
@@ -5621,6 +6575,56 @@ function H.resolveSellSentiment(id, econKey, nowSec)
     return sign, wNeg, false, nil
 end
 
+-- Patch B5: Calibrated mk-3 Competition profile for Sell Windows into hoisted SCRATCH.sellDef (+0 upvalues)
+function H.evalSellCompetition(sdef, id, econKey, safeSpotC, listed, numA, estDailySold, sellDepth, isCommodity, suppressed)
+    local ds = max(0.1, estDailySold or 0.1)
+    local stockDays = (listed or 0) / ds
+    local nRungs = (type(sellDepth) == "table" and #sellDepth >= 1) and #sellDepth or 1
+    local tightRungs = 0
+    if type(sellDepth) == "table" and safeSpotC and safeSpotC > 0 then
+        local capP = safeSpotC * 1.03
+        for j = 1, #sellDepth do
+            local rj = sellDepth[j]
+            local pj = (type(rj) == "table") and (rj.price or rj[1]) or nil
+            if pj and pj >= safeSpotC and pj <= capP then
+                tightRungs = tightRungs + 1
+            end
+        end
+    end
+    local md = ns.MarketDefense
+    local uc24 = nil
+    if (not suppressed) and ns.Pricing and type(ns.Pricing.GetItemSnapshotHist24) == "function"
+        and md and type(md.ComputeUndercutFreq24h) == "function" then
+        local okH, h24 = pcall(ns.Pricing.GetItemSnapshotHist24, id, econKey)
+        if okH and type(h24) == "table" then
+            uc24 = md.ComputeUndercutFreq24h(h24, numA)
+        end
+    end
+    if uc24 == nil then
+        if md and type(md.ComputeUndercutFreq24h) == "function" then
+            uc24 = md.ComputeUndercutFreq24h(nil, numA)
+        else
+            uc24 = 0.20
+        end
+    end
+    local pUc8, pFill, expRelists, burnCycles, compMult, recommend8h, compTier = 0.50, 0.36, 2.78, 1.78, 1.0, false, "LOW"
+    if md and type(md.EvalCompetitionAndFill) == "function" then
+        pUc8, pFill, expRelists, burnCycles, compMult, recommend8h, compTier =
+            md.EvalCompetitionAndFill(numA, listed, ds, 0.15, nRungs, uc24, isCommodity == true, 8, tightRungs, 0.0)
+    end
+    sdef.stockDays = stockDays
+    sdef.tightRungs = tightRungs
+    sdef.uc24 = uc24
+    sdef.pUc8 = pUc8
+    sdef.pFill = pFill
+    sdef.expRelists = expRelists
+    sdef.burnCycles = burnCycles
+    sdef.compMult = compMult
+    sdef.recommend8h = recommend8h
+    sdef.compTier = compTier
+    return sdef
+end
+
 function H.runSellPipeline(ctx)
     local gfm = ctx.gfm
     local econKey = ctx.econKey
@@ -5670,10 +6674,10 @@ function H.runSellPipeline(ctx)
 
         if not skip then
             ownedSellableCount = ownedSellableCount + 1
-            local spotC, listed, rec = nil, 0, nil
+            local spotC, listed, numA, rec, spotSrc = nil, 0, nil, nil, "snapshot"
             local anchoredSec = nil
             if dataMode == "live" then
-                spotC, listed, _, rec = H.readStrictLiveSpot(id, econKey, parsedItems, liveBank, suppressed, ctx.snapUpdatedAt)
+                spotC, listed, numA, rec, spotSrc = H.readStrictLiveSpot(id, econKey, parsedItems, liveBank, suppressed, ctx.snapUpdatedAt)
             elseif anchoredById and anchoredById[id] then
                 anchoredSec = anchoredById[id]
                 local lg = H.safeNum(anchoredSec.lastPrice, nil)
@@ -5684,7 +6688,10 @@ function H.runSellPipeline(ctx)
             end
 
             if spotC and spotC > 0 and listed and listed >= 1 then
-                local spotG = spotC / 10000.0
+                -- Patch B3: Shield Sell spot via EvalDepthBodyFloor BEFORE vendorLossCount & dustMinG gates
+                local safeSpotC, wickSkipQ, wickShielded, isThinUpWick, sellDepth =
+                    H.resolveSafeSellSpot(id, econKey, spotC, listed, numA, rec, spotSrc, suppressed)
+                local spotG = safeSpotC / 10000.0
                 if spotG > 0 and spotG <= 25000.0 then
                     local estDailySold, velSource, velRec
                     if anchoredSec then
@@ -5719,15 +6726,22 @@ function H.runSellPipeline(ctx)
                                 cls = cls,
                                 sellableQty = sellableQty,
                                 quality = quality,
-                                spotC = spotC,
+                                spotC = safeSpotC,
+                                rawSpotC = spotC,
                                 spotG = spotG,
                                 listed = listed,
+                                numA = numA,
                                 rec = rec,
+                                sellDepth = sellDepth,
+                                wickSkipQ = wickSkipQ,
+                                wickShielded = wickShielded,
+                                isThinUpWick = isThinUpWick,
                                 anchoredSec = anchoredSec,
                                 estDailySold = estDailySold,
                                 velSource = velSource,
                                 velObsHours = (type(velRec) == "table") and H.safeNum(velRec.obsHours or velRec.spanHours, nil) or nil,
                                 velIsNew = (type(velRec) == "table" and velRec.isNewItem == true),
+                                isCommodity = (type(velRec) == "table" and velRec.isCommodity == true),
                                 netUnitG = netUnitG,
                                 netStackG = netStackG,
                                 grossStackG = spotG * sellableQty,
@@ -5936,10 +6950,14 @@ function H.runSellPipeline(ctx)
                 end
             end
             local ageMod = isTimeExit144 and 12.0 or (isAgeWarn72 and 10.0 or 0.0)
+            local sdef = H.evalSellCompetition(SCRATCH.sellDef, id, econKey, p.spotC, p.listed, p.numA, p.estDailySold, p.sellDepth, p.isCommodity, suppressed)
+            local isUnderwaterHold = (not isAtCap) and (not isBearDump) and (not isTimeExit144) and (not isAgeWarn72)
+                and hasVerifiedCost and (netProfitPct ~= nil) and (netProfitPct < 0) and (effVs7d < 8.0)
+            local compMod = (sdef.compTier == "WAR" and effVs7d >= 2.0 and (not isUnderwaterHold)) and 4.0 or 0.0
 
             -- Base lowered 28.0 -> 22.0 (uncosted flat max = 22 + 10 = 32 < 38 -> zero fake GOOD)
             local score = H.clamp(
-                H.roundClean(22.0 + strengthScore + ceilingScore + liquidityStakeScore + catalystScore + gakMod + ageMod, 1),
+                H.roundClean(22.0 + strengthScore + ceilingScore + liquidityStakeScore + catalystScore + gakMod + ageMod + compMod, 1),
                 0.0, 100.0)
             if isBearDump then
                 score = max(score, (dumpKind == "direct") and 98.0 or 94.0)
@@ -5948,8 +6966,6 @@ function H.runSellPipeline(ctx)
             end
 
             -- Strict Actionable Filter (DUMP (-1), AT NPC CAP, and TIME EXIT NEVER held; holds capped <72h)
-            local isUnderwaterHold = (not isAtCap) and (not isBearDump) and (not isTimeExit144) and (not isAgeWarn72)
-                and hasVerifiedCost and (netProfitPct ~= nil) and (netProfitPct < 0) and (effVs7d < 8.0)
             if (not (isBearDump or isAtCap or isTimeExit144))
                 and (catalystHold or craftFloorHold or isUnderwaterHold or score < 38.0) then
                 heldSellCount = heldSellCount + 1
@@ -6011,7 +7027,21 @@ function H.runSellPipeline(ctx)
                     boundBags = item.boundBags or 0,
                     boundBank = item.boundBank or 0,
                     spotG = H.roundPrice(spotG),
+                    safeSpotG = H.roundPrice(spotG),
                     rawSpotG = H.roundClean(spotG, 4),
+                    rawAsk1G = H.roundPrice((p.rawSpotC or p.spotC or 0) / 10000.0),
+                    wickShieldActive = (p.wickShielded == true),
+                    wickSkippedQty = p.wickSkipQ or 0,
+                    isThinUpWick = (p.isThinUpWick == true),
+                    spotPegPriceG = H.roundPrice(spotG * 0.99),
+                    stopExitPriceG = H.roundPrice(spotG * 0.95),
+                    numAuctions = p.numA,
+                    compTier = sdef.compTier or "LOW",
+                    pUc8 = H.roundClean(sdef.pUc8 or 0.0, 3),
+                    pFill = H.roundClean(sdef.pFill or 0.0, 3),
+                    daysOfSupply = H.roundClean(sdef.stockDays or 0.0, 2),
+                    tightRungs = sdef.tightRungs or 0,
+                    recommend8h = (sdef.recommend8h == true),
                     netUnitG = H.roundPrice(netUnitG),
                     netStackG = H.roundClean(netStackG, 2),
                     netValG = H.roundClean(netStackG, 2),
@@ -6192,7 +7222,7 @@ function H.resolveUIPriceBank(econKey)
     return nil
 end
 
-function H.buildTop20SnapshotBody(gfm, econKey, now, hasNowOverride, suppressed, parsedItems, liveBank, snapMeta, snapUpdatedAt, cacheKey, provenOnly, includeBoE, maxPosG, baseKey, force, includeLiveDip, bankrollG)
+function H.buildTop20SnapshotBody(gfm, econKey, now, hasNowOverride, suppressed, parsedItems, liveBank, snapMeta, snapUpdatedAt, cacheKey, provenOnly, includeBoE, maxPosG, baseKey, force, includeLiveDip, bankrollG, recipeScope)
     local velocityCount = (snapMeta and H.safeNum(snapMeta.velocityCount, 0)) or 0
     local hasRealmVelocity = (velocityCount > 0)
     local velocityTruncated = (snapMeta ~= nil and snapMeta.velocityTruncated == true)
@@ -6313,6 +7343,7 @@ function H.buildTop20SnapshotBody(gfm, econKey, now, hasNowOverride, suppressed,
         includeLiveDip = (includeLiveDip == true),
         maxPosG = maxPosG,
         bankrollG = bankrollG,
+        recipeScope = H.normalizeRecipeScope(recipeScope),
     }
 
     local buyRows, buyMeta = H.runBuyPipeline(ctx)
@@ -6369,6 +7400,7 @@ function H.buildTop20SnapshotBody(gfm, econKey, now, hasNowOverride, suppressed,
             provenOnly = (provenOnly == true),
             includeBoE = (includeBoE == true),
             includeLiveDip = (includeLiveDip == true),
+            recipeScope = buyMeta.recipeScope or H.normalizeRecipeScope(recipeScope),
             sentimentBlockedCount = buyMeta.sentimentBlockedCount or 0,
             sentimentRev = H.SENT_STATE.rev,
             activeCatalyst = activeCatalystLabel,
@@ -6376,7 +7408,9 @@ function H.buildTop20SnapshotBody(gfm, econKey, now, hasNowOverride, suppressed,
         },
     }
 
-    local slotId = (provenOnly and 2 or 0) + (includeBoE and 1 or 0) + (includeLiveDip and 4 or 0)
+    local effScope = H.normalizeRecipeScope(recipeScope)
+    local scopeOff = (effScope == "known") and 1 or ((effScope == "myprofs") and 2 or 0)
+    local slotId = (provenOnly and 2 or 0) + (includeBoE and 1 or 0) + (includeLiveDip and 4 or 0) + scopeOff * 8
     local slot = CACHE_SLOTS[slotId]
     if not slot then
         slot = {}
@@ -6426,6 +7460,7 @@ function M.BuildTop20Snapshot(opts)
     local provenOnly = (opts.provenOnly == true)
     local includeBoE = (opts.includeBoE == true)
     local includeLiveDip = (opts.includeLiveDip == true)
+    local recipeScope = H.normalizeRecipeScope(opts.recipeScope)
     local bankrollG = H.safeNum(opts.bankrollG, nil)
     local maxPosG = H.safeNum(opts.maxPosG, nil)
     if not maxPosG then
@@ -6440,8 +7475,9 @@ function M.BuildTop20Snapshot(opts)
         end
     end
 
-    local cacheKey, baseKey = H.buildCacheKey(econKey, now, hasNowOverride, suppressed, snapUpdatedAt, parsedItems, liveBank, provenOnly, includeBoE, maxPosG, includeLiveDip, bankrollG)
-    local slotId = (provenOnly and 2 or 0) + (includeBoE and 1 or 0) + (includeLiveDip and 4 or 0)
+    local cacheKey, baseKey = H.buildCacheKey(econKey, now, hasNowOverride, suppressed, snapUpdatedAt, parsedItems, liveBank, provenOnly, includeBoE, maxPosG, includeLiveDip, bankrollG, recipeScope)
+    local scopeOff = (recipeScope == "known") and 1 or ((recipeScope == "myprofs") and 2 or 0)
+    local slotId = (provenOnly and 2 or 0) + (includeBoE and 1 or 0) + (includeLiveDip and 4 or 0) + scopeOff * 8
     local slot = CACHE_SLOTS[slotId]
     if (opts.force ~= true) and slot and slot.key == cacheKey and slot.snapshot ~= nil then
         return slot.snapshot
@@ -6454,7 +7490,7 @@ function M.BuildTop20Snapshot(opts)
         didBegin = true
     end
     local ok, result = pcall(H.buildTop20SnapshotBody, gfm, econKey, now, hasNowOverride, suppressed,
-        parsedItems, liveBank, snapMeta, snapUpdatedAt, cacheKey, provenOnly, includeBoE, maxPosG, baseKey, opts.force == true, includeLiveDip, bankrollG)
+        parsedItems, liveBank, snapMeta, snapUpdatedAt, cacheKey, provenOnly, includeBoE, maxPosG, baseKey, opts.force == true, includeLiveDip, bankrollG, recipeScope)
     if didBegin and type(ns.EndEval) == "function" then
         ns.EndEval()
     end
@@ -6472,6 +7508,7 @@ function M.GetBuySnapshot(econKey, opts)
         provenOnly = (opts.provenOnly == true),
         includeBoE = (opts.includeBoE == true),
         includeLiveDip = (opts.includeLiveDip == true),
+        recipeScope = opts.recipeScope,
         maxPosG = opts.maxPosG,
         bankrollG = opts.bankrollG,
         now = opts.now,

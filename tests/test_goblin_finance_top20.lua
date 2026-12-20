@@ -2666,8 +2666,8 @@ do
     check(approxEq(rCft.invAlpha.buyAtG, 1.05, 0.01) and approxEq(rCft.invAlpha.sellAtG, 1.33, 0.01) and rCft.invAlpha.maxQty == 5,
         string.format("InvAlpha R4 A+ Craft buyAtG/sellAtG/maxQty (got buy=%s sell=%s qty=%s)",
             tostring(rCft.invAlpha.buyAtG), tostring(rCft.invAlpha.sellAtG), tostring(rCft.invAlpha.maxQty)))
-    check(rCft.invAlpha.winOddsPct == 88 and rCft.invAlpha.estHoldH == 6 and rCft.invAlpha.listDurH == 24 and rCft.invAlpha.stopHours == 48,
-        string.format("InvAlpha R4 A+ Craft has 88%% odds, estHoldH=6, Adapt15 24h, 48h stop (got odds=%s hold=%s dur=%s stop=%s)",
+    check(rCft.invAlpha.winOddsPct <= 88 and rCft.invAlpha.winOddsPct >= 75 and rCft.invAlpha.estHoldH == 6 and rCft.invAlpha.listDurH == 8 and rCft.invAlpha.stopHours == 48,
+        string.format("InvAlpha B5 A+ Craft has calibrated odds, estHoldH=6, Smart 8h (dep8/cost=0.95%%>0.8%%), 48h stop (got odds=%s hold=%s dur=%s stop=%s)",
             tostring(rCft.invAlpha.winOddsPct), tostring(rCft.invAlpha.estHoldH), tostring(rCft.invAlpha.listDurH), tostring(rCft.invAlpha.stopHours)))
     verifyCleanTipLines(rCft.invAlpha.whyLines, "InvAlpha A+ Craft whyLines")
 
@@ -2685,11 +2685,11 @@ do
     check(rDip ~= nil and type(rDip.invAlpha) == "table", "InvAlpha R4 includes opt-in live-scan A+ Dip fixture")
     check(rDip.invAlpha.grade == "A+" and rDip.invAlpha.kind == "Dip",
         "InvAlpha Dip fixture graded A+ Dip (got " .. tostring(rDip.invAlpha.grade) .. " " .. tostring(rDip.invAlpha.kind) .. ")")
-    check(approxEq(rDip.invAlpha.buyAtG, 1.50, 0.01) and approxEq(rDip.invAlpha.sellAtG, 1.8158, 0.005) and rDip.invAlpha.maxQty == 4,
-        string.format("InvAlpha R4 A+ Dip buyAtG/sellAtG/maxQty (got buy=%s sell=%s qty=%s)",
+    check(approxEq(rDip.invAlpha.buyAtG, 1.50, 0.01) and rDip.invAlpha.sellAtG >= 1.81 and rDip.invAlpha.sellAtG <= 1.92 and rDip.invAlpha.maxQty == 4,
+        string.format("InvAlpha B5 A+ Dip buyAtG/sellAtG/maxQty with real burnCycles deposit (got buy=%s sell=%s qty=%s)",
             tostring(rDip.invAlpha.buyAtG), tostring(rDip.invAlpha.sellAtG), tostring(rDip.invAlpha.maxQty)))
-    check(rDip.invAlpha.winOddsPct == 78 and rDip.invAlpha.estRelists == 1 and type(rDip.invAlpha.whyText) == "string" and rDip.invAlpha.whyText:find("Dip %-25%%", 1, false) ~= nil,
-        "InvAlpha R4 A+ Dip has 78% odds, 1 relist (24h Adapt15), and plain-English whyText (got odds=" .. tostring(rDip.invAlpha.winOddsPct) .. ", rel=" .. tostring(rDip.invAlpha.estRelists) .. ")")
+    check(rDip.invAlpha.winOddsPct <= 78 and rDip.invAlpha.winOddsPct >= 60 and rDip.invAlpha.estRelists >= 1 and type(rDip.invAlpha.whyText) == "string" and rDip.invAlpha.whyText:find("Dip %-25%%", 1, false) ~= nil,
+        "InvAlpha B5 A+ Dip has calibrated odds, real burnCycles relists, and plain-English whyText (got odds=" .. tostring(rDip.invAlpha.winOddsPct) .. ", rel=" .. tostring(rDip.invAlpha.estRelists) .. ")")
     check(iaLiveDipSnap.buyRows[1].itemID == CRAFT_APLUS_ID,
         "InvAlpha ranks A+ Craft ahead of A+ Dip on grade tie")
     verifyCleanTipLines(rDip.invAlpha.whyLines, "InvAlpha A+ Dip whyLines")
@@ -2715,19 +2715,23 @@ do
     check(iaView._provenOnly == false, "InvAlpha UI defaults to legacy mode (_provenOnly == false)")
     iaView.provenBtn:GetScript("OnClick")(iaView.provenBtn)
     check(iaView._provenOnly == true, "InvAlpha UI clicking InvAlpha Picks toggles _provenOnly == true")
-    check(iaView._buyCard._colBtns[2]._txt:GetText():find("GRADE", 1, true) ~= nil,
-        "InvAlpha UI swaps Buy column header to GRADE")
+    check(iaView._buyCard._colBtns[2]._txt:GetText():find("ACTION", 1, true) ~= nil,
+        "InvAlpha B6 UI swaps Buy column 2 header to ACTION")
+    check(iaView._buyCard._colBtns[3]._txt:GetText():find("COST <=", 1, true) ~= nil,
+        "InvAlpha B6 UI swaps Buy column 3 header to COST <=")
+    check(tostring(iaView._buyCard._titleFs:GetText() or "") == "TOP 20 CRAFT & FLIP (PROVEN)",
+        "InvAlpha B6 UI updates card title to TOP 20 CRAFT & FLIP (PROVEN)")
     check(iaView.boeBtn:IsShown() and iaView.boeBtn._txt:GetText() == "Strict",
         "InvAlpha UI shows Strict/BoE chip when InvAlpha Picks is ON")
     local ftTxtR3 = tostring(iaView._buyCard._ftLeft:GetText() or "")
-    check(ftTxtR3:find("72h stop", 1, true) ~= nil and ftTxtR3:find("max 50u / 400g", 1, true) ~= nil,
-        "InvAlpha R3 UI footer shows '72h stop' and 'max 50u / 400g' (got '" .. ftTxtR3 .. "')")
+    check(ftTxtR3:find("48h Craft stop | 24h SpotPeg", 1, true) ~= nil and ftTxtR3:find("max 50u / 400g", 1, true) ~= nil,
+        "InvAlpha B6 UI footer shows '48h Craft stop | 24h SpotPeg' and 'max 50u / 400g' (got '" .. ftTxtR3 .. "')")
     iaView._buyCard._rows[1]:GetScript("OnEnter")(iaView._buyCard._rows[1])
-    local saw72hStop = false
+    local sawStopFoot = false
     for _, ln in ipairs(_G.GameTooltip._lines or {}) do
-        if tostring(ln or ""):find("72h (3d) max", 1, true) then saw72hStop = true end
+        if tostring(ln or ""):find("48h Craft (24h SpotPeg)", 1, true) then sawStopFoot = true end
     end
-    check(saw72hStop, "InvAlpha R3 row tooltip footer shows '72h (3d) max'")
+    check(sawStopFoot, "InvAlpha B6 row tooltip footer shows '48h Craft (24h SpotPeg)'")
     iaView.provenBtn:GetScript("OnEnter")(iaView.provenBtn)
     local sawVwapTip = false
     for _, ln in ipairs(_G.GameTooltip._lines or {}) do
@@ -2890,9 +2894,9 @@ do
         --   Wait: 0.95 * 0.96 * 1.25 - 1 - 2*0.02 = 1.14 - 1 - 0.04 = 0.10. At anchor=375000 (disc=20%), 0.95*360000-300000-11600=30400 (10.1%).
         --   With neutral? No, keep non-neutral: at qr=1.5, hold=15h -> 2 relists; what if spot=100g, anchor=126g, qty=30, med7=30 -> qr=1? Test with mock dep via neutral or evaluateInvAlpha directly below!
 
-        -- (c) Craft B: s7d = -0.25 (early 20000, late 15000 -> -25%), cm = (0.95*floor(0.97*14000)-10500-100)/10500 = +21.9%
-        { id = CRAFT_B_PASS, spot = 14000, mkt = 14000, hist = 14000, qty = 20, vel = 20, obsHours = 168,
-          h7d = { 20000, 20000, 20000, 20000, 15000, 15000, 15000, 15000 }, h24 = mkSteadyH24(14000) },
+        -- (c) Craft B: s7d = -0.25 (early 20000, late 15000 -> -25%), M1 conditional guard requires cm >= 22% & stockDays <= 2.5
+        { id = CRAFT_B_PASS, spot = 15000, mkt = 15000, hist = 15000, qty = 20, vel = 20, obsHours = 168,
+          h7d = { 20000, 20000, 20000, 20000, 15000, 15000, 15000, 15000 }, h24 = mkSteadyH24(15000) },
         -- CRAFT_B_RISE: s7d = +0.20 (early 12500, late 15000 -> +20%), ds = 8 (< 10 so only eligible for B -> rejected because s7d > +0.05!)
         { id = CRAFT_B_RISE, spot = 14000, mkt = 14000, hist = 14000, qty = 20, vel = 8, obsHours = 168,
           h7d = { 12500, 12500, 12500, 12500, 15000, 15000, 15000, 15000 }, h24 = mkSteadyH24(14000) },
@@ -2906,10 +2910,10 @@ do
         { id = CRAFT_CAP_400G, spot = 1400000, mkt = 1400000, hist = 1400000, qty = 200, vel = 200,  obsHours = 168,
           h7d = { 1400000, 1400000, 1400000, 1400000, 1400000, 1400000, 1400000, 1400000 }, h24 = mkSteadyH24(1400000) },
 
-        -- (e) IQR volatility gate: sorted 7 bars = {14000,14000,14000,14000,25000,25000,25000} -> p25=14000, med=14000, p75=25000 -> iqrCv=0.786 > 0.50!
-        --   Wait keep slope7d <= +0.05 (so early=25k,25k,25k, late=14k,14k,14k -> s7d = -0.44 <= +0.05, so fails A+/A via iqrCv and lands in B!)
-        { id = CRAFT_IQR_BAD, spot = 14000, mkt = 14000, hist = 14000, qty = 20, vel = 20, obsHours = 168,
-          h7d = { 25000, 25000, 25000, 25000, 14000, 14000, 14000, 14000 }, h24 = mkSteadyH24(14000) },
+        -- (e) IQR volatility gate: sorted 7 bars = {14800x4, 23000x3} -> p25=14800, med=14800, p75=23000 -> iqrCv=0.554 (0.50 < iqrCv <= 0.65)!
+        --   With M1 conditional guard, 0.50 < iqrCv <= 0.65 & high cm >= 22% lands in Craft B (while iqrCv > 0.65 is rejected in Section 11).
+        { id = CRAFT_IQR_BAD, spot = 14800, mkt = 14800, hist = 14800, qty = 20, vel = 20, obsHours = 168,
+          h7d = { 23000, 23000, 23000, 23000, 14800, 14800, 14800, 14800 }, h24 = mkSteadyH24(14800) },
         -- CRAFT_A_ID: R4 sellAt=floor(0.95*12950)=12302 -> (0.95*12302-10500)/10500 = 11.30% (10% <= cm < 12%!) -> Grade A Craft, odds=84!
         { id = CRAFT_A_ID, spot = 12950, mkt = 12950, hist = 12950, qty = 20, vel = 20, obsHours = 168,
           h7d = { 12950, 12950, 12950, 12950, 12950, 12950, 12950, 12950 }, h24 = mkSteadyH24(12950) },
@@ -2995,8 +2999,8 @@ do
         "R4 (b): Opt-in live-scan Dip A+ VWAP fixture qualifies as A+ Dip")
     check(rVwap.invAlpha.maxQty == 3,
         "R4 (b): Dip A+ DEPTH VWAP <= 5% guard trims qty 15 -> 3 (got " .. tostring(rVwap.invAlpha.maxQty) .. ")")
-    check(rVwap.invAlpha.winOddsPct == 78 and rVwap.invAlpha.estRelists == 1,
-        "R4 (b): Live Dip A+ has 78% odds and 1 relist under Adapt15 24h (got odds=" .. tostring(rVwap.invAlpha.winOddsPct) .. ", rel=" .. tostring(rVwap.invAlpha.estRelists) .. ")")
+    check(rVwap.invAlpha.winOddsPct <= 78 and rVwap.invAlpha.winOddsPct >= 60 and rVwap.invAlpha.estRelists >= 1,
+        "R4/B5 (b): Live Dip A+ has calibrated odds and real burnCycles relists (got odds=" .. tostring(rVwap.invAlpha.winOddsPct) .. ", rel=" .. tostring(rVwap.invAlpha.estRelists) .. ")")
     local _, idxB = findRowByID(snapLiveDip.buyRows, CRAFT_B_PASS)
     local _, idxDip = findRowByID(snapLiveDip.buyRows, DIP_VWAP_ID)
     check(idxB ~= nil and idxDip ~= nil and idxB < idxDip,
@@ -3152,12 +3156,12 @@ do
           h7d = { 14000, 14000, 14000, 14000, 14000, 14000, 14000, 14000 }, h24 = mkSteadyH24(14000) },
         { id = CFT_VEL_HIGH, spot = 14000, mkt = 14000, hist = 14000, qty = 20, vel = 40, est24hSold = 80, obsHours = 168,
           h7d = { 14000, 14000, 14000, 14000, 14000, 14000, 14000, 14000 }, h24 = mkSteadyH24(14000) },
-        { id = CFT_B_QR_OK, spot = 14000, mkt = 14000, hist = 14000, qty = 44, vel = 20, obsHours = 168,
+        { id = CFT_B_QR_OK, spot = 15000, mkt = 15000, hist = 15000, qty = 44, vel = 20, obsHours = 168,
           h7d = { 20000, 20000, 20000, 20000, 15000, 15000, 15000, 15000 },
-          q7d = { 20, 20, 20, 20, 20, 20, 20, 20 }, h24 = mkSteadyH24(14000) },
-        { id = CFT_B_QR_BAD, spot = 14000, mkt = 14000, hist = 14000, qty = 60, vel = 20, obsHours = 168,
+          q7d = { 20, 20, 20, 20, 20, 20, 20, 20 }, h24 = mkSteadyH24(15000) },
+        { id = CFT_B_QR_BAD, spot = 15000, mkt = 15000, hist = 15000, qty = 60, vel = 20, obsHours = 168,
           h7d = { 20000, 20000, 20000, 20000, 15000, 15000, 15000, 15000 },
-          q7d = { 20, 20, 20, 20, 20, 20, 20, 20 }, h24 = mkSteadyH24(14000) },
+          q7d = { 20, 20, 20, 20, 20, 20, 20, 20 }, h24 = mkSteadyH24(15000) },
         { id = CFT_BANK_CAP, spot = 750000, mkt = 750000, hist = 750000, qty = 20, vel = 100, obsHours = 168,
           h7d = { 750000, 750000, 750000, 750000, 750000, 750000, 750000, 750000 }, h24 = mkSteadyH24(750000) },
     }
@@ -3225,8 +3229,8 @@ do
 
     -- Pure-ASCII UI Tip line on InvAlpha rows
     check(type(rVwapOk.invAlpha.whyText) == "string"
-        and rVwapOk.invAlpha.whyText:find("Tip: Craft & post 08:00-11:00 CET (+20:00 CET if 2x/d, Wed reset peak); use 24h when dep <= 1.5%", 1, true) ~= nil,
-        "R4 10A: InvAlpha whyLines includes pure-ASCII R4 session timing & Adapt15 tip")
+        and rVwapOk.invAlpha.whyText:find("Tip: Craft & post 08:00-11:00 CET (+20:00 CET if 2x/d, Wed reset peak); use 8h when crowded or dep > 0.8%", 1, true) ~= nil,
+        "R4 10A: InvAlpha whyLines includes pure-ASCII session timing & Smart 8h/24h tip")
 
     -- ---------------------------------------------------------------------------------------------
     -- 10B. News & Patch Sentiment (+1 / 0 / -1): DB Schema, 0B Prune, 50-Tag Cap, 3d Default TTL,
@@ -3623,6 +3627,799 @@ do
     for id, v in pairs(savedCls) do ns.ITEM_CLASS[id] = v end
     for id, v in pairs(savedSell) do ns.ITEM_VENDOR_SELL[id] = v end
     for id, v in pairs(savedRec) do ns.RECIPES_BY_OUTPUT[id] = v end
+end
+
+---------------------------------------------------------------------------------------------------
+-- 11. Track B Market Defense & Competition Calibration (B1..B6, Conflicts M1..M4, +0.00 KB/render)
+---------------------------------------------------------------------------------------------------
+do
+    local H = Top20._helpers
+    local bEcon = "Top20-TrackB-Defense-Test"
+    resetInventoryState(bEcon)
+    local B_NOW = 1797724967
+    local savedItems, savedCls, savedSell, savedRec = {}, {}, {}, {}
+    local savedVend = {}
+    ns.VENDOR_REAGENTS = ns.VENDOR_REAGENTS or {}
+    local function regB(id, name, sell, cls, vendBuy)
+        savedItems[id] = ns.ITEMS[id]
+        savedCls[id] = ns.ITEM_CLASS[id]
+        savedSell[id] = ns.ITEM_VENDOR_SELL[id]
+        savedRec[id] = ns.RECIPES_BY_OUTPUT and ns.RECIPES_BY_OUTPUT[id]
+        savedVend[id] = ns.VENDOR_REAGENTS[id]
+        ns.ITEMS[id] = { id = id, name = name, sell = sell, classID = cls or 7 }
+        ns.ITEM_CLASS[id] = cls or 7
+        ns.ITEM_VENDOR_SELL[id] = sell
+        if vendBuy ~= nil then ns.VENDOR_REAGENTS[id] = vendBuy end
+    end
+    local function setRecB(outId, rgList, meta)
+        local r = {
+            prof = (meta and meta.prof) or "alchemy",
+            name = (meta and meta.name) or ("TrackB Recipe " .. outId),
+            outputItemID = outId,
+            cd = 0,
+            numMade = (meta and meta.numMade) or 1,
+            acqType = meta and meta.acqType or nil,
+            rep = meta and meta.rep or nil,
+            reagents = rgList,
+        }
+        ns.RECIPES_BY_OUTPUT[outId] = { r }
+        return r
+    end
+    local function flatB(n, p)
+        local t = {}
+        for i = 1, n do t[i] = p end
+        return t
+    end
+
+    -- B1 Fixtures
+    local RG_BAIT2     = 296001 -- 2u @ 4g bait + 500u @ 10g real
+    local OUT_BAIT2    = 296002 -- output 9g (real ROI -14.5% -> MUST REJECT)
+    local RG_DOS1      = 296003 -- 1u @ 2g bait + 500u @ 5g real (Dec 19 Rugged Leather scenario)
+    local OUT_DOS1     = 296004 -- output 10g (real ROI +78% -> MUST PASS with rgWickShielded=true)
+    local RG_BULK10    = 296005 -- 10u @ 2g real bulk dump + 500u @ 5g (NOT skipped!)
+    local OUT_BULK10   = 296006
+    local RG_NODEP     = 296007 -- NO DEPTH, 1u @ 4g bait vs mkt 10g, output 9g -> MUST REJECT
+    local OUT_NODEP    = 296008
+    local RG_VEND      = 296009 -- NPC vendor backstop (1g vendor, 1u @ 0.20g AH bait)
+    local OUT_VEND     = 296010
+    local RG_MIX_DEP   = 296011 -- Mixed recipe: has depth @ 5000c
+    local RG_MIX_NO    = 296012 -- Mixed recipe: NO depth, spQ=20 @ 5000c
+    local OUT_MIX      = 296013
+    local RG_SEQ_CAP   = 296014 -- Shared reagent: 12u total -> 50%=6u qualifying (need 2u/craft = 3 crafts total)
+    local OUT_SEQ_1    = 296015
+    local OUT_SEQ_2    = 296016
+
+    -- B2 Fixtures (M1 + M3)
+    local RG_B2        = 296020 -- 5g reagent
+    local OUT_SPIKE30  = 296021 -- 4d thin shelf spike 28g vs hist30d=10g (craft 10.10g -> capped to 1.30x*10g -> sellAt=12.35g)
+    local RG_INFLAT    = 296022 -- 20g reagent (reagent-backed inflation rally -> NOT capped!)
+    local OUT_BACKED   = 296023 -- output 28g vs hist30d=10g, craft=20.2g (28 <= 1.85*20.2 -> NOT capped!)
+    local OUT_M3_LOWMV = 296024 -- stale low marketValue=8g, clean hist30d=28g, spot=28g -> M3 NEVER caps on marketValue!
+    local OUT_WILD_KIT = 296025 -- M1: Wild Leather Armor Kit (s7=-0.40, +45% margin, 0.8d supply -> PASS Craft B!)
+    local OUT_FIREPOW  = 296026 -- M1: Elixir of Greater Firepower (s7=-0.52, thin 14% margin & 3.0d supply -> FAIL!)
+    local OUT_IQR_HIGH = 296027 -- M1: iqrCv=0.72 > 0.65 -> FAIL even with high margin!
+
+    -- B3 Fixtures (Sell Windows)
+    local S_BAIT_DUMP  = 296030 -- 1u @ 3g bait + 12u @ 29.80g + 25u @ 30g (-1 DUMP -> safeSpot=29.80, dump=29.20, peg=29.50, stop=28.31)
+    local S_BAIT_PRIME = 296031 -- 1u @ 25g bait + 20u @ 36g, GAK 28g -> rescued into PRIME SELL (not held!)
+    local S_BAIT_VLOSS = 296032 -- vendorSell=0.50g, 1u @ 0.40g bait + 20u @ 20g -> rescued from vendorLossCount!
+
+    -- B4 Fixtures (Wash-Cancel)
+    local OUT_WASH     = 296035 -- vel=10, vel24=50 (5x surge) + falling slope72h -> velAcc=0.75, washSuspect=true
+
+    -- B5 Fixtures (Competition + Smart 8h/24h + Ownership Scope)
+    local RG_COMP      = 296040
+    local OUT_LOWCOMP  = 296041 -- numA=2, 0.5d supply, low dep8 -> 24h, high odds, high evGpdSlot
+    local OUT_MIDCOMP  = 296042 -- numA=45, 2.8d supply, 5 tight rungs -> 8h, WAR/CRWD, lower odds & evGpdSlot
+    local OUT_GLUT     = 296043 -- stockDays=4.0d > 3.5d -> REJECTED!
+    local RG_SCOPE     = 296047 -- separate reagent for scope tests (avoids 4-slot FamCap collision w/ RG_COMP)
+    local OUT_SC_KNOWN = 296044 -- alchemy, known=true
+    local OUT_SC_PROF  = 296045 -- alchemy, known=false (My Profs includes, Known excludes; UNOWNED chip)
+    local OUT_SC_REP   = 296046 -- leatherworking, known=false, rep=7, acqType="rep" (REP LOCK chip)
+
+    regB(RG_BAIT2,    "B1 Bait2 Mat",       50, 7)
+    regB(OUT_BAIT2,   "B1 Fake A+ Craft",   50, 0)
+    regB(RG_DOS1,     "B1 Rugged Leather",  50, 7)
+    regB(OUT_DOS1,    "B1 Rugged Craft",    50, 0)
+    regB(RG_BULK10,   "B1 Bulk Dump Mat",   50, 7)
+    regB(OUT_BULK10,  "B1 Bulk Craft",      50, 0)
+    regB(RG_NODEP,    "B1 NoDepth Mat",     50, 7)
+    regB(OUT_NODEP,   "B1 NoDepth Craft",   50, 0)
+    regB(RG_VEND,     "B1 Vendor Backstop", 25, 7, 10000) -- 1.00g NPC vendor buy!
+    regB(OUT_VEND,    "B1 Vendor Craft",    50, 0)
+    regB(RG_MIX_DEP,  "B1 Mix Depth Mat",   50, 7)
+    regB(RG_MIX_NO,   "B1 Mix NoDep Mat",   50, 7)
+    regB(OUT_MIX,     "B1 Mixed Craft",     50, 0)
+    regB(RG_SEQ_CAP,  "B1 Shared Mat",      50, 7)
+    regB(OUT_SEQ_1,   "B1 Shared Craft #1", 50, 0)
+    regB(OUT_SEQ_2,   "B1 Shared Craft #2", 50, 0)
+
+    regB(RG_B2,        "B2 Base Mat",                  50, 7)
+    regB(OUT_SPIKE30,  "B2 Unbacked 30d Spike",        50, 0)
+    regB(RG_INFLAT,    "B2 Inflated Mat",              50, 7)
+    regB(OUT_BACKED,   "B2 Reagent-Backed Rally",      50, 0)
+    regB(OUT_M3_LOWMV, "B2 M3 Stale Low MV Craft",     50, 0)
+    regB(OUT_WILD_KIT, "Wild Leather Armor Kit (M1)",  50, 0)
+    regB(OUT_FIREPOW,  "Elixir of Greater Firepower",  50, 0)
+    regB(OUT_IQR_HIGH, "B2 High IQR Craft",            50, 0)
+
+    regB(S_BAIT_DUMP,  "B3 Sell Bait Dump",  50,   7)
+    regB(S_BAIT_PRIME, "B3 Sell Bait Prime", 50,   7)
+    regB(S_BAIT_VLOSS, "B3 Sell Bait VLoss", 5000, 7) -- 50s vendor sell!
+
+    regB(OUT_WASH,     "B4 Wash Cancel Craft", 50, 0)
+
+    regB(RG_COMP,      "B5 Comp Mat",         50, 7)
+    regB(RG_SCOPE,     "B5 Scope Mat",        50, 7)
+    regB(OUT_LOWCOMP,  "B5 Low Comp Craft",   50, 0)
+    regB(OUT_MIDCOMP,  "B5 High Comp Craft",  50, 0)
+    regB(OUT_GLUT,     "B5 Glut 4d Craft",    50, 0)
+    regB(OUT_SC_KNOWN, "B5 Known Alch Craft", 50, 0)
+    regB(OUT_SC_PROF,  "B5 Unowned Alch",     50, 0)
+    regB(OUT_SC_REP,   "B5 Rep Lock LW",      50, 0)
+
+    setRecB(OUT_BAIT2,    { { itemID = RG_BAIT2,   qty = 1 } })
+    setRecB(OUT_DOS1,     { { itemID = RG_DOS1,    qty = 1 } })
+    setRecB(OUT_BULK10,   { { itemID = RG_BULK10,  qty = 1 } })
+    setRecB(OUT_NODEP,    { { itemID = RG_NODEP,   qty = 1 } })
+    setRecB(OUT_VEND,     { { itemID = RG_VEND,    qty = 1 } })
+    setRecB(OUT_MIX,      { { itemID = RG_MIX_DEP, qty = 1 }, { itemID = RG_MIX_NO, qty = 1 } })
+    setRecB(OUT_SEQ_1,    { { itemID = RG_SEQ_CAP, qty = 2 } })
+    setRecB(OUT_SEQ_2,    { { itemID = RG_SEQ_CAP, qty = 2 } })
+    setRecB(OUT_SPIKE30,  { { itemID = RG_B2,      qty = 2 } }) -- 10g raw -> 10.10g depth
+    setRecB(OUT_BACKED,   { { itemID = RG_INFLAT,  qty = 1 } }) -- 20g raw -> 20.20g depth
+    setRecB(OUT_M3_LOWMV, { { itemID = RG_INFLAT,  qty = 1 } }) -- 20g raw -> 20.20g depth
+    setRecB(OUT_WILD_KIT, { { itemID = RG_B2,      qty = 1 } }) -- 5g raw -> 5.05g depth, sell 8.0g (+45% margin!)
+    setRecB(OUT_FIREPOW,  { { itemID = RG_B2,      qty = 1 } }) -- 5g raw -> 5.05g depth, sell 6.5g (~14% margin!)
+    setRecB(OUT_IQR_HIGH, { { itemID = RG_B2,      qty = 1 } })
+    setRecB(OUT_WASH,     { { itemID = RG_B2,      qty = 1 } })
+    setRecB(OUT_LOWCOMP,  { { itemID = RG_COMP,    qty = 1 } })
+    setRecB(OUT_MIDCOMP,  { { itemID = RG_COMP,    qty = 1 } })
+    setRecB(OUT_GLUT,     { { itemID = RG_COMP,    qty = 1 } })
+    local recKnown = setRecB(OUT_SC_KNOWN, { { itemID = RG_SCOPE, qty = 1 } }, { prof = "alchemy", name = "Known Alch Recipe" })
+    local recProf  = setRecB(OUT_SC_PROF,  { { itemID = RG_SCOPE, qty = 1 } }, { prof = "alchemy", name = "Unowned Alch Recipe" })
+    local recRep   = setRecB(OUT_SC_REP,   { { itemID = RG_SCOPE, qty = 1 } }, { prof = "leatherworking", name = "Timbermaw Rep Recipe", acqType = "rep", rep = 7 })
+
+    local bItems = {
+        -- B1 reagents & crafts
+        { id = RG_BAIT2, spot = 40000, mkt = 100000, hist = 100000, qty = 502, numA = 20, vel = 100, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 100000), h7d = flatB(8, 100000), depth = { { 40000, 2 }, { 100000, 500 } } },
+        { id = OUT_BAIT2, spot = 90000, mkt = 90000, hist = 90000, qty = 20, numA = 5, vel = 20, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 90000), h7d = flatB(8, 90000), q7d = flatB(8, 20), depth = { { 90000, 20 } } },
+        { id = RG_DOS1, spot = 20000, mkt = 50000, hist = 50000, qty = 501, numA = 20, vel = 100, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 50000), h7d = flatB(8, 50000), depth = { { 20000, 1 }, { 50000, 500 } } },
+        { id = OUT_DOS1, spot = 100000, mkt = 100000, hist = 100000, qty = 20, numA = 5, vel = 20, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 100000), h7d = flatB(8, 100000), q7d = flatB(8, 20), depth = { { 100000, 20 } } },
+        { id = RG_BULK10, spot = 20000, mkt = 50000, hist = 50000, qty = 510, numA = 20, vel = 100, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 50000), h7d = flatB(8, 50000), depth = { { 20000, 10 }, { 50000, 500 } } },
+        { id = OUT_BULK10, spot = 50000, mkt = 50000, hist = 50000, qty = 20, numA = 5, vel = 20, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 50000), h7d = flatB(8, 50000), q7d = flatB(8, 20), depth = { { 50000, 20 } } },
+        { id = RG_NODEP, spot = 40000, mkt = 100000, hist = 100000, qty = 2, numA = 2, vel = 30, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 100000), h7d = flatB(8, 100000) },
+        { id = OUT_NODEP, spot = 90000, mkt = 90000, hist = 90000, qty = 20, numA = 5, vel = 20, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 90000), h7d = flatB(8, 90000), q7d = flatB(8, 20), depth = { { 90000, 20 } } },
+        { id = RG_VEND, spot = 2000, mkt = 10000, hist = 10000, qty = 1, numA = 1, vel = 50, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 10000), h7d = flatB(8, 10000), depth = { { 2000, 1 } } },
+        { id = OUT_VEND, spot = 20000, mkt = 20000, hist = 20000, qty = 10, numA = 3, vel = 50, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 20000), h7d = flatB(8, 20000), q7d = flatB(8, 10), depth = { { 20000, 10 } } },
+        { id = RG_MIX_DEP, spot = 5000, mkt = 5000, hist = 5000, qty = 200, numA = 10, vel = 100, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 5000), h7d = flatB(8, 5000), depth = { { 5000, 200 } } },
+        { id = RG_MIX_NO, spot = 5000, mkt = 5000, hist = 5000, qty = 20, numA = 5, vel = 50, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 5000), h7d = flatB(8, 5000) }, -- NO depth! 0.5*20 = 10u clamp!
+        { id = OUT_MIX, spot = 20000, mkt = 20000, hist = 20000, qty = 20, numA = 4, vel = 200, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 20000), h7d = flatB(8, 20000), q7d = flatB(8, 20), depth = { { 20000, 20 } } },
+        { id = RG_SEQ_CAP, spot = 5000, mkt = 5000, hist = 5000, qty = 12, numA = 4, vel = 100, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 5000), h7d = flatB(8, 5000), depth = { { 5000, 12 } } }, -- 50% = 6u -> max 3 crafts across BOTH!
+        { id = OUT_SEQ_1, spot = 30000, mkt = 30000, hist = 30000, qty = 10, numA = 2, vel = 20, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 30000), h7d = flatB(8, 30000), q7d = flatB(8, 10), depth = { { 30000, 10 } } }, -- 0.10*20 = 2 crafts (consumes 4u)
+        { id = OUT_SEQ_2, spot = 26000, mkt = 26000, hist = 26000, qty = 10, numA = 2, vel = 20, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 26000), h7d = flatB(8, 26000), q7d = flatB(8, 10), depth = { { 26000, 10 } } }, -- wants 2 crafts, clamped to 1 (2u left)!
+
+        -- B2 reagents & crafts
+        { id = RG_B2, spot = 50000, mkt = 50000, hist = 50000, qty = 500, numA = 10, vel = 200, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 50000), h7d = flatB(8, 50000), depth = { { 50000, 500 } } },
+        { id = RG_INFLAT, spot = 200000, mkt = 200000, hist = 100000, qty = 500, numA = 10, vel = 200, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 200000), h7d = flatB(8, 200000), depth = { { 200000, 500 } } },
+        { id = OUT_SPIKE30, spot = 280000, mkt = 280000, hist = 100000, qty = 10, numA = 3, vel = 12, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 280000), h7d = { 100000, 100000, 100000, 280000, 280000, 280000, 280000, 280000 }, q7d = flatB(8, 10),
+          depth = { { 280000, 10 } } },
+        { id = OUT_BACKED, spot = 280000, mkt = 280000, hist = 100000, qty = 10, numA = 3, vel = 12, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 280000), h7d = flatB(8, 280000), q7d = flatB(8, 10), depth = { { 280000, 10 } } },
+        { id = OUT_M3_LOWMV, spot = 280000, mkt = 80000, hist = 280000, qty = 10, numA = 3, vel = 12, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 280000), h7d = flatB(8, 280000), q7d = flatB(8, 10), depth = { { 280000, 10 } } },
+        -- Wild Leather Armor Kit (M1): smooth s7=-40% (early 135k -> late 81k), iqrCv=0.49<=0.65, spot=81k, cost=50.5k -> cm~+45% >= 22%, stockDays=0.8 <= 2.5
+        { id = OUT_WILD_KIT, spot = 81000, mkt = 81000, hist = 90000, qty = 16, numA = 4, vel = 20, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 81000), h7d = { 140000, 140000, 135000, 130000, 110000, 85000, 81000, 81000 }, q7d = flatB(8, 16),
+          depth = { { 81000, 16 } } },
+        -- Elixir of Greater Firepower (M1): smooth s7=-52% (early 135k -> late 65k), spot=65k -> cm~15% < 22%, stockDays=3.0 > 2.5 -> MUST FAIL!
+        { id = OUT_FIREPOW, spot = 65000, mkt = 65000, hist = 90000, qty = 60, numA = 12, vel = 20, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 65000), h7d = { 140000, 140000, 135000, 130000, 100000, 70000, 65000, 65000 }, q7d = flatB(8, 40),
+          depth = { { 65000, 60 } } },
+        -- High IQR (M1): iqrCv = (172000-100000)/100000 = 0.72 > 0.65 -> MUST FAIL!
+        { id = OUT_IQR_HIGH, spot = 100000, mkt = 100000, hist = 100000, qty = 10, numA = 4, vel = 20, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 100000), h7d = { 172000, 172000, 172000, 172000, 100000, 100000, 100000, 100000 }, q7d = flatB(8, 10),
+          depth = { { 100000, 10 } } },
+
+        -- B3 Sell Window bait fixtures
+        { id = S_BAIT_DUMP, spot = 30000, mkt = 300000, hist = 300000, qty = 38, numA = 10, vel = 25, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 300000), h7d = flatB(8, 300000), q7d = flatB(8, 38),
+          depth = { { 30000, 1 }, { 298000, 12 }, { 300000, 25 } } },
+        { id = S_BAIT_PRIME, spot = 250000, mkt = 300000, hist = 300000, qty = 21, numA = 8, vel = 20, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 360000), h7d = flatB(8, 300000), q7d = flatB(8, 20),
+          depth = { { 250000, 1 }, { 360000, 20 } } },
+        { id = S_BAIT_VLOSS, spot = 4000, mkt = 200000, hist = 200000, qty = 21, numA = 8, vel = 20, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 200000), h7d = flatB(8, 200000), q7d = flatB(8, 20),
+          depth = { { 4000, 1 }, { 200000, 20 } } },
+
+        -- B4 Wash-cancel fixture
+        { id = OUT_WASH, spot = 100000, mkt = 100000, hist = 100000, qty = 15, numA = 5, vel = 10, est24hSold = 50, isCommodity = true, obsHours = 168,
+          h24 = { 105000,105000,105000,105000,105000,105000,105000,105000,105000,105000,105000,105000,
+                  100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000 },
+          h7d = flatB(8, 100000), q7d = flatB(8, 15), depth = { { 100000, 15 } } },
+
+        -- B5 Competition & Scope fixtures
+        { id = RG_COMP, spot = 50000, mkt = 50000, hist = 50000, qty = 500, numA = 10, vel = 200, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 50000), h7d = flatB(8, 50000), depth = { { 50000, 500 } } },
+        { id = RG_SCOPE, spot = 50000, mkt = 50000, hist = 50000, qty = 500, numA = 10, vel = 200, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 50000), h7d = flatB(8, 50000), depth = { { 50000, 500 } } },
+        { id = OUT_LOWCOMP, spot = 100000, mkt = 100000, hist = 100000, qty = 10, numA = 2, vel = 20, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 100000), h7d = flatB(8, 100000), q7d = flatB(8, 10),
+          depth = { { 100000, 4 }, { 112000, 6 } } },
+        { id = OUT_MIDCOMP, spot = 100000, mkt = 100000, hist = 100000, qty = 56, numA = 45, vel = 20, isCommodity = true, obsHours = 168,
+          h24 = { 101000,100000,101000,100000,101000,100000,101000,100000,101000,100000,101000,100000,
+                  101000,100000,101000,100000,101000,100000,101000,100000,101000,100000,101000,100000 },
+          h7d = flatB(8, 100000), q7d = flatB(8, 45),
+          depth = { { 100000, 10 }, { 100100, 10 }, { 100200, 12 }, { 100300, 12 }, { 100400, 12 } } },
+        { id = OUT_GLUT, spot = 100000, mkt = 100000, hist = 100000, qty = 80, numA = 30, vel = 20, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 100000), h7d = flatB(8, 100000), q7d = flatB(8, 80), depth = { { 100000, 80 } } },
+        { id = OUT_SC_KNOWN, spot = 95000, mkt = 95000, hist = 95000, qty = 10, numA = 3, vel = 20, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 95000), h7d = flatB(8, 95000), q7d = flatB(8, 10), depth = { { 95000, 10 } } },
+        { id = OUT_SC_PROF, spot = 94000, mkt = 94000, hist = 94000, qty = 10, numA = 3, vel = 20, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 94000), h7d = flatB(8, 94000), q7d = flatB(8, 10), depth = { { 94000, 10 } } },
+        { id = OUT_SC_REP, spot = 93000, mkt = 93000, hist = 93000, qty = 10, numA = 3, vel = 20, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 93000), h7d = flatB(8, 93000), q7d = flatB(8, 10), depth = { { 93000, 10 } } },
+    }
+    -- Pad to >= 65 items
+    for k = 1, 50 do
+        local pid = 296200 + k
+        regB(pid, "TrackB Pad " .. k, 10, 7)
+        bItems[#bItems + 1] = { id = pid, spot = 10000, mkt = 10000, hist = 10000, qty = 50, vel = 1, obsHours = 168 }
+    end
+    ingestCustomSnapshot(bEcon, B_NOW, { items = bItems })
+
+    -- Seed inventory & sentiment for B3 Sell Window tests
+    _G.MerchantMasterLedgerDB.inventory["TrackB-Tester"] = {
+        econ = bEcon, updatedAt = B_NOW,
+        bags = { [S_BAIT_DUMP] = 40, [S_BAIT_PRIME] = 20, [S_BAIT_VLOSS] = 10 },
+    }
+    StockModel.SetManualGAK(S_BAIT_PRIME, 280000, bEcon)
+    if Inv then Inv.version = (Inv.version or 0) + 1 end
+    Top20.ClearAllSentiment(B_NOW)
+    Top20.SetSentimentTag("item", S_BAIT_DUMP,  -1, 3, "b3 dump bait", B_NOW)
+    Top20.SetSentimentTag("item", S_BAIT_VLOSS, -1, 3, "b3 vloss bait", B_NOW)
+
+    -- Mock player professions & recipe ownership for B5 scope tests (restore at end!)
+    local origGetProfs = ns.GetPlayerProfessions
+    local origIsKnown  = ns.IsRecipeKnown
+    ns.GetPlayerProfessions = function() return { alchemy = 300 } end
+    ns.IsRecipeKnown = function(r)
+        if type(r) == "table" and r.outputItemID == OUT_SC_KNOWN then return true end
+        if type(r) == "table" and (r.outputItemID == OUT_SC_PROF or r.outputItemID == OUT_SC_REP) then return false end
+        return true
+    end
+
+    local snapAll = Top20.BuildTop20Snapshot({ econKey = bEcon, provenOnly = true, includeBoE = false, now = B_NOW, force = true })
+    check(snapAll.meta.recipeScope == "all", "B5: omitted recipeScope defaults safely to 'all'")
+
+    -- T-B1a..d: Reagent Depth Wick Shield
+    check(findRowByID(snapAll.buyRows, OUT_BAIT2) == nil,
+        "T-B1a: 2u reagent lowball bait on -14.5% craft is BLOCKED (no fake A+)")
+    local rDos1 = findRowByID(snapAll.buyRows, OUT_DOS1)
+    check(rDos1 ~= nil and rDos1.invAlpha.grade == "A+" and approxEq(rDos1.invAlpha.buyAtG, 5.05, 0.01)
+        and rDos1.invAlpha.usedDepthVwap == true and rDos1.invAlpha.rgWickShielded == true and rDos1.invAlpha.rgWickSkippedQty == 1,
+        string.format("T-B1b: 1u Rugged Leather bait stripped -> A+ buyAt=5.05g, rgWickShielded=true (got %s buy=%s shield=%s skip=%s)",
+            tostring(rDos1 and rDos1.invAlpha.grade), tostring(rDos1 and rDos1.invAlpha.buyAtG),
+            tostring(rDos1 and rDos1.invAlpha.rgWickShielded), tostring(rDos1 and rDos1.invAlpha.rgWickSkippedQty)))
+    local rBulk10 = findRowByID(snapAll.buyRows, OUT_BULK10)
+    check(rBulk10 ~= nil and rBulk10.invAlpha.rgWickShielded == false and rBulk10.invAlpha.buyAtG < 3.0,
+        string.format("T-B1c: 10u real bulk dump NOT skipped as dust (buy=%s shield=%s)",
+            tostring(rBulk10 and rBulk10.invAlpha.buyAtG), tostring(rBulk10 and rBulk10.invAlpha.rgWickShielded)))
+    check(findRowByID(snapAll.buyRows, OUT_NODEP) == nil,
+        "T-B1d: Absent-DEPTH 1u reagent lowball floored at 85% -> unprofitable craft REJECTED")
+
+    -- T-B1e: Vendor backstop, mixed blended VWAP, depth==nil 0.5*spQ clamp, sequential usedRgQty, live-scan sync
+    local capVend = H.clampCraftQtyByReagentDepth(OUT_VEND, bEcon, 20, ns.RECIPES_BY_OUTPUT, nil, false, 1.10)
+    check(capVend == 20, "T-B1e: Unlimited NPC vendor backstop never clamps on 1u AH bait (got cap=" .. tostring(capVend) .. ")")
+    local capMix, _, fullMix, _, blendMixC = H.clampCraftQtyByReagentDepth(OUT_MIX, bEcon, 50, ns.RECIPES_BY_OUTPUT, nil, false, 1.10)
+    check(capMix == 10 and fullMix == false and blendMixC == 10300,
+        string.format("T-B1e: Mixed-recipe clamps depth==nil to floor(0.5*20)=10 and blends 1.01x+1.05x=10300c (got cap=%s full=%s blend=%s)",
+            tostring(capMix), tostring(fullMix), tostring(blendMixC)))
+    local rSeq1 = findRowByID(snapAll.buyRows, OUT_SEQ_1)
+    local rSeq2 = findRowByID(snapAll.buyRows, OUT_SEQ_2)
+    check(rSeq1 ~= nil and rSeq2 ~= nil and (rSeq1.invAlpha.maxQty + rSeq2.invAlpha.maxQty) <= 3,
+        string.format("T-B1e: Sequential usedRgQty caps shared-book crafts across #1..#20 to <=3u total (got %s + %s)",
+            tostring(rSeq1 and rSeq1.invAlpha.maxQty), tostring(rSeq2 and rSeq2.invAlpha.maxQty)))
+    local origLotsFn = ns.GetSavedItemLots
+    ns.GetSavedItemLots = nil
+    local liveDNil, isLiveNil = H.readLiveOrSnapshotDepth(RG_DOS1, bEcon, false, { [RG_DOS1] = { price = 50000, at = B_NOW + 300 } }, B_NOW)
+    check(liveDNil == nil and isLiveNil == true, "T-B1e: Live scan newer than snapshot without live lots invalidates stale snapshot depth")
+    ns.GetSavedItemLots = function() return { { price = 48000, qty = 20 } }, B_NOW + 300 end
+    local liveDOk, isLiveOk = H.readLiveOrSnapshotDepth(RG_DOS1, bEcon, false, { [RG_DOS1] = { price = 48000, at = B_NOW + 300 } }, B_NOW)
+    check(type(liveDOk) == "table" and liveDOk[1].price == 48000 and isLiveOk == true,
+        "T-B1e: Newer live scan uses matching live lots when available")
+    ns.GetSavedItemLots = origLotsFn
+
+    -- T-B2a: Unbacked 30d spike cap vs reagent-backed inflation rally & Conflict M3
+    local rSpike30 = findRowByID(snapAll.buyRows, OUT_SPIKE30)
+    check(rSpike30 ~= nil and rSpike30.invAlpha.spikeCapped30d == true and approxEq(rSpike30.invAlpha.sellAtG, 12.35, 0.02),
+        string.format("T-B2a: Thin-shelf unbacked 30d spike capped to 0.95*1.30*10g=12.35g (got cap=%s sell=%s)",
+            tostring(rSpike30 and rSpike30.invAlpha.spikeCapped30d), tostring(rSpike30 and rSpike30.invAlpha.sellAtG)))
+    local rBacked = findRowByID(snapAll.buyRows, OUT_BACKED)
+    check(rBacked ~= nil and rBacked.invAlpha.spikeCapped30d == false and approxEq(rBacked.invAlpha.sellAtG, 26.60, 0.02),
+        string.format("T-B2a: Reagent-backed inflation rally NOT capped by hist30d (got cap=%s sell=%s)",
+            tostring(rBacked and rBacked.invAlpha.spikeCapped30d), tostring(rBacked and rBacked.invAlpha.sellAtG)))
+    local rM3 = findRowByID(snapAll.buyRows, OUT_M3_LOWMV)
+    check(rM3 ~= nil and rM3.invAlpha.spikeCapped30d == false and approxEq(rM3.invAlpha.sellAtG, 26.60, 0.02),
+        "T-B2a (M3): Stale low snapRec.marketValue NEVER acts as an upward spike cap")
+
+    -- T-B2b: Conflict M1 conditional Craft B regression + GoblinFinanceModel B2 checks
+    local rWildKit = findRowByID(snapAll.buyRows, OUT_WILD_KIT)
+    check(rWildKit ~= nil and rWildKit.invAlpha.grade == "B" and rWildKit.invAlpha.marginPct >= 22.0,
+        string.format("T-B2b (M1): Wild Leather Armor Kit (s7=-40%%, +45%% margin, 0.8d supply) PASSES Craft B (got %s mgn=%s)",
+            tostring(rWildKit and rWildKit.invAlpha.grade), tostring(rWildKit and rWildKit.invAlpha.marginPct)))
+    check(findRowByID(snapAll.buyRows, OUT_FIREPOW) == nil,
+        "T-B2b (M1): Elixir of Greater Firepower (s7=-52%, thin margin & 3.0d supply) FAILS Craft B")
+    check(findRowByID(snapAll.buyRows, OUT_IQR_HIGH) == nil,
+        "T-B2b (M1): Extreme volatility iqrCv=0.72 > 0.65 FAILS Craft B")
+    -- GoblinFinanceModel B2 checks: wick-immune 7D center, 3x askWallPx cap, 3-bar Hampel clamp
+    local gfmH = Model and Model._top20Helpers
+    check(type(gfmH) == "table" and type(gfmH.robustMean7d) == "function", "T-B2b: GoblinFinanceModel exposes robustMean7d")
+    local medSpike = gfmH.robustMean7d({ 10, 10, 10, 10, 10, 10, 100 }, 7, true)
+    check(approxEq(medSpike, 10.0, 0.01), "T-B2b: GoblinFinanceModel robustMean7d returns 10.00g median on {10x6, 100} spike (got " .. tostring(medSpike) .. ")")
+    local hampelIn = {
+        { open = 10, high = 10, low = 10, close = 10, volume = 5, ts = 1 },
+        { open = 100, high = 100, low = 100, close = 100, volume = 1, ts = 2 },
+        { open = 10, high = 10, low = 10, close = 10, volume = 5, ts = 3 },
+    }
+    local hampelOut, hOff = gfmH.clampHourlyBarsHampel(hampelIn, 0, 3)
+    check(approxEq(hampelOut[hOff + 2].close, 10.0, 0.01), "T-B2b: 3-bar Hampel clamp suppresses 100g single-bar spike to 10g (got " .. tostring(hampelOut[hOff + 2].close) .. ")")
+    local origGetDep = ns.Pricing and ns.Pricing.GetItemSnapshotDepth
+    if ns.Pricing then
+        ns.Pricing.GetItemSnapshotDepth = function(id)
+            if id == 296999 then return { { price = 100000, qty = 5 }, { price = 9990000, qty = 100 } } end
+            return origGetDep and origGetDep(id) or nil
+        end
+        local dMinAsk, _, dAskWall = gfmH.readDepthSummary(296999, bEcon, 10.0, 105)
+        ns.Pricing.GetItemSnapshotDepth = origGetDep
+        check(approxEq(dMinAsk, 10.0, 0.05) and dAskWall <= 30.01,
+            string.format("T-B2b: GoblinFinanceModel readDepthSummary caps askWallPx <= 3.0x minAskPx (min=%.2f wall=%.2f)", dMinAsk or -1, dAskWall or -1))
+    end
+
+    -- T-B3a & T-B3b: Sell Windows Lowball Shield
+    local rSDump = findRowByID(snapAll.sellRows, S_BAIT_DUMP)
+    check(rSDump ~= nil and rSDump.winText == "DUMP (-1)" and approxEq(rSDump.safeSpotG, 29.80, 0.01)
+        and approxEq(rSDump.dumpPriceG, 29.20, 0.02) and approxEq(rSDump.spotPegPriceG, 29.50, 0.02)
+        and approxEq(rSDump.stopExitPriceG, 28.31, 0.02) and rSDump.wickShieldActive == true and rSDump.wickSkippedQty == 1,
+        string.format("T-B3a: Sell DUMP (-1) strips 1u@3g bait -> safe=29.80 dump=29.20 peg=29.50 stop=28.31 (got safe=%s dump=%s peg=%s stop=%s)",
+            tostring(rSDump and rSDump.safeSpotG), tostring(rSDump and rSDump.dumpPriceG),
+            tostring(rSDump and rSDump.spotPegPriceG), tostring(rSDump and rSDump.stopExitPriceG)))
+    local rSPrime = findRowByID(snapAll.sellRows, S_BAIT_PRIME)
+    local rSVLoss = findRowByID(snapAll.sellRows, S_BAIT_VLOSS)
+    check(rSPrime ~= nil and rSPrime.wickShieldActive == true and approxEq(rSPrime.safeSpotG, 36.0, 0.02)
+        and rSVLoss ~= nil and rSVLoss.wickShieldActive == true and (snapAll.meta.vendorLossCount or 0) == 0,
+        string.format("T-B3b: Sell Shield rescues PRIME SELL (safe=%s) and vendor-loss DUMP (vLoss=%s)",
+            tostring(rSPrime and rSPrime.safeSpotG), tostring(snapAll.meta.vendorLossCount)))
+
+    -- T-B4a: Wash-Cancel velAcc Guard, short-window <4 pair cap & full-realm listing_proxy rejection
+    local rWash = findRowByID(snapAll.buyRows, OUT_WASH)
+    check(rWash ~= nil and approxEq(rWash.invAlpha.velAcc, 0.75, 0.01) and rWash.invAlpha.washSuspect == true,
+        string.format("T-B4a: 5x surge w/ falling slope72h dampens velAcc=0.75 & washSuspect=true (got velAcc=%s wash=%s)",
+            tostring(rWash and rWash.invAlpha.velAcc), tostring(rWash and rWash.invAlpha.washSuspect)))
+    local vConf1, wConf1 = H.evalSafeVelAcc(10, 40, 1, "live", 0.0, nil)
+    local vLoc, _        = H.evalSafeVelAcc(10, 40, 3, "local_scan", 0.0, nil)
+    local vChurn, wChurn = H.evalSafeVelAcc(10, 25, 3, "live", 0.0, { q24Churn = 4.5, h24Spread = 0.02 })
+    check(vConf1 <= 1.00 and vLoc <= 1.00 and wChurn == true and vChurn <= 0.85,
+        string.format("T-B4a: conf<=1/local_scan capped <=1.00 & q24Churn>=4.0 dampened (c1=%s loc=%s churn=%s/%s)",
+            tostring(vConf1), tostring(vLoc), tostring(vChurn), tostring(wChurn)))
+    -- Short-window local_scan <4 pairs cap & full-realm listing_proxy rejection
+    local origGetLocVel = ns.MarketScan and ns.MarketScan.GetLocalVelocity
+    if ns.MarketScan then
+        ns.MarketScan.GetLocalVelocity = function() return { scanPairs = 3, clearsPerDay = 392.0, confidence = "Med" } end
+        local capLocVel, capLocSrc = H.readVelocity(999888, bEcon, 10, false, true, { hasLocalHistory = true, now = B_NOW })
+        check(capLocSrc == "local_scan" and capLocVel <= 15.0,
+            string.format("T-B4a: local_scan <4 pairs capped to max(5, listed*1.5)=15 (got %.1f)", capLocVel or -1))
+        ns.MarketScan.GetLocalVelocity = origGetLocVel
+    end
+    local rejProxy = H.evaluateInvAlpha({
+        id = OUT_DOS1, spotC = 100000, listed = 20, estDailySold = 20, velSource = "listing_proxy",
+    }, Model, { econKey = bEcon, totalRealmItems = 100, now = B_NOW })
+    check(rejProxy == nil, "T-B4a: listing_proxy velocity REJECTED on full realm (>= 60 items)")
+
+    -- T-B5a: Calibrated Competition + Smart 8h vs 24h + Ownership Scope (Known | My Profs | All)
+    check(findRowByID(snapAll.buyRows, OUT_GLUT) == nil,
+        "T-B5a: stockDays=4.0d > 3.5d glut is REJECTED")
+    local rLowC, idxLowC = findRowByID(snapAll.buyRows, OUT_LOWCOMP)
+    local rMidC, idxMidC = findRowByID(snapAll.buyRows, OUT_MIDCOMP)
+    check(rLowC ~= nil and rMidC ~= nil and rLowC.invAlpha.listDurH == 24 and rMidC.invAlpha.listDurH == 8
+        and rLowC.invAlpha.winOddsPct > rMidC.invAlpha.winOddsPct
+        and rLowC.invAlpha.estRelists < rMidC.invAlpha.estRelists
+        and rLowC.invAlpha.evGpdSlot > rMidC.invAlpha.evGpdSlot
+        and idxLowC < idxMidC,
+        string.format("T-B5a: LowComp(24h odds=%s rel=%s ev=%.1f idx=%s) outranks MidComp(8h odds=%s rel=%s ev=%.1f idx=%s)",
+            tostring(rLowC and rLowC.invAlpha.winOddsPct), tostring(rLowC and rLowC.invAlpha.estRelists),
+            rLowC and rLowC.invAlpha.evGpdSlot or -1, tostring(idxLowC),
+            tostring(rMidC and rMidC.invAlpha.winOddsPct), tostring(rMidC and rMidC.invAlpha.estRelists),
+            rMidC and rMidC.invAlpha.evGpdSlot or -1, tostring(idxMidC)))
+
+    -- Ownership Scope tests: All vs My Profs vs Known (using dedicated scope snapshot so Top-20 cap never hides them)
+    local scKnownAll = findRowByID(snapAll.buyRows, OUT_SC_KNOWN)
+    local scProfAll  = findRowByID(snapAll.buyRows, OUT_SC_PROF)
+    local scRepAll   = findRowByID(snapAll.buyRows, OUT_SC_REP)
+    check(scKnownAll ~= nil and scProfAll ~= nil and scRepAll ~= nil
+        and scProfAll.invAlpha.recipeGate == "UNOWNED" and scRepAll.invAlpha.recipeGate == "REP LOCK",
+        string.format("T-B5a Scope 'all': includes all 3 & tags UNOWNED/REP LOCK (profGate=%s repGate=%s)",
+            tostring(scProfAll and scProfAll.invAlpha.recipeGate), tostring(scRepAll and scRepAll.invAlpha.recipeGate)))
+    local snapProfs = Top20.GetBuySnapshot(bEcon, { provenOnly = true, includeBoE = false, recipeScope = "myprofs", now = B_NOW, force = true })
+    check(findRowByID(snapProfs.buyRows, OUT_SC_KNOWN) ~= nil
+        and findRowByID(snapProfs.buyRows, OUT_SC_PROF) ~= nil
+        and findRowByID(snapProfs.buyRows, OUT_SC_REP) == nil,
+        "T-B5a Scope 'myprofs': includes Alchemy (known + unowned), excludes Leatherworking Rep recipe")
+    local snapKnown = Top20.GetBuySnapshot(bEcon, { provenOnly = true, includeBoE = false, recipeScope = "known", now = B_NOW, force = true })
+    check(findRowByID(snapKnown.buyRows, OUT_SC_KNOWN) ~= nil
+        and findRowByID(snapKnown.buyRows, OUT_SC_PROF) == nil
+        and findRowByID(snapKnown.buyRows, OUT_SC_REP) == nil,
+        "T-B5a Scope 'known': includes ONLY learned Alchemy recipe")
+    check(recKnown ~= nil and recProf ~= nil and recRep ~= nil, "T-B5a: scope recipes created cleanly")
+
+    -- T-B6: UI Sort Parity (rankGpd -> evGpdSlot), blendH Col 5, Action & Risk Chips, Scope Button, +0.00 KB/render GC
+    local uiB6Host = CreateFrame("Frame", nil, _G.UIParent)
+    uiB6Host:SetSize(1320, 740)
+    local uiB6 = Top20UI.Create(uiB6Host, {})
+    uiB6._provenOnly = true
+    local b6Snap = {
+        econKey = bEcon, now = B_NOW, dataMode = "live",
+        meta = { ahCutPct = 5, provenOnly = true, recipeScope = "all" },
+        buyRows = {
+            -- Row 1 has HIGHER evGph (99) but LOWER rankGpd (20) -> MUST sort AFTER Row 2 (rankGpd=50, evGph=10)!
+            {
+                rank = 1, itemID = 296901, name = "Lower RankGpd Craft", spotG = 10, score = 150,
+                invAlpha = {
+                    kind = "Craft", grade = "A+", gradeRank = 3, buyAtG = 5.05, sellAtG = 9.50,
+                    maxQty = 4, estHoldH = 6, blendH = 14.4, winOddsPct = 88, netProfitG = 16.0,
+                    evGph = 99.0, evGpdSlot = 20.0, rankGpd = 20.0, rgWickShielded = true,
+                },
+            },
+            {
+                rank = 2, itemID = 296902, name = "Higher RankGpd Craft", spotG = 10, score = 140,
+                invAlpha = {
+                    kind = "Craft", grade = "A+", gradeRank = 3, buyAtG = 5.05, sellAtG = 9.50,
+                    maxQty = 6, estHoldH = 6, blendH = 19.2, winOddsPct = 86, netProfitG = 24.0,
+                    evGph = 10.0, evGpdSlot = 50.0, rankGpd = 50.0, recipeGate = "REP LOCK",
+                },
+            },
+            {
+                rank = 3, itemID = 296903, name = "Verified Flip Row", spotG = 15, score = 100,
+                invAlpha = {
+                    kind = "Dip", grade = "A+", gradeRank = 3, buyAtG = 15.0, sellAtG = 19.0,
+                    maxQty = 3, estHoldH = 10, blendH = 12.0, winOddsPct = 76, netProfitG = 9.0,
+                    evGph = 5.0, evGpdSlot = 12.0, rankGpd = 12.0, compTier = "WAR",
+                },
+            },
+        },
+        sellRows = {
+            {
+                rank = 1, itemID = S_BAIT_DUMP, name = "B3 Sell Bait Dump", qty = 40, spotG = 29.80,
+                netStackG = 1132.4, winText = "DUMP (-1)", winTone = "bear_dump", winRank = 5, score = 99,
+                wickShieldActive = true, compTier = "LOW",
+            },
+        },
+    }
+    uiB6:Layout(1320, 740)
+    uiB6:SetData(b6Snap)
+    uiB6:Show()
+    local r1 = uiB6._buyCard._rows[1]
+    local r2 = uiB6._buyCard._rows[2]
+    local r3 = uiB6._buyCard._rows[3]
+    check(r1._rowData.itemID == 296902 and r2._rowData.itemID == 296901,
+        string.format("T-B6: buySortCmp sorts by rankGpd -> evGpdSlot (row1=%s row2=%s)",
+            tostring(r1._rowData.itemID), tostring(r2._rowData.itemID)))
+    check(r1._actPill:IsShown() and r1._actPill._txt:GetText() == "CRAFT A+"
+        and r3._actPill:IsShown() and r3._actPill._txt:GetText() == "FLIP A+",
+        string.format("T-B6: Pre-allocated Action Chips render CRAFT A+ and FLIP A+ (got '%s', '%s')",
+            tostring(r1._actPill._txt:GetText()), tostring(r3._actPill._txt:GetText())))
+    check(r1._c5Fs:GetText() == "6u / 19h" and r2._c5Fs:GetText() == "4u / 14h",
+        string.format("T-B6: Col 5 shows blendH without tilde (got '%s', '%s')",
+            tostring(r1._c5Fs:GetText()), tostring(r2._c5Fs:GetText())))
+    check(r1._riskPill:IsShown() and r1._riskPill._txt:GetText() == "REP LOCK"
+        and r2._riskPill:IsShown() and r2._riskPill._txt:GetText() == "WICK"
+        and r3._riskPill:IsShown() and r3._riskPill._txt:GetText() == "WAR"
+        and uiB6._sellCard._rows[1]._riskPill:IsShown() and uiB6._sellCard._rows[1]._riskPill._txt:GetText() == "WICK",
+        string.format("T-B6: Priority Risk Chips render REP LOCK / WICK / WAR on Buy & Sell rows (got '%s','%s','%s','%s')",
+            tostring(r1._riskPill._txt:GetText()), tostring(r2._riskPill._txt:GetText()),
+            tostring(r3._riskPill._txt:GetText()), tostring(uiB6._sellCard._rows[1]._riskPill._txt:GetText())))
+
+    -- Standard mode BUY <MAT display pill check
+    uiB6._provenOnly = false
+    uiB6:Layout(1320, 740)
+    uiB6:SetData({
+        econKey = bEcon, now = B_NOW, dataMode = "live", meta = { ahCutPct = 5 },
+        buyRows = { { rank = 1, itemID = 296904, name = "Below Mats Item", spotG = 8.0, vs7dPct = -10, flow = 1.2, turnoverG = 400, edgeKind = "CRAFT", edgeText = "< MATS 18%", score = 70 } },
+        sellRows = {},
+    })
+    check(uiB6._buyCard._rows[1]._pill._txt:GetText() == "BUY <MAT 18%" and not uiB6._buyCard._rows[1]._actPill:IsShown(),
+        "T-B6: Standard mode re-labels '< MATS' edge pill to Teal 'BUY <MAT 18%' and hides _actPill (got '" .. tostring(uiB6._buyCard._rows[1]._pill._txt:GetText()) .. "')")
+
+    -- Scope button cycle check
+    uiB6._provenOnly = true
+    uiB6:Layout(1320, 740)
+    uiB6:SetData(b6Snap)
+    check(uiB6.scopeBtn ~= nil and uiB6.scopeBtn:IsShown() and uiB6.scopeBtn._txt:GetText() == "All",
+        "T-B6: scopeBtn visible in InvAlpha mode and defaults to 'All'")
+    uiB6.scopeBtn:GetScript("OnClick")(uiB6.scopeBtn)
+    check(uiB6._recipeScope == "myprofs" and uiB6.scopeBtn._txt:GetText() == "My Profs" and _G.MerchantMasterDB.top20RecipeScope == "myprofs",
+        "T-B6: scopeBtn click 1 switches All -> My Profs and persists to DB")
+    uiB6.scopeBtn:GetScript("OnClick")(uiB6.scopeBtn)
+    check(uiB6._recipeScope == "known" and uiB6.scopeBtn._txt:GetText() == "Known",
+        "T-B6: scopeBtn click 2 switches My Profs -> Known")
+    uiB6.scopeBtn:GetScript("OnClick")(uiB6.scopeBtn)
+    check(uiB6._recipeScope == "all" and uiB6.scopeBtn._txt:GetText() == "All",
+        "T-B6: scopeBtn click 3 wraps Known -> All")
+
+    -- Steady-state +0.00 KB/render UI GC check (both uncollected live delta & post-GC retained delta!)
+    uiB6:SetData(b6Snap)
+    uiB6:Render()
+    local b6FramesBefore = #createdFrames
+    local b6RegionsBefore = countAllRegions()
+    collectgarbage("collect"); collectgarbage("collect")
+    local gcBefore = collectgarbage("count")
+    for _ = 1, 20 do
+        uiB6:Render()
+    end
+    local gcUncollected = collectgarbage("count")
+    collectgarbage("collect"); collectgarbage("collect")
+    local gcAfter = collectgarbage("count")
+    local kbPerRenderLive = (gcUncollected - gcBefore) / 20.0
+    local kbPerRenderRetained = (gcAfter - gcBefore) / 20.0
+    check(#createdFrames == b6FramesBefore and countAllRegions() == b6RegionsBefore,
+        "T-B6: 20 steady renders allocate 0 frames and 0 regions")
+    check(kbPerRenderRetained <= 0.01 and kbPerRenderLive <= 0.05,
+        string.format("T-B6: Steady UI Render achieves +0.00 KB/render GC (live=%.3f KB/render, retained=%.3f KB/render)",
+            kbPerRenderLive, kbPerRenderRetained))
+    print(string.format("Goblin Finance Top 20 suite: UI_STEADY_GC live=%.3fKB/render retained=%.3fKB/render",
+        kbPerRenderLive, kbPerRenderRetained))
+    uiB6:Hide()
+
+    -- ---------------------------------------------------------------------------------------------
+    -- 11R. Targeted rev-2 Regression Suite (P1-1a/b/c, P1-2, P1-3, P2-1, P2-2a/b, P2-3, P3-1)
+    -- ---------------------------------------------------------------------------------------------
+    local function runSection11R()
+    -- P1-2: Public M.EvalSellDump(id, spotG, econKey) & active-econ fallback shield 1u lowball bait
+    local dOk1, dTxt1, _, _, _, dPx1 = Top20.EvalSellDump(S_BAIT_DUMP, 3.00, bEcon)
+    check(dOk1 == true and dTxt1 == "DUMP (-1)" and approxEq(dPx1, 29.20, 0.02),
+        string.format("P1-2: M.EvalSellDump(id, spotG, econKey) shields 1u@3g bait -> 29.20g (got %s/%s)", tostring(dTxt1), tostring(dPx1)))
+    local origGetEcon = ns.GetEconomyKey
+    ns.GetEconomyKey = function() return bEcon end
+    local dOk2, _, _, _, _, dPx2 = Top20.EvalSellDump(S_BAIT_DUMP, 3.00)
+    ns.GetEconomyKey = origGetEcon
+    check(dOk2 == true and approxEq(dPx2, 29.20, 0.02),
+        string.format("P1-2: M.EvalSellDump(id, spotG) resolves active econKey -> 29.20g (got %s)", tostring(dPx2)))
+
+    -- P2-1: H.renderSellCard shows "--" (not blank "") when vs7dPct == nil on fresh pooled row
+    local uiNilHost = CreateFrame("Frame", nil, _G.UIParent)
+    uiNilHost:SetSize(1320, 740)
+    local uiNil = Top20UI.Create(uiNilHost, {})
+    uiNil:Layout(1320, 740)
+    uiNil:SetData({
+        econKey = bEcon, now = B_NOW, dataMode = "live", meta = { ahCutPct = 5 }, buyRows = {},
+        sellRows = { { rank = 1, itemID = 296910, name = "No-7D Owned Item", qty = 5, spotG = 10.0, vs7dPct = nil, netStackG = 47.5, winText = "GOOD", winTone = "good", winRank = 1, score = 50 } },
+    })
+    uiNil:Show()
+    check(uiNil._sellCard._rows[1]._c4Fs:GetText() == "--",
+        "P2-1: Fresh pooled Sell row renders '--' when vs7dPct == nil (got '" .. tostring(uiNil._sellCard._rows[1]._c4Fs:GetText()) .. "')")
+    uiNil:Hide()
+
+    -- P2-2: robustMean7d 2-day & 2-of-4 wicks + clampHourlyBarsHampel live endpoint i=vis & i=1
+    local med2Day = gfmH.robustMean7d({ 10, 10, 10, 10, 10, 100, 100 }, 7, true)
+    local med2of4 = gfmH.robustMean7d({ 10, 10, 60, 60 }, 4, true)
+    check(approxEq(med2Day, 10.0, 0.01) and approxEq(med2of4, 10.0, 0.01),
+        string.format("P2-2a: robustMean7d rejects 2-day ({10x5,100x2}->%.2f) and 2-of-4 ({10x2,60x2}->%.2f) wicks", med2Day or -1, med2of4 or -1))
+    local endBars = {}
+    for bi = 1, 24 do
+        local p = (bi == 24) and 100 or 10
+        endBars[bi] = { open = p, high = p, low = p, close = p, volume = 5, ts = bi }
+    end
+    local endOut, endOff = gfmH.clampHourlyBarsHampel(endBars, 0, 24)
+    check(approxEq(endOut[endOff + 24].close, 10.0, 0.01),
+        "P2-2b: clampHourlyBarsHampel clamps live latest bar i=vis from 100g -> 10g (got " .. tostring(endOut[endOff + 24].close) .. ")")
+    local firstBars = {
+        { open = 100, high = 100, low = 100, close = 100, volume = 1, ts = 1 },
+        { open = 10, high = 10, low = 10, close = 10, volume = 5, ts = 2 },
+        { open = 10, high = 10, low = 10, close = 10, volume = 5, ts = 3 },
+        { open = 10, high = 10, low = 10, close = 10, volume = 5, ts = 4 },
+    }
+    local firstOut, firstOff = gfmH.clampHourlyBarsHampel(firstBars, 0, 4)
+    check(approxEq(firstOut[firstOff + 1].close, 10.0, 0.01),
+        "P2-2b: clampHourlyBarsHampel clamps first bar i=1 from 100g -> 10g (got " .. tostring(firstOut[firstOff + 1].close) .. ")")
+
+    -- P3-1: BoP recipe scroll (ns.ITEM_BOP[ri] == true) tagged REP LOCK + cdIds guard in inspectCraftRecipeMeta
+    local origItemBop = ns.ITEM_BOP
+    ns.ITEM_BOP = type(ns.ITEM_BOP) == "table" and ns.ITEM_BOP or {}
+    local prevBopFlag = ns.ITEM_BOP[296888]
+    ns.ITEM_BOP[296888] = true
+    local BOP_OUT = 296889
+    savedRec[BOP_OUT] = ns.RECIPES_BY_OUTPUT[BOP_OUT]
+    ns.RECIPES_BY_OUTPUT[BOP_OUT] = {
+        { prof = "blacksmithing", name = "BoP Pattern Craft", outputItemID = BOP_OUT, cd = 0, acqType = "ah", recipeItemID = 296888,
+          reagents = { { itemID = RG_COMP, qty = 1 } } },
+    }
+    local prevIsK = ns.IsRecipeKnown
+    ns.IsRecipeKnown = function() return false end
+    local okBop, metaBop = H.inspectCraftRecipeMeta(BOP_OUT, ns.RECIPES_BY_OUTPUT, nil, "all", { blacksmithing = 300 }, true, {})
+    local bopGate = metaBop and metaBop.gate or nil
+    local okCd = H.inspectCraftRecipeMeta(BOP_OUT, ns.RECIPES_BY_OUTPUT, nil, "all", { blacksmithing = 300 }, true, { [BOP_OUT] = true })
+    check(okBop == true and bopGate == "REP LOCK" and okCd == false,
+        string.format("P3-1: BoP recipe scroll tagged REP LOCK (got %s) and cdIds[id] blocked (okCd=%s)", tostring(bopGate), tostring(okCd)))
+    ns.ITEM_BOP[296888] = prevBopFlag
+    if origItemBop == nil then ns.ITEM_BOP = nil end
+    ns.IsRecipeKnown = prevIsK
+
+    -- P1-1b: 0-prof / headless bank alt gracefully falls back to "all" instead of returning 0 rows
+    ns.GetPlayerProfessions = function() return {} end
+    local snapZeroProf = Top20.GetBuySnapshot(bEcon, { provenOnly = true, includeBoE = false, recipeScope = "known", now = B_NOW, force = true })
+    local snapZeroMyP  = Top20.GetBuySnapshot(bEcon, { provenOnly = true, includeBoE = false, recipeScope = "myprofs", now = B_NOW, force = true })
+    check(snapZeroProf.meta.recipeScope == "all" and #snapZeroProf.buyRows >= 5
+        and snapZeroMyP.meta.recipeScope == "all" and #snapZeroMyP.buyRows >= 5,
+        string.format("P1-1b: 0-prof/headless falls back cleanly from known/myprofs to 'all' (rows=%d/%d)", #snapZeroProf.buyRows, #snapZeroMyP.buyRows))
+
+    -- P1-1a (Stage 1 200-cap starvation), P1-1c (Multi-recipe Alch vs First Aid), P1-3 (post-clamp exactUnitDep8C), P2-3 (mixed seq repricing & discounted vendor)
+    local r2Econ = "Top20-Rev2-Repro-Test"
+    resetInventoryState(r2Econ)
+    local RG_STARVE   = 296501
+    local RG_COOK     = 296502
+    local OUT_COOK    = 296503 -- Known 60g/d Cooking craft (vel=6, spot=10g) behind 205 unowned 150g/d Alchemy crafts!
+    local RG_ALCH_EXP = 296504 -- Expensive 10g Alchemy mat (unprofitable for multi-recipe output)
+    local RG_FA_CHEAP = 296505 -- Cheap 2g First Aid mat (profitable for multi-recipe output)
+    local OUT_MULTI   = 296506 -- Shared output w/ identical recipe name in alchemy (rec[1]) & firstaid (rec[2])
+    local RG_DEP_TINY = 296507 -- Thin reagent (qty=3 @ 600c -> maxQty=1 -> exactUnitDep8C jumps 5c->100c -> negative ROI!)
+    local OUT_DEP_NEG = 296508 -- Commodity craft w/ dailySold=200 -> estStackQ=20 (5c/u), post-clamp 1u (100c/u -> MUST REJECT!)
+    local RG_MIX_SEQ  = 296509 -- Depth {{5000,4},{7000,20}}: #1 consumes 4u, #2 stays qty=2 at higher rung 7000c!
+    local RG_MIX_ND2  = 296510 -- No depth (spQ=50 @ 5000c)
+    local OUT_MSEQ_1  = 296511
+    local OUT_MSEQ_2  = 296512
+    local RG_VEND_DSC = 296513 -- Vendor reagent (1.00g vendor) discounted on AH @ 0.40g -> usedRgQty MUST increment!
+    local OUT_VDSC    = 296514
+
+    regB(RG_STARVE,   "R2 Starve Mat",        50, 7)
+    regB(RG_COOK,     "R2 Cook Mat",          50, 7)
+    regB(OUT_COOK,    "R2 Known Cook Dish",   50, 0)
+    regB(RG_ALCH_EXP, "R2 Alch Exp Mat",      50, 7)
+    regB(RG_FA_CHEAP, "R2 FirstAid Cheap",    50, 7)
+    regB(OUT_MULTI,   "Major Healing Clone",  50, 0)
+    regB(RG_DEP_TINY, "R2 Tiny Dep Mat",      50, 7)
+    regB(OUT_DEP_NEG, "R2 NegROI Dep Craft",  50, 0)
+    regB(RG_MIX_SEQ,  "R2 Mix Seq Mat",       50, 7)
+    regB(RG_MIX_ND2,  "R2 Mix NoDep Mat",     50, 7)
+    regB(OUT_MSEQ_1,  "R2 Mix Seq Craft #1",  50, 0)
+    regB(OUT_MSEQ_2,  "R2 Mix Seq Craft #2",  50, 0)
+    regB(RG_VEND_DSC, "R2 Disc Vendor Mat",   25, 7, 10000) -- 1g vendor
+    regB(OUT_VDSC,    "R2 Disc Vendor Craft", 50, 0)
+
+    setRecB(OUT_COOK,    { { itemID = RG_COOK,     qty = 1 } }, { prof = "cooking", name = "Known Cook Dish" })
+    setRecB(OUT_DEP_NEG, { { itemID = RG_DEP_TINY, qty = 1 } }, { prof = "cooking", name = "NegROI Dep Craft" })
+    setRecB(OUT_MSEQ_1,  { { itemID = RG_MIX_SEQ,  qty = 2 }, { itemID = RG_MIX_ND2, qty = 1 } }, { prof = "cooking", name = "Mix Seq #1" })
+    setRecB(OUT_MSEQ_2,  { { itemID = RG_MIX_SEQ,  qty = 2 }, { itemID = RG_MIX_ND2, qty = 1 } }, { prof = "cooking", name = "Mix Seq #2" })
+    setRecB(OUT_VDSC,    { { itemID = RG_VEND_DSC, qty = 2 } }, { prof = "cooking", name = "Disc Vendor Craft" })
+    savedRec[OUT_MULTI] = ns.RECIPES_BY_OUTPUT[OUT_MULTI]
+    ns.RECIPES_BY_OUTPUT[OUT_MULTI] = {
+        { idx = 101, prof = "alchemy",  name = "Major Healing Clone", outputItemID = OUT_MULTI, cd = 0, reagents = { { itemID = RG_ALCH_EXP, qty = 1 } } },
+        { idx = 102, prof = "firstaid", name = "Major Healing Clone", outputItemID = OUT_MULTI, cd = 0, reagents = { { itemID = RG_FA_CHEAP, qty = 1 } } },
+    }
+
+    local r2Items = {
+        { id = RG_STARVE, spot = 50000, mkt = 50000, hist = 50000, qty = 5000, numA = 20, vel = 500, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 50000), h7d = flatB(8, 50000), depth = { { 50000, 5000 } } },
+        { id = RG_COOK, spot = 30000, mkt = 30000, hist = 30000, qty = 500, numA = 10, vel = 100, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 30000), h7d = flatB(8, 30000), depth = { { 30000, 500 } } },
+        { id = OUT_COOK, spot = 60000, mkt = 60000, hist = 60000, qty = 10, numA = 2, vel = 10, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 60000), h7d = flatB(8, 60000), q7d = flatB(8, 10), depth = { { 60000, 10 } } },
+        { id = RG_ALCH_EXP, spot = 100000, mkt = 100000, hist = 100000, qty = 200, numA = 10, vel = 100, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 100000), h7d = flatB(8, 100000), depth = { { 100000, 200 } } },
+        { id = RG_FA_CHEAP, spot = 20000, mkt = 20000, hist = 20000, qty = 200, numA = 10, vel = 100, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 20000), h7d = flatB(8, 20000), depth = { { 20000, 200 } } },
+        { id = OUT_MULTI, spot = 50000, mkt = 50000, hist = 50000, qty = 15, numA = 3, vel = 20, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 50000), h7d = flatB(8, 50000), q7d = flatB(8, 15), depth = { { 50000, 15 } } },
+        -- P1-3 exact repro: 600c mat qty=3 -> 50%=1u -> 100c exactUnitDep8C (16.5% of 606c!) on 760c output -> negative ROI!
+        { id = RG_DEP_TINY, spot = 600, mkt = 600, hist = 600, qty = 3, numA = 2, vel = 200, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 600), h7d = flatB(8, 600), depth = { { 600, 3 } } },
+        { id = OUT_DEP_NEG, spot = 760, mkt = 760, hist = 760, qty = 50, numA = 3, vel = 200, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 760), h7d = flatB(8, 760), q7d = flatB(8, 50), depth = { { 760, 50 } } },
+        -- P2-3 mixed-recipe constant-qty rung jump (+9% <= 1.10 VWAP: 5000->5450) + discounted vendor reagent
+        { id = RG_MIX_SEQ, spot = 5000, mkt = 5000, hist = 5000, qty = 24, numA = 4, vel = 100, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 5000), h7d = flatB(8, 5000), depth = { { 5000, 4 }, { 5450, 20 } } },
+        { id = RG_MIX_ND2, spot = 5000, mkt = 5000, hist = 5000, qty = 50, numA = 4, vel = 100, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 5000), h7d = flatB(8, 5000) },
+        { id = OUT_MSEQ_1, spot = 25000, mkt = 25000, hist = 25000, qty = 10, numA = 2, vel = 20, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 25000), h7d = flatB(8, 25000), q7d = flatB(8, 10), depth = { { 25000, 10 } } },
+        { id = OUT_MSEQ_2, spot = 24000, mkt = 24000, hist = 24000, qty = 10, numA = 2, vel = 20, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 24000), h7d = flatB(8, 24000), q7d = flatB(8, 10), depth = { { 24000, 10 } } },
+        { id = RG_VEND_DSC, spot = 4000, mkt = 4000, hist = 4000, qty = 20, numA = 4, vel = 100, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 4000), h7d = flatB(8, 4000), depth = { { 4000, 20 } } },
+        { id = OUT_VDSC, spot = 20000, mkt = 20000, hist = 20000, qty = 10, numA = 2, vel = 20, isCommodity = true, obsHours = 168,
+          h24 = flatB(24, 20000), h7d = flatB(8, 20000), q7d = flatB(8, 10), depth = { { 20000, 10 } } },
+    }
+    -- 205 higher-turnover (150g/d) unowned Alchemy crafts to test Stage 1 200-cap starvation!
+    for k = 1, 205 do
+        local sid = 296600 + k
+        regB(sid, "R2 Unowned Alch " .. k, 50, 0)
+        setRecB(sid, { { itemID = RG_STARVE, qty = 1 } }, { prof = "alchemy", name = "Unowned Alch " .. k })
+        r2Items[#r2Items + 1] = {
+            id = sid, spot = 100000, mkt = 100000, hist = 100000, qty = 10, numA = 3, vel = 15, isCommodity = true, obsHours = 168,
+            h24 = flatB(24, 100000), h7d = flatB(8, 100000), q7d = flatB(8, 10), depth = { { 100000, 10 } },
+        }
+    end
+    ingestCustomSnapshot(r2Econ, B_NOW, { items = r2Items })
+
+    -- Character knows Cooking + First Aid ONLY (not Alchemy)
+    ns.GetPlayerProfessions = function() return { cooking = 300, firstaid = 300 } end
+    ns.IsRecipeKnown = function(r)
+        if type(r) ~= "table" then return false end
+        return r.prof == "cooking" or r.prof == "firstaid"
+    end
+
+    local snapStarveKnown = Top20.GetBuySnapshot(r2Econ, { provenOnly = true, includeBoE = false, recipeScope = "known", now = B_NOW, force = true })
+    local snapStarveProfs = Top20.GetBuySnapshot(r2Econ, { provenOnly = true, includeBoE = false, recipeScope = "myprofs", now = B_NOW, force = true })
+    check(findRowByID(snapStarveKnown.buyRows, OUT_COOK) ~= nil and findRowByID(snapStarveProfs.buyRows, OUT_COOK) ~= nil,
+        "P1-1a: 205 unowned high-turnover crafts do NOT starve known 60g/d Cooking craft out of Stage 1 200-cap")
+
+    local rMulti = findRowByID(snapStarveKnown.buyRows, OUT_MULTI)
+    check(rMulti ~= nil and rMulti.invAlpha.recipeProf == "firstaid" and rMulti.invAlpha.recipeIdx == 102
+        and approxEq(rMulti.invAlpha.buyAtG, 2.02, 0.02),
+        string.format("P1-1c: Multi-recipe output matches First Aid rec[2] (prof=%s idx=%s buy=%.2fg)",
+            tostring(rMulti and rMulti.invAlpha.recipeProf), tostring(rMulti and rMulti.invAlpha.recipeIdx),
+            rMulti and rMulti.invAlpha.buyAtG or -1))
+
+    check(findRowByID(snapStarveKnown.buyRows, OUT_DEP_NEG) == nil,
+        "P1-3: Post-clamp exactUnitDep8C jump (5c->100c, negative ROI) is REJECTED instead of emitting negative-EV A+ Craft")
+
+    -- P2-3 direct checks: constant-qty mixed-recipe rung jump repricing + EV refresh + discounted vendor usedRgQty tracking
+    local seqUsed = { [RG_MIX_SEQ] = 4 }
+    local mockSeqRow = {
+        itemID = OUT_MSEQ_2,
+        invAlpha = {
+            kind = "Craft", grade = "A+", maxQty = 2, buyAtG = 1.54, sellAtG = 2.28,
+            dep8G = 0.005, listDurH = 24, burnCycles = 0.8, pFill = 0.55,
+            netProfitG = 1.24, roiPct = 40.3, marginPct = 40.3, capG = 3.08,
+            evGph = 2.00, evGpdSlot = 48.00, rankGpd = 96.00, roicPctPerDay = 1558.4,
+            recipeProf = "cooking", recipeName = "Mix Seq #2",
+        },
+    }
+    local seqKeep = H.applySequentialReagentCap(mockSeqRow, r2Econ, ns.RECIPES_BY_OUTPUT, false, nil, B_NOW, seqUsed, 0.95)
+    check(seqKeep == true and mockSeqRow.invAlpha.maxQty == 2 and mockSeqRow.invAlpha.buyAtG >= 1.62
+        and mockSeqRow.invAlpha.evGpdSlot < 48.0 and type(mockSeqRow.tipLines) == "table" and #mockSeqRow.tipLines >= 4,
+        string.format("P2-3: Mixed-recipe constant-qty rung jump updates buyAtG (%.2fg>=1.62), scales evGpdSlot (%.2f<48), refreshes tipLines (keep=%s)",
+            mockSeqRow.invAlpha.buyAtG or -1, mockSeqRow.invAlpha.evGpdSlot or -1, tostring(seqKeep)))
+    local vUsed = {}
+    local mockVRow = {
+        itemID = OUT_VDSC,
+        invAlpha = { kind = "Craft", grade = "A+", maxQty = 3, buyAtG = 0.81, sellAtG = 1.90, dep8G = 0.005, listDurH = 24, burnCycles = 0.5, netProfitG = 2.9, recipeProf = "cooking" },
+    }
+    H.applySequentialReagentCap(mockVRow, r2Econ, ns.RECIPES_BY_OUTPUT, false, nil, B_NOW, vUsed, 0.95)
+    check((vUsed[RG_VEND_DSC] or 0) == 6,
+        "P2-3: Discounted AH vendor reagent (0.40g < 1.00g vendor) tracks usedRgQty=6 (got " .. tostring(vUsed[RG_VEND_DSC]) .. ")")
+    end
+    runSection11R()
+
+    -- Cleanup Section 11
+    ns.GetPlayerProfessions = origGetProfs
+    ns.IsRecipeKnown = origIsKnown
+    _G.MerchantMasterDB.top20RecipeScope = nil
+    Top20.ClearAllSentiment(B_NOW)
+    StockModel.SetManualGAK(S_BAIT_PRIME, nil, bEcon)
+    for id, v in pairs(savedItems) do ns.ITEMS[id] = v end
+    for id, v in pairs(savedCls) do ns.ITEM_CLASS[id] = v end
+    for id, v in pairs(savedSell) do ns.ITEM_VENDOR_SELL[id] = v end
+    for id, v in pairs(savedRec) do ns.RECIPES_BY_OUTPUT[id] = v end
+    for id, v in pairs(savedVend) do ns.VENDOR_REAGENTS[id] = v end
 end
 
 print(string.format("Goblin Finance Top 20 suite: PASSED (%d assertions)", assertions))

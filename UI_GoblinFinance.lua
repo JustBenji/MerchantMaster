@@ -1136,8 +1136,13 @@ function Methods:Render(force)
             and tonumber(ns.GoblinFinanceTop20.GetSentimentRev())) or 0
         local ahCut = (type(ns.GetDynamicAHCut) == "function" and tonumber(ns.GetDynamicAHCut())) or 0.05
         if ahCut ~= ahCut then ahCut = 0.05 end
+        local t20View = self._views and self._views.top20
+        local rScope = (t20View and t20View._recipeScope)
+            or (type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB.top20RecipeScope) or "all"
+        local profRev = (ns.app and tonumber(ns.app.profRev)) or 0
         top20Sig = "|" .. tostring(invVer) .. "|" .. tostring(ownRev) .. "|" .. tostring(accVer)
             .. "|" .. tostring(stockMutRev) .. "|" .. tostring(floor(ahCut * 1000 + 0.5)) .. "|" .. tostring(sentRev)
+            .. "|" .. tostring(rScope) .. "|" .. tostring(profRev)
     end
     local v1 = self._views and self._views.view1
     local v2 = self._views and self._views.view2
@@ -1456,7 +1461,7 @@ function H.buildHeader(self, root)
     local segSpecs = {
         { key = "view1", label = "View 1", tipTitle = "View 1 - Market Overview", tipDesc = "Real AH snapshot indices, multi-pane chart, movers, 8 real WoW markets, whole-realm breadth, and verified Forever economic calendar." },
         { key = "view2", label = "View 2", tipTitle = "View 2 - Quant Screener & RRG", tipDesc = "Real AH snapshot internals, 8 real WoW markets treemap, JdK RRG rotation, 35-item quant screener, and 8x8 Pearson correlation." },
-        { key = "top20", label = "Top 20", tipTitle = "Top 20 - Buy & Sell Windows", tipDesc = "Actionable Top 20 buy opportunities across the live realm market and Top 20 sell windows from your own tradable inventory." },
+        { key = "top20", label = "Top 20", tipTitle = "Top 20 - Craft, Flip & Sell Windows", tipDesc = "Actionable Top 20 Craft-and-Flip setups across the live realm market and Top 20 sell windows from your own tradable inventory." },
     }
     for i, sp in ipairs(segSpecs) do
         local btn = CreateFrame("Button", nil, segTrack)
