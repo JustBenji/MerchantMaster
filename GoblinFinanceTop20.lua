@@ -1937,6 +1937,321 @@ function H.buildInvAlphaWhyLines(ia)
     return lines
 end
 
+H._cdOut = H._cdOut or {}
+H._dipCd = H._dipCd or {}
+H._s1Cd = H._s1Cd or {}
+H._buyCd = H._buyCd or {}
+H._cdOpts = H._cdOpts or { role = "floor", allowSubCraft = true, out = H._cdOut }
+H._bmOpts = H._bmOpts or { ahCutRate = 0.05, ds7d = nil, vendorSell = nil }
+H._cdMemo = H._cdMemo or {}
+H._cdMemoSig = nil
+H._bmOutBuf = H._bmOutBuf or {}
+
+function H.getCraftDefenseMemoSig(econKey)
+    local sp = (type(ns.snapshotParsed) == "table" and econKey) and ns.snapshotParsed[econKey] or nil
+    local snapUpd = (type(sp) == "table" and type(sp.meta) == "table" and H.safeNum(sp.meta.updatedAt, 0)) or 0
+    local db = _G.MerchantMasterDB
+    local ahPrices = (type(db) == "table" and type(db.ahPrices) == "table") and db.ahPrices or nil
+    local liveBank = (ahPrices and econKey and type(ahPrices[econKey]) == "table") and ahPrices[econKey] or nil
+    local liveAt = (type(liveBank) == "table" and H.safeNum(liveBank._scannedAt, 0)) or 0
+    local sentRev = (type(H.SENT_STATE) == "table" and H.SENT_STATE.rev) or 0
+    local pRev = (type(ns.GetPriceDataRevision) == "function" and ns.GetPriceDataRevision())
+        or (ns.priceCacheEpoch or 0)
+    local priceMode = (type(ns.GetEffectivePriceSource) == "function" and ns.GetEffectivePriceSource())
+        or (type(db) == "table" and db.priceSource) or "auto"
+    local barterRank = (type(ns.GetBarteringRank) == "function" and ns.GetBarteringRank()) or 0
+    local dbBarter = (type(db) == "table" and db.superListBartering) or "auto"
+    local subMode = (type(db) == "table" and db.subCraftMode) or "smart"
+    return format("%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s",
+        tostring(econKey or ""), tostring(snapUpd), tostring(liveAt),
+        tostring(sp or ""), tostring(liveBank or ""),
+        tostring(sentRev), tostring(pRev), tostring(H._r4CacheEpoch or 0),
+        tostring(priceMode), tostring(barterRank), tostring(dbBarter), tostring(subMode))
+end
+
+-- Exact O(1) lossless pre-check for IsVerifiedBelowMatBargain Gate 4a, Gate 4b, and Gate 1b (prior-day median).
+-- Rejects Stage 1 candidates that cannot satisfy BUY <MAT without triggering reagent craft normalization.
+function H.canPassBelowMatCheap(id, spotC, econKey, cls, estDailySold)
+    if not id or not spotC or spotC < 5000 then
+        return false
+    end
+    if cls ~= 2 and cls ~= 4 and estDailySold ~= nil and estDailySold < 5 then
+        return false
+    end
+    if type(ns.DE_MAT_INFO) == "table" and ns.DE_MAT_INFO[id] ~= nil then
+        return false
+    end
+    local Pricing = ns.Pricing
+    if Pricing and type(Pricing.GetItemSnapshotHist7d) == "function" then
+        local h7 = Pricing.GetItemSnapshotHist7d(id, econKey)
+        if type(h7) == "table" and type(h7.prices) == "table" and type(h7.startDay) == "number" then
+            local nowT = (_G and type(_G.time) == "function" and _G.time())
+                or (_G and type(_G.os) == "table" and type(_G.os.time) == "function" and _G.os.time())
+                or (type(h7.updatedAt) == "number" and h7.updatedAt)
+                or 0
+            local refDay = (type(nowT) == "number" and nowT > 0) and floor(nowT / 86400) or 0
+            local sd = floor(h7.startDay)
+            local buf = H._bmOutBuf
+            local n = 0
+            for d = sd, sd + 7 do
+                if refDay <= 0 or d < refDay then
+                    local pv = h7.prices[d]
+                    if type(pv) == "number" and pv > 0 and pv == pv then
+                        n = n + 1
+                        buf[n] = pv
+                    end
+                end
+            end
+            if n >= 3 then
+                for i = 2, n do
+                    local v = buf[i]
+                    local j = i - 1
+                    while j >= 1 and buf[j] > v do
+                        buf[j + 1] = buf[j]
+                        j = j - 1
+                    end
+                    buf[j + 1] = v
+                end
+                local outMed
+                if n % 2 == 1 then
+                    outMed = buf[(n + 1) / 2]
+                else
+                    local half = n / 2
+                    outMed = math.sqrt(buf[half] * buf[half + 1])
+                end
+                if outMed > 0 and spotC > floor(floor(outMed + 0.5) * 0.92 + 0.5) then
+                    return false
+                end
+            end
+        end
+    end
+    return true
+end
+
+function H.evalCraftDefense(out, id, spotC, econKey, numAuctions, ahCut, ds7d, vendorSellC, checkBM, s1Only)
+    out.isCrafted = false
+    out.moatTier = nil
+    out.moatMask = 0
+    out.moatLabel = nil
+    out.isLvl = false
+    out.isChronicBelow = false
+    out.normCraftC = nil
+    out.normCraftG = nil
+    out.elasticCeilC = nil
+    out.elasticCeilG = nil
+    out.isCampOrFavor = false
+    out.hasHighWick = false
+    out.hasLowWick = false
+    out.hasThinMajor = false
+    out.hasCrashReagent = false
+    out.singleRec = nil
+    out.belowMatVerified = false
+    out.belowMatReason = nil
+    out.belowMatDiscPct = nil
+
+    local cd = ns.CraftDefense
+    if not cd or not id or type(cd.GetItemMoatTier) ~= "function" then
+        return out
+    end
+
+    local sig = H.getCraftDefenseMemoSig(econKey)
+    if H._cdMemoSig ~= sig then
+        H._cdMemo = {}
+        H._cdMemoSig = sig
+    end
+    local rbo = (type(ns.RECIPES_BY_OUTPUT) == "table") and ns.RECIPES_BY_OUTPUT or nil
+    local rawRecPtr = rbo and rbo[id] or nil
+    local rec = H._cdMemo[id]
+    if rec ~= nil and rec.rawRecPtr ~= rawRecPtr then
+        rec = nil
+    end
+
+    if rec == nil then
+        -- Raw DE materials (Lesser/Greater Essences, Dusts, Shards) have 3:1 split/merge conversions
+        -- but are finite raw reagents, NOT elastic crafted goods.
+        if type(ns.DE_MAT_INFO) == "table" and ns.DE_MAT_INFO[id] ~= nil then
+            rec = { notCrafted = true, rawRecPtr = rawRecPtr, lvlChecked = true }
+        else
+            local mt, mm, matchedRec = cd.GetItemMoatTier(id)
+            local singleRec = nil
+            if mt == nil and rawRecPtr ~= nil then
+                if type(rawRecPtr) == "table" and rawRecPtr[1] == nil and (rawRecPtr.reagents ~= nil or rawRecPtr.r ~= nil) then
+                    singleRec = rawRecPtr
+                    matchedRec = rawRecPtr
+                    if type(cd.GetRecipeMoatTier) == "function" then
+                        mt, mm = cd.GetRecipeMoatTier(rawRecPtr)
+                    else
+                        mt, mm = 0, 0
+                    end
+                end
+            end
+            if mt == nil then
+                rec = { notCrafted = true, rawRecPtr = rawRecPtr, lvlChecked = true }
+            elseif mt >= 3 then
+                -- M3 cooldowns are exempt from elastic ceilings, leveling dumps, and BUY <MAT floors.
+                mm = mm or 0
+                local hasCampFavor = (floor(mm / 8) % 2 == 1)
+                local hasCampRep = (floor(mm / 64) % 2 == 1)
+                local recCamp = (matchedRec ~= nil) and (((matchedRec.favorCost or 0) > 0) or (matchedRec.source == "camp"))
+                rec = {
+                    notCrafted = false,
+                    rawRecPtr = rawRecPtr,
+                    lvlChecked = true,
+                    mt = mt,
+                    mm = mm,
+                    moatLabel = (cd.MOAT_TIER_LABELS and cd.MOAT_TIER_LABELS[mt]) or ("M" .. tostring(mt)),
+                    isLvl = false,
+                    isChronicBelow = false,
+                    isCampOrFavor = hasCampFavor or hasCampRep or recCamp,
+                    singleRec = singleRec,
+                    rboLen = (type(rawRecPtr) == "table") and #rawRecPtr or 0,
+                    normCraftC = nil,
+                    normCraftG = nil,
+                    hasHighWick = false,
+                    hasLowWick = false,
+                    hasThinMajor = false,
+                    hasCrashReagent = false,
+                    maxRgQRatio = 1.0,
+                    missingCnt = 0,
+                }
+            else
+                mm = mm or 0
+                local hasCampFavor = (floor(mm / 8) % 2 == 1)
+                local hasCampRep = (floor(mm / 64) % 2 == 1)
+                local recCamp = (matchedRec ~= nil) and (((matchedRec.favorCost or 0) > 0) or (matchedRec.source == "camp"))
+                rec = {
+                    notCrafted = false,
+                    rawRecPtr = rawRecPtr,
+                    lvlChecked = false,
+                    mt = mt,
+                    mm = mm,
+                    moatLabel = (cd.MOAT_TIER_LABELS and cd.MOAT_TIER_LABELS[mt]) or ("M" .. tostring(mt)),
+                    isLvl = false,
+                    isChronicBelow = false,
+                    isCampOrFavor = hasCampFavor or hasCampRep or recCamp,
+                    singleRec = singleRec,
+                    rboLen = (type(rawRecPtr) == "table") and #rawRecPtr or 0,
+                    normCraftC = nil,
+                    normCraftG = nil,
+                    hasHighWick = false,
+                    hasLowWick = false,
+                    hasThinMajor = false,
+                    hasCrashReagent = false,
+                    maxRgQRatio = 1.0,
+                    missingCnt = 0,
+                }
+                if type(cd.GetNormalizedCraftCost) == "function" then
+                    local cOut = H._cdOut
+                    local cOpts = H._cdOpts
+                    cOpts.out = cOut
+                    cOpts.rec = singleRec
+                    local ncc = cd.GetNormalizedCraftCost(id, econKey, cOpts)
+                    cOpts.rec = nil
+                    rec.missingCnt = cOut.missingPriceCount or 0
+                    if type(ncc) == "number" and ncc > 0 then
+                        rec.normCraftC = floor(ncc + 0.5)
+                        rec.normCraftG = ncc / 10000.0
+                        rec.hasHighWick = (cOut.hasHighWick == true)
+                        rec.hasLowWick = (cOut.hasLowWick == true)
+                        rec.hasThinMajor = (cOut.hasThinMajor == true)
+                        rec.hasCrashReagent = (cOut.hasCrashReagent == true)
+                        rec.maxRgQRatio = cOut.maxRgQRatio or 1.0
+                    end
+                end
+            end
+        end
+        H._cdMemo[id] = rec
+    end
+
+    if (not rec.notCrafted) and (not rec.lvlChecked) and (s1Only ~= true) then
+        rec.lvlChecked = true
+        local isLvl, lvlReason = false, nil
+        if type(cd.ClassifyLevelingByproduct) == "function" then
+            if rec.singleRec ~= nil then
+                isLvl, lvlReason = cd.ClassifyLevelingByproduct(id, rec.singleRec, econKey)
+            else
+                isLvl, lvlReason = cd.ClassifyLevelingByproduct(id, econKey)
+            end
+        end
+        if lvlReason == "STRUCTURAL_RAW_UPCYCLE" then
+            rec.notCrafted = true
+        else
+            rec.isLvl = (isLvl == true) and (lvlReason ~= "HYBRID_MOAT_OVERRIDE") and (lvlReason ~= "STRUCTURAL_XMUTE")
+            rec.isChronicBelow = (isLvl == true)
+        end
+    end
+
+    if rec.notCrafted then
+        return out
+    end
+
+    out.isCrafted = true
+    out.moatTier = rec.mt
+    out.moatMask = rec.mm
+    out.moatLabel = rec.moatLabel
+    out.isLvl = rec.isLvl
+    out.isChronicBelow = rec.isChronicBelow
+    out.isCampOrFavor = rec.isCampOrFavor
+    out.singleRec = rec.singleRec
+    out.normCraftC = rec.normCraftC
+    out.normCraftG = rec.normCraftG
+    out.hasHighWick = rec.hasHighWick
+    out.hasLowWick = rec.hasLowWick
+    out.hasThinMajor = rec.hasThinMajor
+    out.hasCrashReagent = rec.hasCrashReagent
+
+    if rec.mt < 3 and rec.normCraftC and rec.normCraftC > 0 and type(cd.GetElasticCeilingMult) == "function" then
+        local mult = cd.GetElasticCeilingMult(rec.mt, rec.mm, numAuctions)
+        if mult and mult > 0 then
+            out.elasticCeilC = floor(rec.normCraftC * mult + 0.5)
+            out.elasticCeilG = (rec.normCraftC * mult) / 10000.0
+        end
+    end
+
+    if checkBM == true and spotC and spotC > 0 and rec.mt < 3 and type(cd.IsVerifiedBelowMatBargain) == "function" then
+        if rec.bmSpotC == spotC and rec.bmCut == ahCut and rec.bmDs7d == ds7d and rec.bmVSell == vendorSellC then
+            out.belowMatVerified = (rec.bmOk == true)
+            out.belowMatReason = rec.bmR
+            out.belowMatDiscPct = rec.bmD
+        else
+            local ncc = rec.normCraftC
+            local isNeut = (ahCut ~= nil and ahCut >= 0.149)
+                or (type(ns.IsNeutralEconKey) == "function" and econKey and ns.IsNeutralEconKey(econKey) == true)
+            local maxMult = isNeut and 0.70 or 0.80
+            local clsId = (type(ns.ITEM_CLASS) == "table") and ns.ITEM_CLASS[id] or -1
+            local isEq = (clsId == 2 or clsId == 4)
+            local skipBM = (not ncc) or (ncc <= 0) or ((rec.missingCnt or 0) > 0)
+                or rec.hasCrashReagent or rec.hasHighWick or rec.hasThinMajor
+                or ((rec.maxRgQRatio or 1.0) > 2.50)
+                or (spotC > floor(ncc * maxMult + 1e-9))
+                or (spotC < 5000)
+                or ((not isEq) and ds7d ~= nil and ds7d < 5)
+                or (rec.lvlChecked and rec.isChronicBelow and (rec.singleRec ~= nil or (rec.rboLen or 0) <= 1))
+            if skipBM then
+                rec.bmSpotC, rec.bmCut, rec.bmDs7d, rec.bmVSell = spotC, ahCut, ds7d, vendorSellC
+                rec.bmOk, rec.bmR, rec.bmD = false, nil, nil
+            else
+                local bmOpts = H._bmOpts
+                bmOpts.ahCutRate = ahCut
+                bmOpts.ds7d = ds7d
+                bmOpts.vendorSell = vendorSellC
+                bmOpts.rec = rec.singleRec
+                local okBM, bmR, bmD = cd.IsVerifiedBelowMatBargain(id, spotC, econKey, bmOpts)
+                bmOpts.rec = nil
+                rec.bmSpotC, rec.bmCut, rec.bmDs7d, rec.bmVSell = spotC, ahCut, ds7d, vendorSellC
+                rec.bmOk = (okBM == true)
+                rec.bmR = bmR
+                rec.bmD = bmD
+            end
+            out.belowMatVerified = (rec.bmOk == true)
+            out.belowMatReason = rec.bmR
+            out.belowMatDiscPct = rec.bmD
+        end
+    end
+
+    return out
+end
+
 function H.evaluateInvAlpha(c, gfm, modeOpts)
     if type(c) ~= "table" then return nil end
     modeOpts = type(modeOpts) == "table" and modeOpts or {}
@@ -2088,6 +2403,27 @@ function H.evaluateInvAlpha(c, gfm, modeOpts)
             if dipDisc >= 0.20 and s7d >= -0.05 and effS72 >= -0.05 then
                 dipGrade = "A+"
             end
+            local dipCd = nil
+            if dipGrade then
+                dipCd = H.evalCraftDefense(H._dipCd, id, spotC, econKey, c.numAuctions, 1.0 - ahNet, dailySold, vSellC, false)
+                if dipCd.isCrafted then
+                    if dipCd.isLvl or dipCd.isCampOrFavor then
+                        dipGrade = nil
+                    elseif dipCd.normCraftC and dipCd.normCraftC > 0 and ((stats.dipMed7dC or dipAnchorC) / dipCd.normCraftC) > 3.0 then
+                        dipGrade = nil
+                    elseif dipCd.elasticCeilC and dipCd.elasticCeilC > 0 then
+                        if spotC >= dipCd.elasticCeilC then
+                            dipGrade = nil
+                        else
+                            dipAnchorC = min(dipAnchorC, dipCd.elasticCeilC)
+                            dipDisc = 1.0 - (spotC / dipAnchorC)
+                            if dipDisc < 0.20 then
+                                dipGrade = nil
+                            end
+                        end
+                    end
+                end
+            end
             if dipGrade then
                 H.evalInvAlphaCompetition(def, id, econKey, spotC, spotQty, c.numAuctions, dailySold, iqrCv or 0.0, isCommodity, dep8C, spotC, stats, suppressed, modeOpts.liveBank, modeOpts.snapUpdatedAt, modeOpts.adapt15)
                 dipEstHoldH = max(6, min(40, floor(10 + max(0.0, qr - 1.0) * 10.0 + 0.5)))
@@ -2107,12 +2443,16 @@ function H.evaluateInvAlpha(c, gfm, modeOpts)
                     dipGrade = nil
                 else
                     dipBuyAtC = (dipVwapC and dipVwapC > spotC) and ceil(dipVwapC) or spotC
-                    dipSellAtC = min(
-                        ceil((dipBuyAtC * 1.15 + dipBurnWin * dipCycleDepC) / max(0.01, ahNet)),
-                        floor(dipAnchorC * 0.98))
-                    local dipNetMgn = (ahNet * dipSellAtC - dipBuyAtC - dipBurnWin * dipCycleDepC) / max(1, dipBuyAtC)
-                    if dipNetMgn < 0.06 or (def.pFill < 0.25 and dipNetMgn < 0.14) then
+                    if dipCd and dipCd.elasticCeilC and dipCd.elasticCeilC > 0 and dipBuyAtC >= dipCd.elasticCeilC then
                         dipGrade = nil
+                    else
+                        dipSellAtC = min(
+                            ceil((dipBuyAtC * 1.15 + dipBurnWin * dipCycleDepC) / max(0.01, ahNet)),
+                            floor(dipAnchorC * 0.98))
+                        local dipNetMgn = (ahNet * dipSellAtC - dipBuyAtC - dipBurnWin * dipCycleDepC) / max(1, dipBuyAtC)
+                        if dipNetMgn < 0.06 or (def.pFill < 0.25 and dipNetMgn < 0.14) then
+                            dipGrade = nil
+                        end
                     end
                 end
             end
@@ -5663,16 +6003,24 @@ function H.runBuyPipeline(ctx)
             if isAbove5 and (not isVendorFloorCand) then
                 return
             end
-            if isInFeeTrapBand and (not isVendorFloorCand) and (not hasNonCdCraft) then
-                return
+            local s1Bm = nil
+            if isInFeeTrapBand and (not isVendorFloorCand) then
+                if hasNonCdCraft and H.canPassBelowMatCheap(id, spotC, econKey, cls, estDailySold) then
+                    s1Bm = (H.evalCraftDefense(H._s1Cd, id, spotC, econKey, numAuctions, ahCut, estDailySold, floor(vSellG * 10000 + 0.5), true, true).belowMatVerified == true)
+                else
+                    s1Bm = false
+                end
+                if not s1Bm then
+                    return
+                end
             end
             if isCrashing then
                 local isCraftFloorCand = false
-                if (not isVendorFloorCand) and hasNonCdCraft and gfm and type(gfm.computeLiveRecipeCraft) == "function" then
-                    cachedCraft = gfm.computeLiveRecipeCraft(id, spotG, econKey)
-                    craftComputed = true
-                    if cachedCraft and (not cachedCraft.isCooldown) and cachedCraft.costG and cachedCraft.costG > 0 and spotG < cachedCraft.costG * 0.945 then
-                        isCraftFloorCand = true
+                if (not isVendorFloorCand) and hasNonCdCraft then
+                    if s1Bm ~= nil then
+                        isCraftFloorCand = s1Bm
+                    elseif H.canPassBelowMatCheap(id, spotC, econKey, cls, estDailySold) then
+                        isCraftFloorCand = (H.evalCraftDefense(H._s1Cd, id, spotC, econKey, numAuctions, ahCut, estDailySold, floor(vSellG * 10000 + 0.5), true, true).belowMatVerified == true)
                     end
                 end
                 if (not isVendorFloorCand) and (not isCraftFloorCand) then
@@ -5885,9 +6233,16 @@ function H.runBuyPipeline(ctx)
             local craftCostG = (craft and H.safeNum(craft.costG, 0)) or 0
             local craftIsCooldown = (craft ~= nil and craft.isCooldown == true)
 
-            -- Exclude low-tier leveling rods/bombs/starter bags from positive < CRAFT FLOOR support
-            local suppressCraftFloor = H.shouldSuppressCraftFloor(c.cls, name, spotG, craftCostG)
+            -- Track D: Normalized craft defense profile & strict 6-gate BUY <MAT evaluation
+            local bcd = H.evalCraftDefense(
+                H._buyCd, id, floor(spotG * 10000.0 + 0.5), econKey,
+                c.numAuctions, ahCut, c.estDailySold, floor(vendorSellG * 10000.0 + 0.5), true)
+            local effCraftG = (bcd.normCraftG and bcd.normCraftG > 0) and bcd.normCraftG or craftCostG
 
+            -- Exclude leveling byproducts & low-tier leveling rods/bombs/starter bags from craft-floor support
+            local suppressCraftFloor = bcd.isLvl or H.shouldSuppressCraftFloor(c.cls, name, spotG, effCraftG)
+
+            local spotCForSec = floor(spotG * 10000.0 + 0.5)
             local secLite = {
                 itemID = id,
                 sym = sym,
@@ -5901,14 +6256,32 @@ function H.runBuyPipeline(ctx)
                 histAvg30d = c.hist30dG,
                 vsMarketPct = vs7dPct,
                 listedQty = c.listed,
+                numAuctions = c.numAuctions,
                 hasLivePrice = (dataMode == "live"),
                 vendorSellG = vendorSellG,
                 vendorCapG = c.vendorCapG,
                 craftIsLive = (craft ~= nil and not suppressCraftFloor),
                 craftIsCooldown = craftIsCooldown,
-                craftCostG = (not suppressCraftFloor) and craftCostG or 0,
+                craftCostG = (not suppressCraftFloor) and effCraftG or 0,
                 craftNetProfitG = craft and craft.netProfitG or nil,
                 craftArbPct = craft and craft.roiPct or nil,
+                _craftDefenseResolved = true,
+                _craftDefenseEcon = econKey,
+                isCrafted = bcd.isCrafted,
+                craftMoatTier = bcd.moatTier,
+                craftMoatMask = bcd.moatMask,
+                craftMoatLabel = bcd.moatLabel,
+                craftIsLevelingRisk = bcd.isLvl,
+                normCraftCostG = bcd.normCraftG,
+                craftElasticCeilG = bcd.elasticCeilG,
+                craftHasHighWick = bcd.hasHighWick,
+                craftHasLowWick = bcd.hasLowWick,
+                craftHasThinMajor = bcd.hasThinMajor,
+                craftHasCrashReagent = bcd.hasCrashReagent,
+                craftSingleRec = bcd.singleRec,
+                _preBelowMatSpotC = spotCForSec,
+                _preBelowMatVerified = (bcd.belowMatVerified == true),
+                _preBelowMatReason = bcd.belowMatReason,
             }
 
             local ob = (gfm and type(gfm.buildOrderBook) == "function")
@@ -5942,6 +6315,13 @@ function H.runBuyPipeline(ctx)
                         secLite.minAskPx = spotG
                         secLite.lastPrice = spotG
                         secLite.vsMarketPct = vs7dPct
+                        spotCForSec = floor(spotG * 10000.0 + 0.5)
+                        bcd = H.evalCraftDefense(
+                            H._buyCd, id, spotCForSec, econKey,
+                            c.numAuctions, ahCut, c.estDailySold, floor(vendorSellG * 10000.0 + 0.5), true)
+                        secLite._preBelowMatSpotC = spotCForSec
+                        secLite._preBelowMatVerified = (bcd.belowMatVerified == true)
+                        secLite._preBelowMatReason = bcd.belowMatReason
                         if gfm and type(gfm.buildEconomicGuard) == "function" then
                             guard = gfm.buildEconomicGuard(secLite, ob, econKey)
                         end
@@ -5954,23 +6334,23 @@ function H.runBuyPipeline(ctx)
                 end
             end
 
-            -- Dynamic FEE TRAP guard across ALL guard.flags (prevents multi-flag bypass!)
+            -- Dynamic FEE TRAP guard across ALL guard.flags (strictly 6-gate BUY <MAT; zero -5.5% bypass!)
             local belowNetQty = (ob and H.safeNum(ob.belowNetProfitQty, 0)) or 0
+            local verifiedBelowMat = (not craftIsCooldown) and (not suppressCraftFloor) and (bcd.belowMatVerified == true)
             if (not reject) and (guard.isFeeTrap == true or H.hasGuardFlag(guard, "FEE TRAP")) then
-                local savedByFloor = (guard.atVendorFloor == true)
-                    or (guard.belowCraftPct ~= nil and guard.belowCraftPct <= -5.5)
+                local savedByFloor = (guard.atVendorFloor == true) or verifiedBelowMat
                 if not savedByFloor then
                     reject = true
                 end
             end
 
             local craftPts = 0.0
-            if (not reject) and (not craftIsCooldown) and (not suppressCraftFloor)
-                and guard.belowCraftPct ~= nil and guard.belowCraftPct <= -5.5 and vs7dPct <= 5.0 then
-                craftPts = H.clamp(abs(guard.belowCraftPct) * 0.45, 0.0, 16.0)
+            if (not reject) and verifiedBelowMat and vs7dPct <= 5.0 then
+                local bmPct = bcd.belowMatDiscPct or abs(guard.belowCraftPct or 20.0)
+                craftPts = H.clamp(abs(bmPct) * 0.45, 0.0, 16.0)
             end
 
-            -- Hard reject crashing 7D trend / day-0 crash unless vendor or non-CD craft floor
+            -- Hard reject crashing 7D trend / day-0 crash unless vendor floor or 6-gate verified BUY <MAT (already excludes reagent crash)
             if (not reject)
                 and ((c.trend7dPct ~= nil and c.trend7dPct < -10.0) or (c.dayDropPct ~= nil and c.dayDropPct < -20.0))
                 and not (guard.atVendorFloor == true or craftPts > 0) then
@@ -5978,7 +6358,7 @@ function H.runBuyPipeline(ctx)
             end
 
             if not reject then
-                -- Real-depth ascending ask sweep + post-sweep resale ceiling + exact qty-scaled deposit drag
+                -- Real-depth ascending ask sweep + post-sweep resale ceiling capped by elastic craft ceiling + qty-scaled deposit drag
                 local flipEdgeScore = 0.0
                 local effFlipNetG = 0.0
                 local flipRoiPct = 0.0
@@ -5987,7 +6367,8 @@ function H.runBuyPipeline(ctx)
                 local isFlipTrunc = false
                 local ask1Qty = (ob and ob.asks and ob.asks[1] and ob.asks[1].qty) or 0
                 if hasRealDepth and belowNetQty >= 3 and ask1Qty >= 2
-                    and (not guard.resetFeeTrap)
+                    and (not guard.resetFeeTrap) and (not bcd.isLvl)
+                    and (not bcd.elasticCeilG or spotG < bcd.elasticCeilG)
                     and ob and type(ob.asks) == "table" and #ob.asks >= 1 then
                     absQty = min(belowNetQty, max(3, floor(c.estDailySold * 1.0)))
                     local rem = absQty
@@ -5998,6 +6379,10 @@ function H.runBuyPipeline(ctx)
                         local a = asks[ti]
                         local tq = max(0, floor((a.qty or 0) + 0.5))
                         local tpx = a.rawPx or a.px or spotG
+                        if bcd.elasticCeilG and bcd.elasticCeilG > 0 and tpx >= bcd.elasticCeilG then
+                            nextAskPx = tpx
+                            break
+                        end
                         if rem > 0 and tq > 0 then
                             if tq > rem then
                                 sweptCost = sweptCost + rem * tpx
@@ -6022,6 +6407,9 @@ function H.runBuyPipeline(ctx)
                         absQty = boughtQty
                         flipCostG = sweptCost
                         local resaleCeil = (nextAskPx and nextAskPx > 0) and min(mkt7dG, nextAskPx) or mkt7dG
+                        if bcd.elasticCeilG and bcd.elasticCeilG > 0 then
+                            resaleCeil = min(resaleCeil, bcd.elasticCeilG)
+                        end
                         local rawFlipNet = (absQty * (resaleCeil * ahNet)) - flipCostG
                         local depG = H.calcFlipDepositG(vendorSellG, absQty, isNeutral)
                         effFlipNetG = max(0.0, rawFlipNet - (depG * 0.5))
@@ -6073,15 +6461,16 @@ function H.runBuyPipeline(ctx)
                     H.roundClean(trendTechScore + valueEdgeScore + liquidityScore + catalystScore - capPenalty, 1),
                     0.0, 100.0)
 
-                -- Mandatory Buy Gate: at least one genuine edge required
-                local hasFlipEdge = (flipEdgeScore > 0 and effFlipNetG >= 1.0 and flipRoiPct >= 6.0 and belowNetQty >= 3)
-                local hasCraftEdge = (craftPts > 0)
+                -- Mandatory Buy Gate: at least one genuine edge required (elastic craft ceiling enforced on FLIP/CATALYST/TECH/DIP)
+                local elasticBuyOk = (not bcd.isLvl) and (not bcd.elasticCeilG or spotG < bcd.elasticCeilG)
+                local hasFlipEdge = (flipEdgeScore > 0 and effFlipNetG >= 1.0 and flipRoiPct >= 6.0 and belowNetQty >= 3 and elasticBuyOk)
+                local hasCraftEdge = (craftPts > 0 and verifiedBelowMat)
                 local hasVendorEdge = (guard.atVendorFloor == true)
-                local hasCatalystEdge = (cat and cat.catalystBias ~= "NONE" and vs7dPct <= 5.0
+                local hasCatalystEdge = (elasticBuyOk and cat and cat.catalystBias ~= "NONE" and vs7dPct <= 5.0
                     and c.demSup >= ((dataMode == "anchored") and 0.4 or 0.7))
-                local hasTechEdge = ((techVerdict == "STRONG BUY" or techVerdict == "BUY")
+                local hasTechEdge = (elasticBuyOk and (techVerdict == "STRONG BUY" or techVerdict == "BUY")
                     and vs7dPct <= 5.0 and (tech1H.oscRsi == nil or tech1H.oscRsi < 70))
-                local hasDipEdge = (dataMode == "anchored" and vs7dPct <= (beDiscPct - 0.74) and c.demSup >= 0.4)
+                local hasDipEdge = (elasticBuyOk and dataMode == "anchored" and vs7dPct <= (beDiscPct - 0.74) and c.demSup >= 0.4)
 
                 if hasFlipEdge or hasCraftEdge or hasVendorEdge or hasCatalystEdge or hasTechEdge or hasDipEdge then
                     local edgeKind, edgeText, edgeTone, edgeRank
@@ -6095,7 +6484,7 @@ function H.runBuyPipeline(ctx)
                         edgeKind = "CRAFT"
                         edgeTone = "craft"
                         edgeRank = 5
-                        edgeText = format("< MATS %.0f%%", abs(guard.belowCraftPct))
+                        edgeText = format("< MATS %.0f%%", abs(guard.belowCraftPct or bcd.belowMatDiscPct or 0))
                     elseif hasCatalystEdge then
                         edgeKind = "CATALYST"
                         edgeTone = "catalyst"
@@ -6164,13 +6553,23 @@ function H.runBuyPipeline(ctx)
                         flipResetCostG = hasFlipEdge and H.roundClean(flipCostG, 2) or 0.0,
                         isResetTruncated = hasFlipEdge and isFlipTrunc or false,
                         belowNetProfitQty = belowNetQty,
-                        craftCostG = (craftCostG > 0) and H.roundPrice(craftCostG) or nil,
+                        craftCostG = (effCraftG > 0) and H.roundPrice(effCraftG) or nil,
                         craftRawCostG = (craftCostG > 0) and craftCostG or nil,
+                        normCraftCostG = (bcd.normCraftG and bcd.normCraftG > 0) and H.roundPrice(bcd.normCraftG) or nil,
                         craftRecipeName = (craft and craft.recipeName) or nil,
                         craftNetProfitG = (craft and craft.netProfitG ~= nil) and H.roundClean(craft.netProfitG, 2) or nil,
                         craftArbPct = (craft and craft.roiPct ~= nil) and H.roundClean(craft.roiPct, 1) or nil,
                         craftIsCooldown = craftIsCooldown,
-                        belowCraftPct = guard.belowCraftPct,
+                        belowCraftPct = guard.belowCraftPct or (verifiedBelowMat and bcd.belowMatDiscPct and H.roundClean(-abs(bcd.belowMatDiscPct), 1) or nil),
+                        isCrafted = bcd.isCrafted,
+                        moatTier = bcd.moatTier,
+                        moatMask = bcd.moatMask,
+                        moatLabel = bcd.moatLabel,
+                        isLevelingRisk = bcd.isLvl,
+                        belowMatVerified = verifiedBelowMat,
+                        belowMatReason = bcd.belowMatReason,
+                        craftElasticCeilG = (bcd.elasticCeilG and bcd.elasticCeilG > 0) and H.roundPrice(bcd.elasticCeilG) or nil,
+                        riskCode = bcd.isLvl and "LVL_DUMP" or ((bcd.isCrafted and bcd.elasticCeilG and spotG >= bcd.elasticCeilG) and "FEEDER" or nil),
                         isDownWick = isDownWick,
                         vendorSellG = vendorSellG,
                         vendorCapG = c.vendorCapG,
@@ -6841,6 +7240,10 @@ function H.runSellPipeline(ctx)
             local craftArbPct = (craft and not craftIsCooldown and H.safeNum(craft.roiPct, nil)) or nil
             local suppressCraftFloor = H.shouldSuppressCraftFloor(p.cls, name, spotG, craftCostG)
 
+            local sellHasRec = (type(ns.RECIPES_BY_OUTPUT) == "table" and ns.RECIPES_BY_OUTPUT[id] ~= nil)
+            local scd = (sellHasRec and not craftIsCooldown)
+                and H.evalCraftDefense(H._buyCd, id, floor(spotG * 10000.0 + 0.5), econKey, nil, ahCut, nil, floor((p.vendorSellG or 0) * 10000.0 + 0.5), false)
+                or nil
             local secLite = {
                 itemID = id,
                 sym = sym,
@@ -6862,6 +7265,20 @@ function H.runSellPipeline(ctx)
                 craftCostG = (not suppressCraftFloor) and craftCostG or 0,
                 craftNetProfitG = (craft and not craftIsCooldown) and craft.netProfitG or nil,
                 craftArbPct = craftArbPct,
+                _craftDefenseResolved = true,
+                _craftDefenseEcon = econKey,
+                isCrafted = craftIsCooldown or (scd ~= nil and scd.isCrafted == true),
+                craftMoatTier = craftIsCooldown and 3 or (scd and scd.moatTier or nil),
+                craftMoatMask = craftIsCooldown and 512 or (scd and scd.moatMask or 0),
+                craftMoatLabel = craftIsCooldown and "M3 CAP" or (scd and scd.moatLabel or nil),
+                craftIsLevelingRisk = (not craftIsCooldown) and (scd ~= nil and scd.isLvl == true) or false,
+                normCraftCostG = (not craftIsCooldown) and (scd and scd.normCraftG) or nil,
+                craftElasticCeilG = (not craftIsCooldown) and (scd and scd.elasticCeilG) or nil,
+                craftHasHighWick = (scd ~= nil and scd.hasHighWick == true),
+                craftHasLowWick = (scd ~= nil and scd.hasLowWick == true),
+                craftHasThinMajor = (scd ~= nil and scd.hasThinMajor == true),
+                craftHasCrashReagent = (scd ~= nil and scd.hasCrashReagent == true),
+                craftSingleRec = scd and scd.singleRec or nil,
             }
 
             local guard = (gfm and type(gfm.buildEconomicGuard) == "function") and gfm.buildEconomicGuard(secLite, nil, econKey)
@@ -6926,16 +7343,23 @@ function H.runSellPipeline(ctx)
                 elseif isDirectOrFlagshipCons and effVs7d >= 10.0 then
                     catalystScore = 10.0
                 elseif isDirectOrFlagshipCons and (not isAgeWarn72)
-                    and (effVs7d <= -3.0 or (guard.belowCraftPct ~= nil and effVs7d <= 0.0)) then
+                    and (effVs7d <= -3.0 or ((not guard.craftHasHighWick) and (not guard.craftHasThinMajor) and guard.belowCraftPct ~= nil and effVs7d <= 0.0)) then
                     catalystHold = true
                     catalystScore = -28.0
                 elseif cat.matchKind == "SECTOR" and effVs7d <= -3.0 then
                     catalystScore = -6.0
                 end
             end
+            local sellBelowCraftPct = guard.belowCraftPct
+            if sellBelowCraftPct == nil and (not craftIsCooldown) and (not suppressCraftFloor)
+                and (not guard.craftHasHighWick) and (not guard.craftHasThinMajor) and (not guard.craftHasCrashReagent)
+                and guard.rawBelowCraftPct ~= nil and guard.rawBelowCraftPct <= -5.0 then
+                sellBelowCraftPct = guard.rawBelowCraftPct
+            end
             if (not isAtCap) and (not isBearDump) and (not catalystHold) and (not isAgeWarn72)
                 and not (cat and cat.isLive == true)
-                and guard.belowCraftPct ~= nil and guard.belowCraftPct <= -5.0 and effVs7d <= -3.0 then
+                and (not guard.craftHasHighWick) and (not guard.craftHasThinMajor) and (not guard.craftHasCrashReagent)
+                and sellBelowCraftPct ~= nil and sellBelowCraftPct <= -5.0 and effVs7d <= -3.0 then
                 craftFloorHold = true
                 catalystScore = max(-28.0, catalystScore - 18.0)
             end
@@ -7188,6 +7612,8 @@ function M.Invalidate()
     SELL_CACHE.key = nil
     SELL_CACHE.sellRows = nil
     SELL_CACHE.sellMeta = nil
+    H._cdMemo = {}
+    H._cdMemoSig = nil
     H._r4CacheEpoch = (H._r4CacheEpoch or 0) + 1
     if type(H.SENT_STATE) == "table" then
         H.SENT_STATE.propKey = nil

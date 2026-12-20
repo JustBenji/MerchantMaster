@@ -3830,15 +3830,66 @@ function H.renderOrderBookCard(view, snap)
         end
     end
     local minFullEstG = (isTruncated and unseenQty > 0 and maxAskPx > 0) and (rst + unseenQty * maxAskPx) or nil
+    local BS = ns.BadgeSpec
+    local eg = snap and snap.verdictCtx and (snap.verdictCtx.economicGuard or snap.verdictCtx.econGuard) or nil
+    local rawCraftResetG = tonumber(ob.normCraftCostG) or 0
+    if rawCraftResetG <= 0 and eg then rawCraftResetG = tonumber(eg.normCraftCostG) or 0 end
+    if rawCraftResetG <= 0 and sec and not sec.craftIsCooldown then rawCraftResetG = tonumber(sec.normCraftCostG) or 0 end
+    if rawCraftResetG <= 0 then
+        rawCraftResetG = tonumber(ob.craftCostG) or 0
+        if rawCraftResetG <= 0 and ob.craftCostG == nil and sec and not sec.craftIsCooldown then
+            rawCraftResetG = tonumber(sec.craftCostG) or 0
+        end
+    end
+    local craftCeilG = tonumber(ob.craftElasticCeilG) or tonumber(ob.elasticCeilG) or tonumber(ob.resetElasticCeilG) or tonumber(ob.craftCeilG) or 0
+    if craftCeilG <= 0 and eg then craftCeilG = tonumber(eg.craftElasticCeilG) or 0 end
+    if craftCeilG <= 0 and sec and not sec.craftIsCooldown then craftCeilG = tonumber(sec.craftElasticCeilG) or 0 end
+    if craftCeilG <= 0 then craftCeilG = rawCraftResetG end
+    local isCraftTrap = (ob.resetCraftTrap == true) or (ob.craftFeederTrap == true) or (eg and eg.resetCraftTrap == true)
+    local isLvlDump = (ob.craftIsLevelingRisk == true) or (ob.isLevelingDump == true) or (ob.isLvlDump == true)
+        or (eg and eg.isLevelingDump == true) or (sec and sec.craftIsLevelingRisk == true and not sec.craftIsCooldown)
+        or (ob.riskCode == "LEVELING_DUMP") or (ob.riskCode == "LVL_DUMP")
+    local isBelowMat = (ob.belowMatVerified == true) or (ob.isBelowMat == true) or (eg and eg.belowMatVerified == true)
+    local moatTier = (ob.moatTier ~= nil and ob.moatTier) or (ob.craftMoatTier ~= nil and ob.craftMoatTier)
+        or (sec and ((sec.craftMoatTier ~= nil and sec.craftMoatTier) or sec.moatTier))
+        or (eg and eg.craftMoatTier) or nil
+    local moatMask = ob.moatMask or ob.craftMoatMask or (sec and sec.craftMoatMask) or nil
+    local moatDesc = (BS and moatTier ~= nil) and BS.GetMoat(moatTier, moatMask) or nil
+    local trapDesc = (BS and isCraftTrap) and BS.GetRisk(isLvlDump and "LVL_DUMP" or "FEEDER") or nil
+    local trapLbl = (trapDesc and trapDesc.text) or (isLvlDump and "LVL DUMP" or "FEEDER")
+    local trapPal = (BS and isCraftTrap) and BS.GetPalette((trapDesc and trapDesc.tone) or "danger", false) or nil
+    local trapHex = (trapPal and trapPal.hex) or C.HEX.gold
+    local buyMatDesc = (BS and isBelowMat) and BS.GetAction("BUY_MAT") or nil
+    local buyMatLbl = (buyMatDesc and buyMatDesc.text) or "BUY <MAT"
+    local baitDesc = (BS and ob.isBaitAsk1 == true) and BS.GetRisk("BAIT_1") or nil
+    local wickUpDesc = (BS and ob.isWickUp == true) and BS.GetRisk("WICK_UP") or nil
+
     if view._depthPane._lblBbo then
         if nAsks > 0 then
-            if rst > 0 then
+            if isCraftTrap then
+                if craftCeilG > 0 then
+                    view._depthPane._lblBbo:SetText(format("|cff%sCRAFT COST CEIL: %s [%s]|r", trapHex, H.fmtResetGold(craftCeilG), trapLbl))
+                else
+                    view._depthPane._lblBbo:SetText(format("|cff%sCRAFT COST TRAP [%s]|r", trapHex, trapLbl))
+                end
+            elseif rst > 0 then
                 local rHex = resetUnprof and C.HEX.gold or C.HEX.cyan
+                local extraTag = ""
+                if isBelowMat then
+                    local bmPal = BS and BS.GetPalette("buymat", false)
+                    extraTag = format(" |cff%s[%s]|r", (bmPal and bmPal.hex) or C.HEX.cyan, buyMatLbl)
+                elseif baitDesc then
+                    local wPal = BS and BS.GetPalette(baitDesc.tone, false)
+                    extraTag = format(" |cff%s%s|r", (wPal and wPal.hex) or C.HEX.gold, baitDesc.bracket)
+                elseif wickUpDesc then
+                    local wPal = BS and BS.GetPalette(wickUpDesc.tone, false)
+                    extraTag = format(" |cff%s%s|r", (wPal and wPal.hex) or C.HEX.gold, wickUpDesc.bracket)
+                end
                 if isTruncated then
                     local clrStr = (rst >= 1000) and format(">%sg+", H.fmtInt(floor(rst + 0.5))) or H.fmtResetGold(rst)
-                    view._depthPane._lblBbo:SetText(format("|cff%sCLEAR TOP %d: %s|r", rHex, nAsks, clrStr))
+                    view._depthPane._lblBbo:SetText(format("|cff%sCLEAR TOP %d: %s|r%s", rHex, nAsks, clrStr, extraTag))
                 else
-                    view._depthPane._lblBbo:SetText(format("|cff%sRESET TO 7D: %s|r", rHex, H.fmtResetGold(rst)))
+                    view._depthPane._lblBbo:SetText(format("|cff%sRESET TO 7D: %s|r%s", rHex, H.fmtResetGold(rst), extraTag))
                 end
             else
                 view._depthPane._lblBbo:SetText("AH ASK CURVE")
@@ -3849,19 +3900,32 @@ function H.renderOrderBookCard(view, snap)
     end
     if view._obDepthBox then
         view._obDepthBox._tipTitle = "AH Ask Supply Curve & Reset Cost"
+        local craftNote = ""
+        if isCraftTrap then
+            local mStr = moatDesc and (" [" .. moatDesc.text .. "]") or ""
+            local cStr = craftCeilG > 0 and (" " .. H.fmtResetGold(craftCeilG)) or ""
+            local tTip = (trapDesc and trapDesc.tip ~= "" and (" " .. trapDesc.tip)) or " Sweeping above CRAFT COST feeds rival crafters."
+            craftNote = format(" CRAFT COST ceiling%s:%s.%s", mStr, cStr, tTip)
+        elseif isBelowMat and rawCraftResetG > 0 then
+            craftNote = format(" [%s] Spot sits below normalized CRAFT COST (%s).", buyMatLbl, H.fmtResetGold(rawCraftResetG))
+        elseif moatDesc and craftCeilG > 0 then
+            craftNote = format(" CRAFT COST (%s): %s.", moatDesc.text, H.fmtResetGold(craftCeilG))
+        end
         if isTruncated and unseenQty > 0 then
             view._obDepthBox._tipBody = format(
-                "Partial snapshot: clearing the visible top %d tiers (%s units up to %s) costs %s. +%s unseen units sit above %s (full clear floor >%sg+).%s",
+                "Partial snapshot: clearing the visible top %d tiers (%s units up to %s) costs %s. +%s unseen units sit above %s (full clear floor >%sg+).%s%s",
                 nAsks, H.fmtInt(totalAskQty), H.fmtTickerGold(maxAskPx), H.fmtResetGold(rst),
                 H.fmtInt(unseenQty), H.fmtTickerGold(maxAskPx), H.fmtInt(floor((minFullEstG or rst) + 0.5)),
-                resetUnprof and format(" Amber warning: clearing visible tiers does NOT profit at 7D Avg after the %d%% AH cut!", cutPct) or ""
+                resetUnprof and format(" Amber warning: clearing visible tiers does NOT profit at 7D Avg after the %d%% AH cut!", cutPct) or "",
+                craftNote
             )
         else
             view._obDepthBox._tipBody = format(
-                "Cumulative ask units from cheapest Ask #1 across price tiers. Reset to 7D Avg: %s (%s units).%s%s",
+                "Cumulative ask units from cheapest Ask #1 across price tiers. Reset to 7D Avg: %s (%s units).%s%s%s",
                 H.fmtResetGold(rst), H.fmtInt(belowQty),
                 resetUnprof and format(" Amber warning: sweeping to 7D Avg does NOT profit after the %d%% AH cut!", cutPct) or "",
-                flipRst > 0 and format(" Net-profitable flip reset (<=%d%% 7D Avg): %s.", netPct, H.fmtResetGold(flipRst)) or ""
+                flipRst > 0 and format(" Net-profitable flip reset (<=%d%% 7D Avg): %s.", netPct, H.fmtResetGold(flipRst)) or "",
+                craftNote
             )
         end
     end
@@ -3917,7 +3981,11 @@ function H.renderOrderBookCard(view, snap)
                     isFlipProf = (rawLvPx <= mkt7d * ahNet + 1e-6)
                 end
             end
-            local isFeeDead = isBelowMkt and (not isFlipProf)
+            local isAboveCraftCeil = isCraftTrap and (craftCeilG > 0) and (rawLvPx > craftCeilG + 1e-6)
+            if isAboveCraftCeil then
+                isFlipProf = false
+            end
+            local isFeeDead = (not isAboveCraftCeil) and isBelowMkt and (not isFlipProf)
 
             local cCum = isFlipProf and C.COL.obBelowCum or (isFeeDead and C.COL.obFeeCum or C.COL.obAskCum)
             local cQty = isFlipProf and C.COL.obBelowQty or (isFeeDead and C.COL.obFeeQty or C.COL.obAskQty)
@@ -3959,7 +4027,14 @@ function H.renderOrderBookCard(view, snap)
             r._qty:SetText(H.fmtInt(qty))
             r._cum:SetText(H.fmtInt(cum))
             r._not:SetText(H.fmtResetGold(cumNot))
-            local tierStatus = isFlipProf and "Flip-profitable below 7D net" or (isFeeDead and "Below 7D raw (fee-dead)" or "Above 7D market")
+            local tierStatus
+            if isAboveCraftCeil then
+                tierStatus = format("[%s] Above CRAFT COST ceiling (%s) -- feeds crafters", trapLbl, H.fmtTickerGold(craftCeilG))
+            elseif isBelowMat and rawCraftResetG > 0 and rawLvPx <= rawCraftResetG * 0.80 + 1e-6 then
+                tierStatus = format("[%s] Below normalized CRAFT COST (%s)", buyMatLbl, H.fmtTickerGold(rawCraftResetG))
+            else
+                tierStatus = isFlipProf and "Flip-profitable below 7D net" or (isFeeDead and "Below 7D raw (fee-dead)" or "Above 7D market")
+            end
             r._tipTitle = format("Ask Tier #%d - %s", i, H.fmtTickerGold(px))
             r._tipBody = format("Tier Qty: %s | Cumulative: %s | Reset Cost: %s | %s",
                 H.fmtInt(qty), H.fmtInt(cum), H.fmtResetGold(cumNot), tierStatus)

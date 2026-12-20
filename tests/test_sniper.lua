@@ -2337,6 +2337,7 @@ do
 	SE.ClearDEDeals()
 	SE.PruneBrowseCache("Forever-EU")
 	SE.SetOption("deMinProfitCopper", 100)
+	SE.SetOption("deMinRoiPct", 0)
 	SE.SetOption("deUseArcaneSalvager", false)
 	SE.SetOption("deQualityFilter", "all")
 
@@ -2586,6 +2587,7 @@ do
 
 	UIS.Hide()
 	SE.ClearDEDeals()
+	SE.SetOption("deMinRoiPct", 10)
 	SE.PruneBrowseCache("Forever-EU")
 	mockItemInfo[59001] = nil
 	mockItemInfo[59002] = nil
@@ -3471,6 +3473,7 @@ do
 	SE.SetOption("deApplyAHCut", true)
 	SE.SetOption("deUseArcaneSalvager", true)
 	SE.SetOption("deMinProfitCopper", 100)
+	SE.SetOption("deMinRoiPct", 0)
 	-- Price = 9000: profitable under 5% cut (net 9500), UNPROFITABLE under 15% Neutral cut (net 8500)!
 	SE.IngestBrowseBatch({
 		{ itemID = 58001, itemKey = { itemID = 58001, itemLevel = 55 }, minPrice = 9000, totalQuantity = 1, quality = 3, isCommodity = false },
@@ -3494,6 +3497,7 @@ do
 	ns.HasDEObservations = origHasObs
 	SE.ClearDEDeals()
 	SE.SetOption("deUseArcaneSalvager", false)
+	SE.SetOption("deMinRoiPct", 10)
 
 	-- AH-039a1: applyVendorCommodityTiers stops at unitPrice > vendorSell - minProfit
 	SE.OnEvent("AUCTION_HOUSE_SHOW")

@@ -533,9 +533,9 @@ do
 	ns.IsLocalSnapshotSuppressed = function() return mockSuppressed end
 	if ns.Pricing then
 		ns.Pricing.GetItemSnapshotVelocity = function(id)
-			-- Case F (#13423, numMade=2): estDailySold=120 -> 120*0.15/24*8 = 6.0 -> ceil(6/2)*2 = 6
+			-- Case F (#13423 M0 trainer, 6% share, numMade=2): estDailySold=120 -> 120*0.06/24*8 = 2.4 -> ceil(2.4/2)*2 = 4
 			if id == 13423 then return { estDailySold = 120, obsHours = 24 } end
-			-- Case G (#3829): obsHours=2 -> must use Day-1 realm velocity immediately!
+			-- Case G (#3829 M0 open vendor recipe, 6% share, numMade=1): estDailySold=200, obsHours=2 -> 200*0.06/24*8 = 4.0 -> 4
 			if id == 3829  then return { estDailySold = 200, obsHours = 2 } end
 			return nil
 		end
@@ -582,14 +582,15 @@ do
 			tostring(rE.dailyRate), tostring(rE.sugDir), tostring(rE.suggestedTarget)))
 
 	local rF = snap.byItemID[13423]
-	check(rF.sugDir == "realm" and rF.suggestedTarget == 6 and (rF.suggestedTarget % 2 == 0),
-		string.format("Case F 0 personal sales uses realm velocity aligned to numMade=2 (dir=%s sug=%s)",
-			tostring(rF.sugDir), tostring(rF.suggestedTarget)))
+	check(rF.sugDir == "realm" and rF.suggestedTarget == 4 and (rF.suggestedTarget % 2 == 0)
+		and type(rF.sugReason) == "string" and rF.sugReason:find("6%% share", 1, false) ~= nil,
+		string.format("Case F 0 personal sales uses M0 6%% realm velocity aligned to numMade=2 (dir=%s sug=%s reason=%s)",
+			tostring(rF.sugDir), tostring(rF.suggestedTarget), tostring(rF.sugReason)))
 
 	local rG = snap.byItemID[3829]
-	check(rG.sugDir == "realm" and rG.suggestedTarget == 10
-		and type(rG.sugReason) == "string" and rG.sugReason:find("Day 1, 2h tracked", 1, true) ~= nil,
-		string.format("Case G uses obsHours=2 Day-1 velocity immediately (dir=%s sug=%s reason=%s)",
+	check(rG.sugDir == "realm" and rG.suggestedTarget == 4
+		and type(rG.sugReason) == "string" and rG.sugReason:find("Day 1, 2h tracked, 6% share", 1, true) ~= nil,
+		string.format("Case G uses obsHours=2 Day-1 M0 6%% velocity immediately (dir=%s sug=%s reason=%s)",
 			tostring(rG.sugDir), tostring(rG.suggestedTarget), tostring(rG.sugReason)))
 
 	-- Verify IsLocalSnapshotSuppressed() disables realm velocity fallback cleanly
@@ -606,7 +607,7 @@ do
 	check(appliedOne == 3 and M.GetStore(econ).items[10561].targetQty == 3,
 		"ApplySuggestedTarget sets #10561 targetQty=3")
 	local changedN = M.ApplyAllSuggestedTargets(econ, { now = FIXED_NOW })
-	check(changedN >= 5 and M.GetStore(econ).items[16006].targetQty == 2 and M.GetStore(econ).items[13423].targetQty == 6,
+	check(changedN >= 4 and M.GetStore(econ).items[16006].targetQty == 2 and M.GetStore(econ).items[13423].targetQty == 4 and M.GetStore(econ).items[3829].targetQty == 4,
 		"ApplyAllSuggestedTargets applies remaining suggested targets cleanly (changed=" .. tostring(changedN) .. ")")
 
 	AModel.Compute = prevCompute
@@ -3418,8 +3419,8 @@ do
 		check(nAdded == 2 and ids[1] == 13423 and ids[2] == 3829,
 			string.format("LIST-035d: SeedStarterRecipes excludes negative-profit Tier 3 (#10561) and picks profitable Tier 2 + unpriced Tier 3 (n=%d ids=%s,%s)",
 				nAdded, tostring(ids[1]), tostring(ids[2])))
-		check(addedRecs[1] and addedRecs[1].id == 13423 and addedRecs[1].targetQty == 10,
-			"LIST-035d: SeedStarterRecipes accepts obsHours==1 velocity for target sizing (expected 10, got " .. tostring(addedRecs[1] and addedRecs[1].targetQty) .. ")")
+		check(addedRecs[1] and addedRecs[1].id == 13423 and addedRecs[1].targetQty == 4,
+			"LIST-035d: SeedStarterRecipes accepts obsHours==1 velocity with M0 6% share target sizing (expected 4, got " .. tostring(addedRecs[1] and addedRecs[1].targetQty) .. ")")
 		resetState(seedEcon2)
 	end
 

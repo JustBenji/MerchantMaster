@@ -4593,7 +4593,6 @@ do local _ = (function()
 				MerchantMasterDB.knownRecipesOnly = false
 			end
 			if mmApp.ui.knownRecipesCheck then mmApp.ui.knownRecipesCheck:SetChecked(false) end
-			if mmApp.ui.scopeSeg then mmApp.ui.scopeSeg:SetActive("all", true) end
 			if recFilterBtn and recFilterBtn.SetText then
 				recFilterBtn:SetText(findOptLabel(RECIPE_FILTER_OPTIONS, db.recipeFilter or "trainer_vendor"))
 			end
@@ -4634,7 +4633,6 @@ do local _ = (function()
 		useOwnedChk:SetChecked(false)
 		useDEChk:SetChecked(false)
 		if mmApp.ui.knownRecipesCheck then mmApp.ui.knownRecipesCheck:SetChecked(false) end
-		if mmApp.ui.scopeSeg then mmApp.ui.scopeSeg:SetActive("all", true) end
 		papp.activeBracket = "all"
 		if papp._paintPillState then
 			for _, button in ipairs(papp.ui.bracketPills) do

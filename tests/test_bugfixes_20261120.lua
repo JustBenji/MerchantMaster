@@ -451,24 +451,24 @@ end
 	check(okOwn and type(ownRes) == "number", "H-CORE-28: GetOwnedCountByID survives scalar/secret inTransitMail.items")
 	_G.MerchantMasterLedgerDB = origLedgerDB
 
-	-- H-LIST-22: statusCapsule never overlaps scopeSeg at 1320px/1280px/960px
+	-- H-LIST-22: scopeSeg/charScopeSeg removed and statusCapsule clamps cleanly at narrow toolbar widths
 	if app.ui.toolbar and app.ui._updateStatusCapsuleWidth then
 		local prevSkin = ns.Theme and ns.Theme.GetSkin and ns.Theme.GetSkin() or "standard"
 		if ns.Theme and ns.Theme.SetSkin then ns.Theme.SetSkin("standard") end
 		local prevTab = app.activeTab
 		if app.setTab then app.setTab("crates") end
-		if app.ui.scopeSeg and app.ui.scopeSeg.frame then app.ui.scopeSeg.frame:Show() end
+		check(app.ui.scopeSeg == nil and app.ui.charScopeSeg == nil,
+			"H-LIST-22: top-left scopeSeg and charScopeSeg are removed cleanly")
 		local prevTbW = app.ui.toolbar:GetWidth()
 		app.ui.toolbar:SetWidth(724)
 		local w724 = app.ui._updateStatusCapsuleWidth("Normal - Horde", "AH Ready")
-		check(w724 <= (724 - 486), "H-LIST-22: statusCapsule <= 238px at tbW=724 (got " .. tostring(w724) .. ")")
+		check(w724 <= (724 - 240), "H-LIST-22: statusCapsule fits within tbW=724 (got " .. tostring(w724) .. ")")
 		app.ui.toolbar:SetWidth(450)
 		local w450 = app.ui._updateStatusCapsuleWidth("Normal - Horde", "AH Ready")
-		check(not app.ui.scopeSeg.frame:IsShown() and w450 <= (450 - 240),
-			"H-LIST-22: narrow toolbar hides scopeSeg and clamps statusCapsule (got " .. tostring(w450) .. ")")
+		check(w450 <= (450 - 240),
+			"H-LIST-22: narrow toolbar clamps statusCapsule cleanly (got " .. tostring(w450) .. ")")
 		app.ui.toolbar:SetWidth(prevTbW > 200 and prevTbW or 920)
 		app.ui._updateStatusCapsuleWidth("Normal - Horde", "AH Ready")
-		check(app.ui.scopeSeg.frame:IsShown(), "H-LIST-22: widening toolbar restores scopeSeg")
 		if app.setTab and prevTab then app.setTab(prevTab) end
 		if ns.Theme and ns.Theme.SetSkin and prevSkin then ns.Theme.SetSkin(prevSkin) end
 	end
@@ -642,22 +642,22 @@ end)()
 		end
 	end
 
-	-- H-LIST-13: canFitToolbarCharScope accounts for expanded Scan AH refresh button width
-	if app.canFitToolbarCharScope and app.ui.toolbar and app.ui.statusCapsule then
+	-- H-LIST-13: scopeSeg/charScopeSeg removed and statusCapsule accounts for expanded Scan AH refresh button width
+	if app.ui.toolbar and app.ui.statusCapsule and app.ui._updateStatusCapsuleWidth then
 		local prevSkin = ns.Theme and ns.Theme.GetSkin and ns.Theme.GetSkin() or "standard"
 		if ns.Theme and ns.Theme.SetSkin then ns.Theme.SetSkin("standard") end
 		local prevTbW = app.ui.toolbar:GetWidth()
 		local origGetRBW = app.ui.statusCapsule._getRefreshButtonWidth
 		app.ui.toolbar:SetWidth(920)
 		app.ui.statusCapsule._getRefreshButtonWidth = function() return 24 end
-		local fit24 = app.canFitToolbarCharScope()
+		local w24 = app.ui._updateStatusCapsuleWidth("Normal - Horde", "AH Ready")
 		app.ui.statusCapsule._getRefreshButtonWidth = function() return 78 end
-		local fit78 = app.canFitToolbarCharScope()
+		local w78 = app.ui._updateStatusCapsuleWidth("Normal - Horde", "AH Ready")
 		app.ui.statusCapsule._getRefreshButtonWidth = origGetRBW
 		app.ui.toolbar:SetWidth(prevTbW > 200 and prevTbW or 920)
 		if ns.Theme and ns.Theme.SetSkin then ns.Theme.SetSkin(prevSkin) end
-		check(fit24 == true and fit78 == false,
-			"H-LIST-13: canFitToolbarCharScope fits at tbW=920 with rbW=24 and hides with rbW=78")
+		check(app.canFitToolbarCharScope == nil and app.ui.charScopeSeg == nil and w78 > w24,
+			"H-LIST-13: removed charScopeSeg cleanly and statusCapsule widens for rbW=78 vs rbW=24")
 	end
 
 	-- H-LIST-15: UNLOCK_COLS money columns carry currencySection == "table_writs"

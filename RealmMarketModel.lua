@@ -5,17 +5,19 @@ ns.RealmMarketModel = M
 
 local SEGMENTS = {
 	{ key = "all", label = "All Realm" },
-	{ key = "equipment", label = "Equipment" },
-	{ key = "consumables", label = "Consumables" },
-	{ key = "bags", label = "Bags" },
+	{ key = "equipment", label = "Equipment", isCraftedSeg = true },
+	{ key = "consumables", label = "Consumables", isCraftedSeg = true },
+	{ key = "bags", label = "Bags", isCraftedSeg = true },
 	{ key = "herbs", label = "Herbs" },
-	{ key = "ores", label = "Ores & Bars" },
+	{ key = "ores", label = "Ores & Bars", isMixedCraftSeg = true },
 	{ key = "enchanting", label = "Enchanting" },
 }
 
 local SEG_LABELS = {}
+local SEG_META = {}
 for _, seg in ipairs(SEGMENTS) do
 	SEG_LABELS[seg.key] = seg.label
+	SEG_META[seg.key] = seg
 end
 
 local VIEWS = {
@@ -756,10 +758,23 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 			local dayKey = makeUniqueDayKey(seenDayKeys, ts, pIdx)
 			local invIdx, invPctVsNorm, normLots, rawInvIdx = computeScarcity(lots, lLo, lHi, lotsMean)
 
+			local segMetaCur = SEG_META[key]
+			local segCraftFloodRisk = (segMetaCur ~= nil and (segMetaCur.isCraftedSeg == true or segMetaCur.isMixedCraftSeg == true))
 			local zoneKind = nil
+			local ptCraftFlood = false
 			if idx < bLo and lots > lHi and lHi > 0 then
 				zoneKind = "buy"
-				zones[#zones + 1] = { index = pIdx, ts = ts, key = dayKey, label = lbl, value = idx, kind = "buy", size = 7 }
+				ptCraftFlood = segCraftFloodRisk
+				zones[#zones + 1] = {
+					index = pIdx,
+					ts = ts,
+					key = dayKey,
+					label = lbl,
+					value = idx,
+					kind = "buy",
+					size = 7,
+					craftFloodWarning = segCraftFloodRisk,
+				}
 			elseif idx > bHi and lHi > 0 and ((lLo > 0 and lots < lLo) or (lLo == 0 and lots <= 1)) then
 				zoneKind = "sell"
 				zones[#zones + 1] = { index = pIdx, ts = ts, key = dayKey, label = lbl, value = idx, kind = "sell", size = 7 }
@@ -790,6 +805,7 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 				invPctVsNorm = invPctVsNorm,
 				normLots = normLots,
 				zone = zoneKind,
+				craftFloodWarning = ptCraftFlood,
 			}
 			bandUpper[pIdx] = bHi
 			bandLower[pIdx] = bLo
@@ -860,7 +876,10 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 			local pIdx = #points + 1
 			local dayKey = makeUniqueDayKey(seenDayKeys, ts, pIdx)
 			local invIdx, invPctVsNorm, normLots, rawInvIdx = computeScarcity(lots, lLo, lHi, lotsMean)
+			local segMetaCur = SEG_META[key]
+			local segCraftFloodRisk = (segMetaCur ~= nil and (segMetaCur.isCraftedSeg == true or segMetaCur.isMixedCraftSeg == true))
 			local zTs, zLbl = nil, nil
+			local ptCraftFlood = (bestZoneKind == "buy" and segCraftFloodRisk)
 			if bestZoneKind then
 				zTs = finiteNum(tsArr[bestZoneI], ts)
 				zLbl = M.FormatHourLabel(zTs, longSpan, data)
@@ -872,6 +891,7 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 					value = bestZoneIdx,
 					kind = bestZoneKind,
 					size = 7,
+					craftFloodWarning = ptCraftFlood or nil,
 				}
 			end
 			points[pIdx] = {
@@ -903,6 +923,7 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 				zoneTs = zTs,
 				zoneLabel = zLbl,
 				bucketCount = cnt,
+				craftFloodWarning = ptCraftFlood,
 			}
 			bandUpper[pIdx] = bHi
 			bandLower[pIdx] = bLo
@@ -913,6 +934,22 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 
 	local curOut = unpackCur(segData.cur)
 	applyLatestCompatMood(curOut, data, segData, n, compatKappa)
+
+	local segMeta = SEG_META[key]
+	local isCraftedSeg = (segMeta ~= nil and segMeta.isCraftedSeg == true)
+	local isMixedCraftSeg = (segMeta ~= nil and segMeta.isMixedCraftSeg == true)
+	local hasBuyZone = false
+	for zi = 1, #zones do
+		if zones[zi] and zones[zi].kind == "buy" then
+			hasBuyZone = true
+			break
+		end
+	end
+	local sliceCraftFlood = (isCraftedSeg or isMixedCraftSeg)
+		and (hasBuyZone or (curOut ~= nil and type(curOut.mood) == "number" and curOut.mood < -0.20))
+	local sliceBuyCaveat = sliceCraftFlood
+		and "Segment buy zones may reflect rival crafter floods -- verify price vs mat cost before buying finished goods."
+		or nil
 
 	local slice = {
 		hasData = (#points > 0),
@@ -925,6 +962,10 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 		rawPointCount = span,
 		segKey = key,
 		segLabel = SEG_LABELS[key] or "All Realm",
+		isCraftedSeg = isCraftedSeg,
+		isMixedCraftSeg = isMixedCraftSeg,
+		craftFloodWarning = sliceCraftFlood,
+		buyZoneCaveat = sliceBuyCaveat,
 		zoomKey = zKey,
 		cur = curOut,
 		points = points,
@@ -1213,12 +1254,51 @@ function M.GetDeepAnalysisMacroSummary(itemID, econOverride)
 	end
 	local cur = unpackCur(segData.cur)
 	applyLatestCompatMood(cur, data, segData, n)
+	local segMeta = SEG_META[segKey]
+	local isCraftedSeg = (segMeta ~= nil and segMeta.isCraftedSeg == true)
+	local isMixedCraftSeg = (segMeta ~= nil and segMeta.isMixedCraftSeg == true)
+	local itemIsCrafted, itemMoatTier, itemMoatLabel, itemIsLvl = false, nil, nil, false
+	local cd = ns.CraftDefense
+	if itemID and cd and type(cd.GetItemMoatTier) == "function"
+		and not (type(ns.DE_MAT_INFO) == "table" and ns.DE_MAT_INFO[itemID] ~= nil) then
+		local mt = cd.GetItemMoatTier(itemID)
+		if mt ~= nil then
+			local isLvl, lvlReason = false, nil
+			if type(cd.ClassifyLevelingByproduct) == "function" then
+				isLvl, lvlReason = cd.ClassifyLevelingByproduct(itemID, econOverride)
+			end
+			if lvlReason ~= "STRUCTURAL_RAW_UPCYCLE" then
+				itemIsCrafted = true
+				itemMoatTier = mt
+				itemMoatLabel = (cd.MOAT_TIER_LABELS and cd.MOAT_TIER_LABELS[mt]) or ("M" .. tostring(mt))
+				itemIsLvl = (mt < 3) and (isLvl == true)
+					and lvlReason ~= "STRUCTURAL_RAW_UPCYCLE"
+					and lvlReason ~= "STRUCTURAL_XMUTE"
+					and lvlReason ~= "HYBRID_MOAT_OVERRIDE"
+			end
+		end
+	end
+	local moodLow = (type(cur.mood) == "number" and cur.mood < -0.20)
+	local craftFloodWarning = moodLow and ((itemIsCrafted and itemMoatTier ~= nil and itemMoatTier <= 1)
+		or (not itemID and (isCraftedSeg or isMixedCraftSeg))
+		or (itemIsCrafted and (isCraftedSeg or isMixedCraftSeg)))
+	local buyZoneCaveat = craftFloodWarning
+		and "Segment dip may reflect crafter flood -- verify vs mat cost before buying finished goods."
+		or nil
 	return {
 		hasData = true,
 		isFallback = (data.isFallback == true),
 		fallbackToAll = fallbackToAll,
 		segKey = segKey,
 		segLabel = SEG_LABELS[segKey] or "All Realm",
+		isCraftedSeg = isCraftedSeg,
+		isMixedCraftSeg = isMixedCraftSeg,
+		itemIsCrafted = itemIsCrafted,
+		itemMoatTier = itemMoatTier,
+		itemMoatLabel = itemMoatLabel,
+		itemIsLevelingRisk = itemIsLvl,
+		craftFloodWarning = craftFloodWarning,
+		buyZoneCaveat = buyZoneCaveat,
 		idx = cur.idx,
 		pZ7 = cur.pZ7,
 		pZH = cur.pZH,
@@ -1243,7 +1323,7 @@ local GUIDE_SECTIONS = {
 			{
 				badge = "green",
 				term = "Buyer's Market (Good to Buy)",
-				text = "Prices are LOW and the AH is flooded with cheap listings. Best move: buy raw materials and restock bargains. Harder to flip for big profit because sellers are undercutting each other.",
+				text = "Prices are LOW and the AH is flooded with cheap listings. Best move: buy raw materials and restock bargains. On Consumables/Bags/Equipment, Green Dots can mean rival crafters flooded the AH -- check craft cost before buying finished goods.",
 			},
 			{
 				badge = "red",
@@ -1274,7 +1354,7 @@ local GUIDE_SECTIONS = {
 			{
 				badge = "dot_green",
 				term = "Green Dot (Cheap Buy Spot)",
-				text = "Price dropped below the Usual Price Range while AH stock piled way up. Classic bargain window to buy mats cheap.",
+				text = "Price dropped below the Usual Price Range while AH stock piled way up. Classic bargain window to buy mats cheap. On Consumables/Bags/Equipment, Green Dots can mean rival crafters flooded the AH -- check craft cost before buying finished goods.",
 			},
 			{
 				badge = "dot_red",

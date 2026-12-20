@@ -690,14 +690,43 @@ local function normalizeEconOverride(raw)
 	return trimmed
 end
 
-local function getCraftOptContextKey(ec, parentProf, parentProfs, profMap, subMode, overrides, allChars, econOverride)
+local function normalizeLegacyRank(raw, maxRank)
+	if not isSafeVendorNumber(raw) then return nil end
+	local r = math.floor(raw)
+	if r < 0 then r = 0 elseif r > maxRank then r = maxRank end
+	return r
+end
+
+local function getReagentUnitCostWithBarter(rid, econOverride, barteringRank)
+	if barteringRank == nil then
+		return ns.GetReagentUnitCost(rid, econOverride)
+	end
+	local staticV = ns.VENDOR_REAGENTS and ns.VENDOR_REAGENTS[rid] or nil
+	local vendorPrice = (ns.GetVendorBuyPrice and ns.GetVendorBuyPrice(rid, staticV, false, barteringRank)) or nil
+	local ahPrice, ahSource = ns.GetItemMarketPrice(rid, econOverride)
+	if vendorPrice and ahPrice then
+		if vendorPrice <= ahPrice then
+			return vendorPrice, "Vendor", true
+		end
+		return ahPrice, ahSource, false
+	elseif vendorPrice then
+		return vendorPrice, "Vendor", true
+	end
+	return ahPrice, ahSource, false
+end
+
+local function getCraftOptContextKey(ec, parentProf, parentProfs, profMap, subMode, overrides, allChars, econOverride, barteringRank, masterChefRank)
 	local pProfsSig = (parentProfs ~= nil) and serializeMapSig(parentProfs, ec) or ""
 	local ovSig = (overrides ~= nil) and serializeMapSig(overrides, ec) or ""
 	local profSig = serializeMapSig(profMap, ec)
 	local pProfStr = isSafeVendorString(parentProf) and parentProf or ""
 	local modeStr = isSafeVendorString(subMode) and subMode or "smart"
 	local econStr = isSafeVendorString(econOverride) and econOverride:lower() or ""
-	return pProfStr .. "|" .. pProfsSig .. "|" .. modeStr .. "|" .. ovSig .. "|" .. profSig .. "|" .. (allChars and "1" or "0") .. "|" .. econStr
+	local baseKey = pProfStr .. "|" .. pProfsSig .. "|" .. modeStr .. "|" .. ovSig .. "|" .. profSig .. "|" .. (allChars and "1" or "0") .. "|" .. econStr
+	if barteringRank == nil and (masterChefRank == nil or masterChefRank <= 0) then
+		return baseKey
+	end
+	return baseKey .. "|b" .. tostring(barteringRank or "") .. "|m" .. tostring(masterChefRank or "")
 end
 
 local function canAutoSubCraft(craftOpt, mode)
@@ -722,7 +751,7 @@ end
 -- Cycle-safe internal evaluator: tracks whether any descendant hit a visited ancestor (hitCycle)
 -- or the recursion depth limit (hitDepthLimit), plus craftable subtree dependencies (deps) and
 -- relative height (maxSubDepth), so acyclic subtrees can be safely shared across all parents.
-getItemCraftOptionInner = function(itemID, parentProf, parentProfs, profMap, subMode, overrides, allChars, visited, inDepth, ctxBucketOverride, econOverride)
+getItemCraftOptionInner = function(itemID, parentProf, parentProfs, profMap, subMode, overrides, allChars, visited, inDepth, ctxBucketOverride, econOverride, barteringRank, masterChefRank)
 	if not itemID or itemID <= 0 then return nil, false, 0, nil, false end
 	local depth = inDepth + 1
 	if depth > 4 then return nil, false, 0, nil, true end
@@ -734,7 +763,7 @@ getItemCraftOptionInner = function(itemID, parentProf, parentProfs, profMap, sub
 	local ec = ns._evalCache
 	local ctxBucket = ctxBucketOverride
 	if ec and not ctxBucket then
-		local ctxKey = getCraftOptContextKey(ec, parentProf, parentProfs, profMap, subMode, overrides, allChars, econOverride)
+		local ctxKey = getCraftOptContextKey(ec, parentProf, parentProfs, profMap, subMode, overrides, allChars, econOverride, barteringRank, masterChefRank)
 		ctxBucket = ec.craftOpt[ctxKey]
 		if not ctxBucket then
 			ctxBucket = {}
@@ -780,8 +809,12 @@ getItemCraftOptionInner = function(itemID, parentProf, parentProfs, profMap, sub
 	local ownVisited = visited or {}
 	ownVisited[itemID] = true
 
+	local baseMade = (isSafeVendorNumber(rec.numMade) and rec.numMade > 0) and rec.numMade or 1
+	local effMade = (rec.prof == "cooking" and masterChefRank and masterChefRank > 0)
+		and (baseMade * (1 + 0.10 * masterChefRank)) or baseMade
+
 	local unitCost, breakdown, _, _, _, hitCycle, childMaxSubDepth, childDeps, hitDepthLimit =
-		computeSmartCraftCostInner(reagents, rec.numMade or 1, itemID, rec.prof, profMap, subMode, overrides, allChars, ownVisited, depth, econOverride)
+		computeSmartCraftCostInner(reagents, effMade, itemID, rec.prof, profMap, subMode, overrides, allChars, ownVisited, depth, econOverride, barteringRank, masterChefRank)
 
 	ownVisited[itemID] = nil
 
@@ -841,16 +874,18 @@ function ns.GetItemCraftOption(itemID, opts, visited, depth)
 	local overrides = isSafeTable(rawOverrides) and rawOverrides or nil
 	local allChars = (ns.IsAllCharsCraftableActive and ns.IsAllCharsCraftableActive(hasOpts and opts or nil)) and true or false
 	local econOverride = hasOpts and normalizeEconOverride(opts.econOverride or opts.economy or opts.econKey) or nil
-	local result = getItemCraftOptionInner(itemID, parentProf, parentProfs, profMap, subMode, overrides, allChars, visited, depth or 0, nil, econOverride)
+	local barteringRank = hasOpts and normalizeLegacyRank(opts.barteringRank, 2) or nil
+	local masterChefRank = hasOpts and normalizeLegacyRank(opts.masterChefRank, 5) or nil
+	local result = getItemCraftOptionInner(itemID, parentProf, parentProfs, profMap, subMode, overrides, allChars, visited, depth or 0, nil, econOverride, barteringRank, masterChefRank)
 	return result
 end
 
-computeSmartCraftCostInner = function(reagents, numMade, fallbackOutputID, parentProf, profMap, subMode, overrides, allChars, visited, depth, econOverride)
+computeSmartCraftCostInner = function(reagents, numMade, fallbackOutputID, parentProf, profMap, subMode, overrides, allChars, visited, depth, econOverride, barteringRank, masterChefRank)
 	local ec = ns._evalCache
 	local scSubTbl, scKey
 	local ctxKey, childCtxBucket
 	if ec then
-		ctxKey = getCraftOptContextKey(ec, parentProf, nil, profMap, subMode, overrides, allChars, econOverride)
+		ctxKey = getCraftOptContextKey(ec, parentProf, nil, profMap, subMode, overrides, allChars, econOverride, barteringRank, masterChefRank)
 		if (depth == nil or depth == 0) and visited == nil and type(reagents) == "table" then
 			scSubTbl = ec.smartCraft[reagents]
 			if not scSubTbl then
@@ -897,7 +932,7 @@ computeSmartCraftCostInner = function(reagents, numMade, fallbackOutputID, paren
 		for i = 1, #reagents do
 			local pair = reagents[i]
 			local rid, rqty = pair[1], pair[2]
-			local ahUnit, ahSrc, isVendor = ns.GetReagentUnitCost(rid, econOverride)
+			local ahUnit, ahSrc, isVendor = getReagentUnitCostWithBarter(rid, econOverride, barteringRank)
 			local rawAHUnit, rawAHSrc = ns.GetItemMarketPrice(rid, econOverride)
 			local craftOpt = nil
 			if not isVendor and recipesByOutput and recipesByOutput[rid] then
@@ -910,7 +945,7 @@ computeSmartCraftCostInner = function(reagents, numMade, fallbackOutputID, paren
 				end
 				local rCycle, rMaxDepth, rDeps, rDepthLimit
 				craftOpt, rCycle, rMaxDepth, rDeps, rDepthLimit = getItemCraftOptionInner(
-					rid, parentProf, nil, profMap, subMode, overrides, allChars, ownVisited, curDepth, childCtxBucket, econOverride
+					rid, parentProf, nil, profMap, subMode, overrides, allChars, ownVisited, curDepth, childCtxBucket, econOverride, barteringRank, masterChefRank
 				)
 				if rCycle then hitCycle = true end
 				if rDepthLimit then hitDepthLimit = true end
@@ -1011,8 +1046,10 @@ function ns.ComputeSmartCraftCost(reagents, numMade, fallbackOutputID, opts, vis
 	local parentProf = hasOpts and isSafeVendorString(opts.parentProf) and opts.parentProf or nil
 	local allChars = (ns.IsAllCharsCraftableActive and ns.IsAllCharsCraftableActive(hasOpts and opts or nil)) and true or false
 	local econOverride = hasOpts and normalizeEconOverride(opts.econOverride or opts.economy or opts.econKey) or nil
+	local barteringRank = hasOpts and normalizeLegacyRank(opts.barteringRank, 2) or nil
+	local masterChefRank = hasOpts and normalizeLegacyRank(opts.masterChefRank, 5) or nil
 	local smartUnit, breakdown, srcTag, directUnit, usedSubCraft =
-		computeSmartCraftCostInner(reagents, numMade, fallbackOutputID, parentProf, profMap, subMode, overrides, allChars, visited, depth, econOverride)
+		computeSmartCraftCostInner(reagents, numMade, fallbackOutputID, parentProf, profMap, subMode, overrides, allChars, visited, depth, econOverride, barteringRank, masterChefRank)
 	return smartUnit, breakdown, srcTag, directUnit, usedSubCraft
 end
 
@@ -6487,6 +6524,9 @@ local function buildOutlierRowsImpl(opts)
 
 	local econKey = normalizeEconOverride(opts.econOverride or opts.economy or opts.econKey)
 		or (type(ns.ResolveEconKey) == "function" and ns.ResolveEconKey()) or nil
+	local ahNetMult = 1 - ((type(ns.GetDynamicAHCut) == "function" and ns.GetDynamicAHCut(econKey)) or 0.05)
+	local cd = ns.CraftDefense
+	local craftOut = {}
 	for _, cand in pairs(byItemID) do
 		local id = cand.itemID
 		local listed = ns.GetNumListed(id)
@@ -6513,15 +6553,67 @@ local function buildOutlierRowsImpl(opts)
 				or (qualityFilter == "good" and isGood)
 				or (qualityFilter == "bis" and cand.bisInfo and cand.bisInfo.isBiS)
 
+			local moatTier, moatMask = 0, 0
+			local isLvl = false
+			if passQuality and cd then
+				if type(cd.GetItemMoatTier) == "function" then
+					local imt, imm = cd.GetItemMoatTier(id)
+					if imt ~= nil then
+						moatTier, moatMask = imt, imm or 0
+					elseif type(cd.GetRecipeMoatTier) == "function" and cand.recipe then
+						local rmt, rmm = cd.GetRecipeMoatTier(cand.recipe)
+						if rmt ~= nil then moatTier, moatMask = rmt, rmm or 0 end
+					end
+				elseif type(cd.GetRecipeMoatTier) == "function" and cand.recipe then
+					local rmt, rmm = cd.GetRecipeMoatTier(cand.recipe)
+					if rmt ~= nil then moatTier, moatMask = rmt, rmm or 0 end
+				end
+				if moatTier < 3 and type(cd.ClassifyLevelingByproduct) == "function" then
+					local rawLvl, lvlReason = cd.ClassifyLevelingByproduct(id, econKey)
+					isLvl = (rawLvl == true) and (lvlReason ~= "HYBRID_MOAT_OVERRIDE")
+					if isLvl and qualityFilter ~= "all" then
+						passQuality = false
+					end
+				end
+			end
+
 			if passQuality then
 				local isUnlisted = (effectiveListed == 0)
 				local lastKnownPrice, lastKnownSource = ns.GetLastKnownAHPrice(id)
 				local activeAHPrice = (not isUnlisted) and ahPrice or nil
 				local activeAHSource = (not isUnlisted) and ahSource or nil
-				local demand = ns.EvaluateMarketDemand(effectiveListed, dailySold, true)
+				local demand = ns.EvaluateMarketDemand(effectiveListed, dailySold, true, id)
+
+				-- Moat-aware Monopoly & normalized reagent cost guard (Track D)
+				local normCraftCost = nil
+				local hasHighWick = false
+				if cd and type(cd.GetNormalizedCraftCost) == "function" then
+					local ncc = cd.GetNormalizedCraftCost(id, econKey, {
+						role = "floor",
+						allowSubCraft = true,
+						rec = cand.recipe,
+						out = craftOut,
+					})
+					if type(ncc) == "number" and ncc > 0 then
+						normCraftCost = ncc
+						hasHighWick = (craftOut.hasHighWick == true)
+					end
+				end
+				local effCraftCost = (normCraftCost and cand.craftCost and cand.craftCost > 0)
+					and math.min(cand.craftCost, normCraftCost)
+					or (normCraftCost or cand.craftCost)
+
+				local moatMult = (moatTier >= 3 and 2.35) or (moatTier == 2 and 1.75) or (moatTier == 1 and 1.30) or 1.18
+				local mktMult = (moatTier >= 2) and (isUnlisted and 1.35 or 1.15) or (isUnlisted and 1.12 or 1.05)
 				local refAnchor = math.max(activeAHPrice or 0, lastKnownPrice or 0, saleAvg or 0)
-				local costAnchor = math.max(cand.craftCost + 500, math.floor(cand.craftCost * 2.35 + 0.5))
-				local mktAnchor = refAnchor > 0 and math.floor(refAnchor * (isUnlisted and 1.35 or 1.15) + 0.5) or 0
+				local costAnchor = math.max(effCraftCost + 500, math.floor(effCraftCost * moatMult + 0.5))
+				if moatTier <= 1 and refAnchor > 0 then
+					local histCap = math.floor(refAnchor * 2.0 + 0.5)
+					if costAnchor > histCap then
+						costAnchor = histCap
+					end
+				end
+				local mktAnchor = refAnchor > 0 and math.floor(refAnchor * mktMult + 0.5) or 0
 				local rawSuggested = math.max(costAnchor, mktAnchor)
 				-- Clean rounding to nearest silver when >= 20s
 				if rawSuggested >= 2000 then
@@ -6531,11 +6623,9 @@ local function buildOutlierRowsImpl(opts)
 				local userPrice = tonumber(customPrices[id])
 				local isCustom = (userPrice ~= nil and userPrice > 0)
 				local targetPrice = isCustom and math.floor(userPrice + 0.5) or rawSuggested
-				local econKey = opts.economy or opts.econKey or (type(ns.ResolveEconKey) == "function" and ns.ResolveEconKey()) or nil
-				local ahNetMult = 1 - ((type(ns.GetDynamicAHCut) == "function" and ns.GetDynamicAHCut(econKey)) or 0.05)
 				local netTarget = applyAHCut and math.floor(targetPrice * ahNetMult + 0.5) or targetPrice
-				local profit = netTarget - cand.craftCost
-				local marginPct = cand.craftCost > 0 and ((profit / cand.craftCost) * 100) or 999
+				local profit = netTarget - effCraftCost
+				local marginPct = effCraftCost > 0 and ((profit / effCraftCost) * 100) or 999
 
 				-- Conservative daily unit realization on monopoly/unlisted items
 				local estDailyUnits
@@ -6555,7 +6645,9 @@ local function buildOutlierRowsImpl(opts)
 				if isCustom then customCount = customCount + 1 end
 				if cand.bisInfo and cand.bisInfo.isBiS then bisCount = bisCount + 1 end
 
-				local outlierScore = expectedDailyProfit + (goodScore * 200) + (isUnlisted and 2500 or 1000)
+				local moatBonus = (moatTier >= 3 and 4000) or (moatTier == 2 and 2500) or (moatTier == 1 and 0) or -3000
+				local outlierScore = expectedDailyProfit + (goodScore * 200) + (isUnlisted and 2500 or 1000) + moatBonus
+				local moatLabel = (cd and cd.MOAT_TIER_LABELS and cd.MOAT_TIER_LABELS[moatTier]) or ("M" .. tostring(moatTier))
 
 				rows[#rows + 1] = {
 					itemID = id,
@@ -6588,7 +6680,9 @@ local function buildOutlierRowsImpl(opts)
 					dailySold = dailySold,
 					saleRate = saleRate,
 					saleAvg = saleAvg,
-					craftCost = cand.craftCost,
+					craftCost = effCraftCost,
+					rawCraftCost = cand.craftCost,
+					normCraftCost = normCraftCost,
 					craftBreakdown = cand.craftBreakdown,
 					usedSubCraft = cand.usedSubCraft,
 					directCraftCost = cand.directCraftCost,
@@ -6617,6 +6711,13 @@ local function buildOutlierRowsImpl(opts)
 					cdInfo = cdInfo,
 					onCooldown = cdInfo and cdInfo.onCooldown or false,
 					cdAvailable = cdInfo and cdInfo.available or nil,
+					isCrafted = true,
+					moatTier = moatTier,
+					moatMask = moatMask,
+					moatLabel = moatLabel,
+					isFragileMonopoly = (moatTier <= 1),
+					isLevelingRisk = isLvl,
+					reagentWickFlag = hasHighWick,
 				}
 			end
 		end

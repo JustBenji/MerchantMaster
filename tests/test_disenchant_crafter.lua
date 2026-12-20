@@ -402,7 +402,7 @@ do
 		{ "maxDE", "Max DE" },
 		{ "avgProfit", "Avg Profit" },
 		{ "marginPct", "Margin" },
-		{ "moatScore", "Buy Moat" },
+		{ "moatScore", "Buy Depth" },
 		{ "profitableCrafts", "Max Crafts" },
 		{ "buyCeiling", "Buy Up To" },
 		{ "totalProfitCap", "Profit Cap" },

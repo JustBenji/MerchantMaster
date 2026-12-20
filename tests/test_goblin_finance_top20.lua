@@ -514,10 +514,12 @@ do
           depth = { { 160000, 10 }, { 205000, 30 } } },
 
         -- POSITIVE 3: Non-CD < MATS Craft Floor (#13452 Elixir of the Mongoose: 2x #13465 + 2x #13466 + 1x #8925)
-        --   #13465 = 10.00g, #13466 = 9.75g (above), #8925 vendor = 0.05g -> craftCostG = 2*10 + 2*9.75 + 0.05 = 39.55g!
-        --   #13452 spot = 25.00g, mkt = 25.00g (vs7d=0%, no flip, no dip) -> belowCraftPct = -36.8% <= -5.5% -> edgeKind = "CRAFT"!
+        --   #13465 = 10.00g, #13466 = 9.75g (above), #8925 vendor = 0.05g -> normCraftCostG = 39.55g!
+        --   Track D strict 6-gate BUY <MAT requires clean 7D body above spot (spot <= 0.92*med7d, non-chronic prior ratio, X >= 20%):
+        --   Prior 7D traded at 40.00g (ratio=1.01), fresh dip to 25.00g (-36.8% below mats, -37.5% vs 7D) -> verified edgeKind = "CRAFT"!
         { id = 13465,  spot = 100000, mkt = 100000,  hist = 100000,  qty = 90, vel = 90 },
-        { id = 13452,  spot = 250000, mkt = 250000,  hist = 250000,  qty = 60, vel = 50,
+        { id = 13452,  spot = 250000, mkt = 400000,  hist = 400000,  qty = 60, vel = 50,
+          h7d = { 400000, 400000, 400000, 400000, 400000, 400000, 400000, 290000 },
           h24 = mkSteadyH24(250000) },
 
         -- POSITIVE 4: Pure TECH edge (no depth -> MUST NOT fake FLIP; demSup=0.6<0.7 so no sector catalyst;
@@ -677,11 +679,11 @@ do
     check(approxEq(rFlip2.flipNetG, 29.50, 0.02),
         "Buy #13512 deducts qty-scaled 0.5*depG (0.50g) from 30.00g raw flip net -> 29.50g (got " .. tostring(rFlip2.flipNetG) .. ")")
 
-    -- Verify Positive 3: Non-CD < MATS craft floor
+    -- Verify Positive 3: Non-CD 6-gate verified < MATS craft floor
     local rCraft = findRowByID(snap.buyRows, 13452)
-    check(rCraft ~= nil, "Buy Top 20 includes non-CD craft floor #13452")
-    check(rCraft.edgeKind == "CRAFT" and rCraft.craftIsCooldown == false and rCraft.edgeText:find("^< MATS") ~= nil,
-        "Buy #13452 gets '< MATS' craft floor badge (got " .. tostring(rCraft.edgeKind) .. " / " .. tostring(rCraft.edgeText) .. ")")
+    check(rCraft ~= nil, "Buy Top 20 includes 6-gate verified non-CD craft floor #13452")
+    check(rCraft.edgeKind == "CRAFT" and rCraft.craftIsCooldown == false and rCraft.belowMatVerified == true and rCraft.edgeText:find("^< MATS") ~= nil,
+        "Buy #13452 gets '< MATS' 6-gate verified craft floor badge (got " .. tostring(rCraft.edgeKind) .. " / " .. tostring(rCraft.edgeText) .. ")")
     check(rCraft.belowCraftPct ~= nil and rCraft.belowCraftPct < -30.0,
         "Buy #13452 belowCraftPct reflects live mats cost (" .. tostring(rCraft.belowCraftPct) .. "%)")
     verifyCleanTipLines(rCraft.tipLines, "Buy CRAFT #13452")
@@ -1175,7 +1177,8 @@ do
 
     local nzSnap = Top20.BuildTop20Snapshot({ econKey = nzEcon, now = PRE_LAUNCH_NOW, force = true })
     local bNz = findRowByID(nzSnap.buyRows, 13452)
-    check(bNz ~= nil and bNz.vs7dPct == -0.02, "P1-1: Buy #13452 has near-zero vs7dPct=-0.02")
+    check(bNz ~= nil and bNz.vs7dPct == -0.02 and bNz.belowMatVerified == false and bNz.edgeKind ~= "CRAFT",
+        "P1-1 + Track D: flat-7D #13452 has vs7dPct=-0.02 via CATALYST and is rejected from 6-gate CRAFT <MATS")
     verifyCleanTipLines(bNz.tipLines, "P1-1 Buy near-zero")
     check(bNz.tipLines[1]:find("(0.0%)", 1, true) ~= nil,
         "P1-1: Buy tipLines[1] formats -0.02% as '(0.0%)' (got '" .. tostring(bNz.tipLines[1]) .. "')")
@@ -2221,10 +2224,10 @@ do
         { id = TRUNC_FULL, spot = 160000, mkt = 200000, hist = 200000, qty = 100, vel = 40,
           h24 = mkSteadyH24(160000),
           depth = { { 160000, 15 }, { 170000, 15 } } },
-        -- UI-067: LOW_ROI_ID spot=15g, mkt=16.2g (95% ceil=15.39g -> raw flip ROI = +2.6% < 6%), craftCost=20g -> CRAFT edge, flipNetG=0 & no Flip Window tip!
-        { id = LOW_ROI_ID, spot = 150000, mkt = 162000, hist = 162000, qty = 40, vel = 20,
-          h24 = mkSteadyH24(150000),
-          depth = { { 150000, 10 }, { 170000, 30 } } },
+        -- UI-067: LOW_ROI_ID spot=15.9g, mkt=17.3g (95% ceil=16.435g -> raw flip ROI = +3.4% < 6%; 15.9/17.3=0.919<=0.92 & 17.3/20=0.865>=0.85 passes 6-gate BUY <MAT), craftCost=20g -> CRAFT edge, flipNetG=0 & no Flip Window tip!
+        { id = LOW_ROI_ID, spot = 159000, mkt = 173000, hist = 173000, qty = 40, vel = 20,
+          h24 = mkSteadyH24(159000),
+          depth = { { 159000, 10 }, { 180000, 30 } } },
         -- UI-068: Lower-turnover valid FLIP survivor (turnoverG=224g/d) that must NOT be evicted by 85 doomed +12% rally / -2% fee-trap items!
         { id = DEEP_FLIP, spot = 160000, mkt = 200000, hist = 200000, qty = 40, vel = 14,
           h24 = mkSteadyH24(160000),

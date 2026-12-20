@@ -638,6 +638,7 @@ function H.syncOwnedChrome(view, pal)
     if cc then
         H.syncPlateBtn(cc.addBtn)
         H.syncPlateBtn(cc.filterBtn)
+        H.syncPlateBtn(cc.charFilterBtn)
         H.syncPlateBtn(cc.upkeepBtn)
         H.syncPlateBtn(cc.triggerBtn)
         H.syncPlateBtn(cc.batchBtn)
@@ -1587,6 +1588,29 @@ function H.makeSortComparator(view)
     end
 end
 
+function H.getCharScope(view)
+    local db = _G.MerchantMasterDB
+    if type(db) == "table" and not H.isSecret(db) and db.stockBookCharScope ~= nil then
+        return (db.stockBookCharScope == "this") and "this" or "all"
+    end
+    if view and view._charScope == "this" then
+        return "this"
+    end
+    return "all"
+end
+
+function H.setCharScope(view, scope)
+    local norm = (scope == "this") and "this" or "all"
+    if type(_G.MerchantMasterDB) ~= "table" then
+        _G.MerchantMasterDB = {}
+    end
+    _G.MerchantMasterDB.stockBookCharScope = norm
+    if view then
+        view._charScope = norm
+    end
+    return norm
+end
+
 function H.filterAndSort(view)
     local dst = view._filteredRows
     local snap = view._snapshot
@@ -1595,6 +1619,8 @@ function H.filterAndSort(view)
     local qTrim = (rawQ:match("^%s*(.-)%s*$")) or ""
     local hasQ = (qTrim ~= "")
     local restockOnly = (view._filterMode == "restock")
+    local thisCharOnly = (H.getCharScope(view) == "this")
+    view._charScope = thisCharOnly and "this" or "all"
     local M = H.getModel()
     local matchFn = (M and type(M.MatchesSearch) == "function") and M.MatchesSearch or nil
     local n = 0
@@ -1603,7 +1629,10 @@ function H.filterAndSort(view)
         if type(r) == "table" then
             local eff = H.effectiveStatusKey(view, r)
             local match = true
-            if restockOnly then
+            if thisCharOnly and r.isThisChar ~= true then
+                match = false
+            end
+            if match and restockOnly then
                 match = (eff == "RESTOCK" or eff == "QUEUED" or r.status == "RESTOCK")
             end
             if match and hasQ then
@@ -1843,6 +1872,16 @@ function H.showStatusTooltip(owner, view, r)
         elseif r.cdBlocked == true then
             gt:AddLine("Shared cooldown slot is already queued or claimed by a higher-priority recipe.", 1.00, 0.82, 0.42)
             gt:AddLine("Skipped by Restock All to avoid shared-CD conflicts.", 0.78, 0.84, 0.90)
+        elseif r.isKnown == false then
+            local BS = ns.BadgeSpec
+            local isRepLock = (r.reqRep ~= nil and r.repMet == false)
+            local rDesc = BS and BS.GetRisk(isRepLock and "REP_LOCK" or "UNOWNED") or nil
+            gt:AddLine("Learn recipe first", 0.78, 0.84, 0.90)
+            if rDesc and rDesc.tip and rDesc.tip ~= "" then
+                gt:AddLine(rDesc.tip, 1.00, 0.88, 0.45, true)
+            else
+                gt:AddLine("Recipe is not known on this character or tracked alts.", 0.72, 0.78, 0.86, true)
+            end
         else
             local toMake = floor(H.safeNum(r.toMake, 0) or 0)
             local crafts = floor(H.safeNum(r.craftsNeeded, 0) or 0)
@@ -1850,6 +1889,17 @@ function H.showStatusTooltip(owner, view, r)
             gt:AddLine("Click +Queue to add this recipe to your Shopping List.", 0.82, 0.86, 0.92)
         end
     elseif st == "SKIP_LOSS" then
+        local BS = ns.BadgeSpec
+        if r.belowMatVerified == true then
+            local bmDesc = BS and BS.GetAction("BUY_MAT") or nil
+            gt:AddLine((bmDesc and bmDesc.tip) or "Finished AH spot is below normalized mat cost -- buy finished instead of crafting.", 0.80, 0.98, 0.95, true)
+        elseif r.isLevelingDump == true or r.riskCode == "LVL_DUMP" or r.riskCode == "LEVELING_DUMP" then
+            local ldDesc = BS and BS.GetRisk("LVL_DUMP") or nil
+            gt:AddLine((ldDesc and ldDesc.tip) or "Risk [LVL DUMP]: Skill-up byproduct chronically dumped below mat cost.", 1.00, 0.81, 0.85, true)
+        elseif r.reagentWick == true or r.riskCode == "MAT_WICK" then
+            local mwDesc = BS and BS.GetRisk("MAT_WICK") or nil
+            gt:AddLine((mwDesc and mwDesc.tip) or "Wick [MAT WICK]: Key crafting reagent is spiked above its 7D body -- wait before crafting.", 1.00, 0.88, 0.45, true)
+        end
         gt:AddLine("Skipped because net profit per unit is negative and Skip Loss is ON.", 1.00, 0.68, 0.72)
         gt:AddLine("Click LOSS SKIP to allow crafting this item at a loss (per-item override).", 0.92, 0.88, 0.84)
     elseif st == "BELOW_MIN" then
@@ -1866,6 +1916,28 @@ function H.showStatusTooltip(owner, view, r)
     H.finishTooltip(gt)
 end
 
+function H.resolveStockBookBadges(r)
+    local BS = ns.BadgeSpec
+    if not (BS and type(r) == "table") then return nil, nil end
+    local moatDesc = nil
+    local mt = r.moatTier
+    if mt == nil then mt = r.craftMoatTier end
+    if mt ~= nil then
+        moatDesc = BS.GetMoat(mt, r.moatMask)
+    end
+    local riskDesc = nil
+    if r.isLevelingDump == true or r.riskCode == "LVL_DUMP" or r.riskCode == "LEVELING_DUMP" then
+        riskDesc = BS.GetRisk("LVL_DUMP")
+    elseif r.belowMatVerified == true or r.riskCode == "BELOW_MAT" or r.riskCode == "BUY_MAT" then
+        riskDesc = BS.GetAction("BUY_MAT")
+    elseif r.reagentWick == true or r.riskCode == "MAT_WICK" then
+        riskDesc = BS.GetRisk("MAT_WICK")
+    elseif r.reqRep ~= nil and r.repMet == false and r.isKnown == false then
+        riskDesc = BS.GetRisk("REP_LOCK")
+    end
+    return moatDesc, riskDesc
+end
+
 function H.showRecipeTooltip(owner, r)
     local gt = H.beginTooltip(owner, "ANCHOR_RIGHT", H.safeNum(r.itemID, nil), tostring(r.name or "Recipe"))
     if not gt then return end
@@ -1873,6 +1945,19 @@ function H.showRecipeTooltip(owner, r)
     local knownFlag = (r.isKnown ~= false)
     local knownStr = knownFlag and "Known" or "Unlearned"
     gt:AddLine(format("Profession: %s  |  Yield: %dx  |  %s", r.profLabel or H.profShort(r.prof), yld, knownStr), 0.88, 0.92, 0.98)
+    local moatDesc, riskDesc = H.resolveStockBookBadges(r)
+    if moatDesc and moatDesc.tip and moatDesc.tip ~= "" then
+        gt:AddLine(moatDesc.tip, 0.82, 0.88, 0.96, true)
+    end
+    if riskDesc and riskDesc.tip and riskDesc.tip ~= "" then
+        local BS = ns.BadgeSpec
+        local rp = BS and BS.GetPalette(riskDesc.tone, false) or nil
+        if rp and rp.txt then
+            gt:AddLine(riskDesc.tip, rp.txt[1], rp.txt[2], rp.txt[3], true)
+        else
+            gt:AddLine(riskDesc.tip, 1.00, 0.84, 0.46, true)
+        end
+    end
     if r.onCooldown == true then
         local rem = (type(r.cdRemainingLabel) == "string" and r.cdRemainingLabel ~= "") and (" (" .. r.cdRemainingLabel .. " remaining)") or ""
         gt:AddLine("On cooldown" .. rem .. ": paused until ready.", 1.00, 0.76, 0.36)
@@ -1926,6 +2011,33 @@ function B.controlBar(view)
     filterBtn:HookScript("OnLeave", H.hideTooltip)
     card.filterBtn = filterBtn
 
+    local charFilterBtn = H.makeBtn(card, "All Characters", 104, 24, "secondary", function()
+        H.hideTargetEdit(view)
+        local nextScope = (H.getCharScope(view) == "this") and "all" or "this"
+        H.setCharScope(view, nextScope)
+        view._scrollOffset = 0
+        H.filterAndSort(view)
+        R.paintControlBar(view)
+        R.paintRowsOnly(view)
+    end, 10, true, true, "semibold")
+    charFilterBtn:SetPoint("LEFT", filterBtn, "RIGHT", 4, 0)
+    charFilterBtn:HookScript("OnEnter", function(self)
+        local isThis = (H.getCharScope(view) == "this")
+        local gt = H.beginTooltip(self, "ANCHOR_BOTTOM", nil, "Character Scope Filter")
+        if not gt then return end
+        if isThis then
+            gt:AddLine("Showing only Stock Book recipes matching this character's live professions.", 0.90, 0.92, 0.96, true)
+            gt:AddLine("Restock All only queues this character's recipes while active.", 0.76, 0.88, 1.00, true)
+            gt:AddLine("Click to switch back to All Characters.", 0.72, 0.78, 0.86)
+        else
+            gt:AddLine("Showing tracked Stock Book recipes across all characters on this economy.", 0.90, 0.92, 0.96, true)
+            gt:AddLine("Click to filter to This Character's professions (also scopes Restock All).", 0.76, 0.88, 1.00, true)
+        end
+        H.finishTooltip(gt)
+    end)
+    charFilterBtn:HookScript("OnLeave", H.hideTooltip)
+    card.charFilterBtn = charFilterBtn
+
     local upkeepBtn = H.makeBtn(card, "Upkeep: 8h", 94, 24, "secondary", function(self)
         local M = H.getModel()
         if not M then return end
@@ -1937,7 +2049,7 @@ function B.controlBar(view)
             H.setFeedback(view, format("Upkeep window set to %dh.", choice), "info", false)
         end, 176)
     end, 10, true, true, "regular", false)
-    upkeepBtn:SetPoint("LEFT", filterBtn, "RIGHT", 4, 0)
+    upkeepBtn:SetPoint("LEFT", charFilterBtn, "RIGHT", 4, 0)
     upkeepBtn:HookScript("OnEnter", function(self)
         local gt = H.beginTooltip(self, "ANCHOR_BOTTOM", nil, "Upkeep Window (Suggested Targets)")
         if not gt then return end
@@ -2015,6 +2127,9 @@ function B.controlBar(view)
         local M = H.getModel()
         if not M then return end
         local res = M.QueueRestocks(view._econ, {
+            charScope = H.getCharScope(view),
+            profMap = view._ctx and view._ctx.profMap or nil,
+            liveProfMap = view._ctx and view._ctx.liveProfMap or nil,
             onQueueChanged = function() H.notifyQueueChanged(view) end,
         })
         SB.Refresh(view._ctx)
@@ -2672,6 +2787,7 @@ function B.tableCard(view)
 
         local statusBtn = _G.CreateFrame("Button", nil, statusBox)
         statusBtn:SetHeight(20)
+        if statusBtn.SetMotionScriptsWhileDisabled then statusBtn:SetMotionScriptsWhileDisabled(true) end
         statusBtn:SetPoint("LEFT", statusBox, "LEFT", 2, 0)
         statusBtn:SetPoint("RIGHT", removeBtn, "LEFT", -C.STATUS_GAP, 0)
         statusBtn._pill = H.makeRoundedPill(statusBtn, 5, true)
@@ -2868,6 +2984,7 @@ function B.tableCard(view)
         view._searchQuery = ""
         view._lastHostSearch = ""
         view._filterMode = "all"
+        H.setCharScope(view, "all")
         local clearFn = (view._ctx and view._ctx.clearHostSearch) or (view._hostCtx and view._hostCtx.clearHostSearch)
         if type(clearFn) == "function" then pcall(clearFn) end
         H.filterAndSort(view)
@@ -3163,11 +3280,17 @@ function R.paintFeedback(view)
     if not cc then return end
     local fb = cc.feedbackFrame
     local msg = view._feedbackMsg or ""
+    local row2Char = (view._charBtnOnRow2 == true and cc.charFilterBtn ~= nil)
     if msg == "" then
         fb:Hide()
         cc.summaryFs:ClearAllPoints()
-        cc.summaryFs:SetPoint("BOTTOMLEFT", cc, "BOTTOMLEFT", 12, 10)
-        cc.summaryFs:SetPoint("BOTTOMRIGHT", cc, "BOTTOMRIGHT", -12, 10)
+        if row2Char then
+            cc.summaryFs:SetPoint("LEFT", cc.charFilterBtn, "RIGHT", 8, 0)
+            cc.summaryFs:SetPoint("RIGHT", cc, "RIGHT", -12, 0)
+        else
+            cc.summaryFs:SetPoint("BOTTOMLEFT", cc, "BOTTOMLEFT", 12, 10)
+            cc.summaryFs:SetPoint("BOTTOMRIGHT", cc, "BOTTOMRIGHT", -12, 10)
+        end
         return
     end
     local pal = H.getPalette()
@@ -3200,8 +3323,13 @@ function R.paintFeedback(view)
     fb:Show()
 
     cc.summaryFs:ClearAllPoints()
-    cc.summaryFs:SetPoint("BOTTOMLEFT", cc, "BOTTOMLEFT", 12, 10)
-    cc.summaryFs:SetPoint("BOTTOMRIGHT", fb, "BOTTOMLEFT", -8, 2)
+    if row2Char then
+        cc.summaryFs:SetPoint("LEFT", cc.charFilterBtn, "RIGHT", 8, 0)
+        cc.summaryFs:SetPoint("RIGHT", fb, "LEFT", -8, 0)
+    else
+        cc.summaryFs:SetPoint("BOTTOMLEFT", cc, "BOTTOMLEFT", 12, 10)
+        cc.summaryFs:SetPoint("BOTTOMRIGHT", fb, "BOTTOMLEFT", -8, 2)
+    end
 end
 
 function R.paintControlBar(view)
@@ -3217,10 +3345,16 @@ function R.paintControlBar(view)
     local batch = floor(H.safeNum(settings.defaultBatch, 1) or 1)
     local skipLoss = (settings.skipUnprofitable ~= false)
     local restockOnly = (view._filterMode == "restock")
+    local thisCharOnly = (H.getCharScope(view) == "this")
+    view._charScope = thisCharOnly and "this" or "all"
 
     if cc.filterBtn then
         cc.filterBtn:SetText(restockOnly and "Needs Restock" or "All")
         if cc.filterBtn.SetActive then cc.filterBtn:SetActive(restockOnly) end
+    end
+    if cc.charFilterBtn then
+        cc.charFilterBtn:SetText(thisCharOnly and "This Character" or "All Characters")
+        if cc.charFilterBtn.SetActive then cc.charFilterBtn:SetActive(thisCharOnly) end
     end
     cc.upkeepBtn:SetText(format("Upkeep: %dh", hours))
     cc.triggerBtn:SetText(trigPct <= 0 and "Trigger: Any" or format("Trigger: %d%%+", trigPct))
@@ -3243,7 +3377,8 @@ function R.paintControlBar(view)
     local rows = (snap and snap.rows) or C.EMPTY_TBL
     for i = 1, #rows do
         local r = rows[i]
-        if r and r.status == "RESTOCK" and r.onCooldown ~= true and r.cdBlocked ~= true then
+        if r and (not thisCharOnly or r.isThisChar == true)
+            and r.status == "RESTOCK" and r.onCooldown ~= true and r.cdBlocked ~= true then
             local desired = floor(H.safeNum(r.queueQty, 0) or 0)
             if r.isLongCD then
                 local cdCap = max(1, floor(H.safeNum(r.recipeYield, 1) or 1))
@@ -3282,7 +3417,7 @@ function R.paintControlBar(view)
             summaryStr = summaryStr .. format("  |  %d no price", noPriceN)
         end
         local q = view._searchQuery or ""
-        if q ~= "" or restockOnly then
+        if q ~= "" or restockOnly or thisCharOnly then
             summaryStr = summaryStr .. format("  |  Showing %d", #view._filteredRows)
         end
     end
@@ -3317,11 +3452,13 @@ end
 
 function R.paintStatusPill(view, row, r, pal)
     local bp = H.badgePal(pal)
+    local BS = ns.BadgeSpec
     local isLight = (pal.mode == "light")
     local st = H.effectiveStatusKey(view, r)
     local btn = row.statusBtn
     local bg, brd, txt, label
     local clickable = true
+    btn._unlearnedDisabled = false
 
     if st == "QUEUED" then
         local q = H.getQueuedQty(view, r)
@@ -3329,23 +3466,57 @@ function R.paintStatusPill(view, row, r, pal)
         label = (q > 0) and format("QUEUED (%d)", q) or "QUEUED"
     elseif st == "RESTOCK" then
         if r.onCooldown == true then
-            bg, brd, txt = bp.gapBg, bp.gapBrd, bp.gapTxt
+            local wp = BS and BS.GetPalette("warn", isLight) or nil
+            bg = wp and wp.bg or bp.gapBg
+            brd = wp and wp.brd or bp.gapBrd
+            txt = wp and wp.txt or bp.gapTxt
             label = "ON CD"
         elseif r.cdBlocked == true then
-            bg, brd, txt = bp.gapBg, bp.gapBrd, bp.gapTxt
+            local wp = BS and BS.GetPalette("warn", isLight) or nil
+            bg = wp and wp.bg or bp.gapBg
+            brd = wp and wp.brd or bp.gapBrd
+            txt = wp and wp.txt or bp.gapTxt
             label = "CD SHARED"
+        elseif r.isKnown == false then
+            local mp = BS and BS.GetPalette("muted", isLight) or nil
+            bg = mp and mp.bg or bp.nopriceBg
+            brd = mp and mp.brd or bp.nopriceBrd
+            txt = mp and mp.txt or bp.nopriceTxt
+            label = "+Queue"
+            clickable = false
+            btn._unlearnedDisabled = true
         else
             bg, brd, txt = bp.queueBg, bp.queueBrd, bp.queueTxt
             label = "+Queue"
         end
     elseif st == "SKIP_LOSS" then
-        bg, brd, txt = bp.lossBg, bp.lossBrd, bp.lossTxt
-        label = "LOSS SKIP"
+        if r.belowMatVerified == true and BS then
+            local bmPal = BS.GetPalette("buymat", isLight)
+            local bmDesc = BS.GetAction("BUY_MAT")
+            bg, brd, txt = bmPal.bg, bmPal.brd, bmPal.txt
+            label = (bmDesc and bmDesc.text) or "BUY <MAT"
+        elseif (r.reagentWick == true or r.riskCode == "MAT_WICK") and BS then
+            local wPal = BS.GetPalette("warn", isLight)
+            bg, brd, txt = wPal.bg, wPal.brd, wPal.txt
+            label = "MAT WICK"
+        else
+            local dp = BS and BS.GetPalette("danger", isLight) or nil
+            bg = dp and dp.bg or bp.lossBg
+            brd = dp and dp.brd or bp.lossBrd
+            txt = dp and dp.txt or bp.lossTxt
+            label = "LOSS SKIP"
+        end
     elseif st == "BELOW_MIN" then
-        bg, brd, txt = bp.gapBg, bp.gapBrd, bp.gapTxt
+        local wp = BS and BS.GetPalette("warn", isLight) or nil
+        bg = wp and wp.bg or bp.gapBg
+        brd = wp and wp.brd or bp.gapBrd
+        txt = wp and wp.txt or bp.gapTxt
         label = "LOW GAP"
     elseif st == "NO_PRICE" then
-        bg, brd, txt = bp.nopriceBg, bp.nopriceBrd, bp.nopriceTxt
+        local mp = BS and BS.GetPalette("muted", isLight) or nil
+        bg = mp and mp.bg or bp.nopriceBg
+        brd = mp and mp.brd or bp.nopriceBrd
+        txt = mp and mp.txt or bp.nopriceTxt
         label = "NO PRICE"
     else
         bg, brd, txt = bp.stockedBg, bp.stockedBrd, bp.stockedTxt
@@ -3353,6 +3524,7 @@ function R.paintStatusPill(view, row, r, pal)
         clickable = false
     end
 
+    if btn.SetEnabled then btn:SetEnabled(clickable) end
     H.paintRoundedPill(btn._pill, bg, brd, nil)
     H.setTexColor(btn.hl, clickable and (isLight and C.HL_BTN_LIGHT or C.HL_BTN_DARK) or C.CLEAR_COL)
     H.setTextColor(btn.fs, txt)
@@ -3379,6 +3551,16 @@ function R.paintSingleRow(view, row, r, dataIdx, pal)
     local yld = max(1, floor(H.safeNum(r.recipeYield, 1) or 1))
     local sub = r.profLabel or H.profShort(r.prof)
     if yld > 1 then sub = sub .. format("  |  x%d yield", yld) end
+    local moatDesc, riskDesc = H.resolveStockBookBadges(r)
+    local BS = ns.BadgeSpec
+    if moatDesc and BS then
+        local mp = BS.GetPalette(moatDesc.tone, isLight)
+        sub = sub .. "  |  " .. mp.cff .. moatDesc.bracket .. "|r"
+    end
+    if riskDesc and BS then
+        local rp = BS.GetPalette(riskDesc.tone, isLight)
+        sub = sub .. "  |  " .. rp.cff .. riskDesc.bracket .. "|r"
+    end
     local isKnown = (r.isKnown ~= false)
     if not isKnown then sub = sub .. "  |  Unlearned" end
     if r.onCooldown == true then
@@ -3522,6 +3704,19 @@ function R.paintRowsOnly(view)
             es.addBtn:Show()
             es.seedBtn:Show()
             es.clearBtn:Hide()
+        elseif view._charScope == "this" and (view._searchQuery or "") == "" then
+            if view._filterMode == "restock" then
+                es.titleFs:SetText("No recipes for this character currently need restocking.")
+                es.subFs:SetText("Switch to All Characters or All recipes to see all " .. tostring(totalBook) .. " tracked recipes.")
+                es.clearBtn:SetText("Show All")
+            else
+                es.titleFs:SetText("No Stock Book recipes match this character's professions.")
+                es.subFs:SetText("Switch to All Characters to view all " .. tostring(totalBook) .. " tracked recipes across your characters.")
+                es.clearBtn:SetText("All Characters")
+            end
+            es.addBtn:Hide()
+            es.seedBtn:Hide()
+            es.clearBtn:Show()
         elseif view._filterMode == "restock" and (view._searchQuery or "") == "" then
             es.titleFs:SetText("No recipes currently need restocking.")
             es.subFs:SetText("Switch filter back to All to see all " .. tostring(totalBook) .. " tracked recipes.")
@@ -3645,6 +3840,16 @@ function R.paintPickerRowsOnly(view)
             local yld = max(1, floor(H.safeNum(cand.recipeYield, 1) or 1))
             local meta = cand.profLabel or H.profShort(cand.prof)
             if yld > 1 then meta = meta .. format("  |  x%d yield", yld) end
+            local cMoat, cRisk = H.resolveStockBookBadges(cand)
+            local BS = ns.BadgeSpec
+            if cMoat and BS then
+                local mp = BS.GetPalette(cMoat.tone, isLight)
+                meta = meta .. "  |  " .. mp.cff .. cMoat.bracket .. "|r"
+            end
+            if cRisk and BS then
+                local rp = BS.GetPalette(cRisk.tone, isLight)
+                meta = meta .. "  |  " .. rp.cff .. cRisk.bracket .. "|r"
+            end
             r.metaFs:SetText(meta)
             H.setTextColor(r.metaFs, pal.textMuted)
 
@@ -3826,6 +4031,8 @@ function SB.Create(parent, ctx)
     view._searchQuery = ""
     view._lastHostSearch = ""
     view._filterMode = "all"
+    view._charScope = H.getCharScope()
+    view._charBtnOnRow2 = false
     view._sortCol = "default"
     view._sortAsc = false
     view._feedbackMsg = ""
@@ -3955,7 +4162,7 @@ function SB.RepaintShoppingQty()
     if not tc then return end
     local sortCol = view._sortCol or "default"
     local hasSearch = (type(view._searchQuery) == "string" and view._searchQuery:match("%S") ~= nil)
-    if view._filterMode == "restock" or sortCol == "default" or sortCol == "status" or hasSearch then
+    if view._filterMode == "restock" or H.getCharScope(view) == "this" or sortCol == "default" or sortCol == "status" or hasSearch then
         H.filterAndSort(view)
         R.paintRowsOnly(view)
     else
@@ -4046,6 +4253,7 @@ function SB.Layout(width, height)
     local tc = view.tableCard
     local wrapBar = (w < 740)
     local compact = (not wrapBar and w < 860)
+    local wideRow1 = (not wrapBar and w >= 940)
     local controlH = wrapBar and C.CONTROL_H_WRAP or C.CONTROL_H
 
     cc:ClearAllPoints()
@@ -4055,6 +4263,7 @@ function SB.Layout(width, height)
 
     cc.addBtn:ClearAllPoints()
     cc.filterBtn:ClearAllPoints()
+    if cc.charFilterBtn then cc.charFilterBtn:ClearAllPoints() end
     cc.upkeepBtn:ClearAllPoints()
     cc.triggerBtn:ClearAllPoints()
     cc.batchBtn:ClearAllPoints()
@@ -4063,14 +4272,17 @@ function SB.Layout(width, height)
     cc.useAllSugBtn:ClearAllPoints()
     cc.quickRefreshBtn:ClearAllPoints()
 
+    local prevRow2Char = (view._charBtnOnRow2 == true)
     if wrapBar then
         -- 2 clean button rows below 740px: zero overlap even at 560px
+        view._charBtnOnRow2 = false
         cc.addBtn:SetWidth(90)
         cc.filterBtn:SetWidth(92)
         cc.skipLossBtn:SetWidth(88)
         cc.upkeepBtn:SetWidth(84)
         cc.triggerBtn:SetWidth(94)
         cc.batchBtn:SetWidth(76)
+        if cc.charFilterBtn then cc.charFilterBtn:SetSize(100, 24) end
         cc.useAllSugBtn:SetWidth(78)
         cc.restockAllBtn:SetWidth(112)
 
@@ -4085,8 +4297,41 @@ function SB.Layout(width, height)
         cc.upkeepBtn:SetPoint("TOPLEFT", cc, "TOPLEFT", 10, -36)
         cc.triggerBtn:SetPoint("LEFT", cc.upkeepBtn, "RIGHT", 4, 0)
         cc.batchBtn:SetPoint("LEFT", cc.triggerBtn, "RIGHT", 4, 0)
+        if cc.charFilterBtn then
+            cc.charFilterBtn:SetPoint("LEFT", cc.batchBtn, "RIGHT", 4, 0)
+        end
+    elseif wideRow1 then
+        -- Wide single button row (>= 940px): charFilterBtn sits directly next to filterBtn with >= 32px clearance
+        view._charBtnOnRow2 = false
+        local gap = 4
+        cc.addBtn:SetWidth(96)
+        cc.filterBtn:SetWidth(90)
+        if cc.charFilterBtn then cc.charFilterBtn:SetSize(102, 24) end
+        cc.upkeepBtn:SetWidth(84)
+        cc.triggerBtn:SetWidth(94)
+        cc.batchBtn:SetWidth(74)
+        cc.skipLossBtn:SetWidth(88)
+        cc.useAllSugBtn:SetWidth(84)
+        cc.restockAllBtn:SetWidth(118)
+
+        cc.addBtn:SetPoint("TOPLEFT", cc, "TOPLEFT", 10, -8)
+        cc.filterBtn:SetPoint("LEFT", cc.addBtn, "RIGHT", gap, 0)
+        if cc.charFilterBtn then
+            cc.charFilterBtn:SetPoint("LEFT", cc.filterBtn, "RIGHT", gap, 0)
+            cc.upkeepBtn:SetPoint("LEFT", cc.charFilterBtn, "RIGHT", gap, 0)
+        else
+            cc.upkeepBtn:SetPoint("LEFT", cc.filterBtn, "RIGHT", gap, 0)
+        end
+        cc.triggerBtn:SetPoint("LEFT", cc.upkeepBtn, "RIGHT", gap, 0)
+        cc.batchBtn:SetPoint("LEFT", cc.triggerBtn, "RIGHT", gap, 0)
+        cc.skipLossBtn:SetPoint("LEFT", cc.batchBtn, "RIGHT", gap, 0)
+
+        cc.restockAllBtn:SetPoint("TOPRIGHT", cc, "TOPRIGHT", -10, -8)
+        cc.useAllSugBtn:SetPoint("RIGHT", cc.restockAllBtn, "LEFT", -5, 0)
+        cc.quickRefreshBtn:SetPoint("RIGHT", cc.useAllSugBtn, "LEFT", -5, 0)
     else
-        -- Single button row (>= 740px), compact between 740 and 859px
+        -- Medium/compact (740..939px): preserves Row 1 clearance and docks charFilterBtn cleanly on Row 2 left
+        view._charBtnOnRow2 = (cc.charFilterBtn ~= nil)
         local gap = compact and 3 or 4
         cc.addBtn:SetWidth(compact and 86 or 100)
         cc.filterBtn:SetWidth(compact and 90 or 94)
@@ -4107,6 +4352,14 @@ function SB.Layout(width, height)
         cc.restockAllBtn:SetPoint("TOPRIGHT", cc, "TOPRIGHT", -10, -8)
         cc.useAllSugBtn:SetPoint("RIGHT", cc.restockAllBtn, "LEFT", compact and -4 or -5, 0)
         cc.quickRefreshBtn:SetPoint("RIGHT", cc.useAllSugBtn, "LEFT", compact and -4 or -5, 0)
+
+        if cc.charFilterBtn then
+            cc.charFilterBtn:SetSize(98, 20)
+            cc.charFilterBtn:SetPoint("BOTTOMLEFT", cc, "BOTTOMLEFT", 10, 7)
+        end
+    end
+    if prevRow2Char ~= (view._charBtnOnRow2 == true) then
+        R.paintFeedback(view)
     end
 
     local tableH = max(180, h - controlH - C.CARD_GAP)

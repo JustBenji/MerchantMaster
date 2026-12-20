@@ -202,7 +202,7 @@ local MASTER_COLUMNS = {
     {key='ownedOutputQty',label='Own',width=34,minWidth=30,grow=10,align='RIGHT',hint='Own: output quantity currently owned. Recipe scroll quantity and learned status are separate.'},
     {key='listed',label='Listed',width=40,minWidth=36,grow=12,align='RIGHT',defaultAsc=true,hint='Listed: active Auction House listings for the output item.'},
     {key='goodScore',label='Why It Sells',width=104,minWidth=76,grow=360,align='LEFT',defaultAsc=false,hint='Why It Sells: Best in Class, Writ Turn-In, Crate Mat, or regional buyer velocity.'},
-    {key='buyCostCopper',label='Buy',width=62,minWidth=94,grow=12,align='RIGHT',money=true,currencySection='table_recipes',hint='Buy Cost: one-time recipe acquisition. * marks an estimated Favor equivalent.'},
+    {key='buyCostCopper',label='Scroll',width=62,minWidth=94,grow=12,align='RIGHT',money=true,currencySection='table_recipes',hint='Scroll Cost: one-time recipe scroll/pattern acquisition. * marks an estimated Favor equivalent.'},
     {key='craftCost',label='Craft',width=62,minWidth=94,grow=12,align='RIGHT',money=true,currencySection='table_recipes',hint='Craft Cost: per output unit, using existing reagent and subcraft valuation.'},
     {key='unitAH',label='AH',width=62,minWidth=94,grow=12,align='RIGHT',money=true,currencySection='table_recipes',hint='AH Price: per output unit in the selected economy. Listed quantity is in the Listed column.'},
     {key='salesPerDay',label='Sales/d',width=58,minWidth=48,grow=14,align='RIGHT',hint=(ns.Theme and ns.Theme.SALES_COLUMN_HINT) or 'Estimated daily AH units sold.'},
@@ -865,7 +865,7 @@ local function tooltip(owner,row)
         end
     end
     GameTooltip:AddDoubleLine('Recipe learned',knownTipText)
-    GameTooltip:AddDoubleLine('Buy Cost'..(row.buyCostEstimated and ' (estimated Favor equivalent)' or ''),money(row.buyCostCopper))
+    GameTooltip:AddDoubleLine('Scroll Cost'..(row.buyCostEstimated and ' (estimated Favor equivalent)' or ''),money(row.buyCostCopper))
     GameTooltip:AddLine('Actual Source Cost: '..actualCost(row),1,1,1,true)
     local isEnchRec=(row.recipe and row.recipe.isEnchant)==true
     if isEnchRec then
@@ -2336,7 +2336,9 @@ local function buildFilterKey(context, col, asc)
         ..tostring(db.craftableFilter or 'all')..'\31'..tostring(db.demandFilter or 'all')..'\31'
         ..tostring(db.superListItemCategory or 'all')..'\31'..(db.bisOnly==true and '1' or '0')..'\31'
         ..tostring(db.superListSkillMin or '')..'\31'..tostring(db.superListSkillMax or '')..'\31'
-        ..uiCache.serializeTrueKeys(db.superListSources)
+        ..uiCache.serializeTrueKeys(db.superListSources)..'\31'
+        ..tostring(context.masterChefMode~=nil and context.masterChefMode or (db.superListMasterChef~=nil and db.superListMasterChef or 'auto'))..'\31'
+        ..tostring(context.barteringMode~=nil and context.barteringMode or (db.superListBartering~=nil and db.superListBartering or 'auto'))
 end
 local function present(sourceRows, warmTotal)
     local dataRows=sourceRows or rows
@@ -2967,9 +2969,12 @@ function provider.Create(parent,context)
         db.bisOnly=false; db.sellableFilter='all'; db.merchantVendorOnly=false; db.sourceFilter='all'
         db.craftableFilter='all'; db.demandFilter='all'
         db.subCraftMode='smart'; latest.subCraftMode='smart'
+        db.superListMasterChef='auto'; db.superListBartering='auto'
+        latest.masterChefMode='auto'; latest.barteringMode='auto'
         if host.sidebar and host.sidebar.subCraftBtn then
             host.sidebar.subCraftBtn:SetText(ns.SUBCRAFT_MODES[1].label)
         end
+        if host.syncSuperListLegacyControls then host.syncSuperListLegacyControls() end
         db.superListSkillMin=nil; db.superListSkillMax=nil; db.superListSources={}; db.superListItemCategory='all'
         if type(db.recipeSources)=='table' then wipe(db.recipeSources) end
         latest.profFilter='all'; latest.unlockFilter='all'; latest.knownRecipesOnly=false; latest.search=''
@@ -3794,6 +3799,10 @@ local function computeDatasetSig(context)
     local db=context.db or {}
     local store=ns.Analytics and ns.Analytics.Store
     local statsContext=context.statsContext
+    local mcMode=(context.masterChefMode~=nil) and context.masterChefMode or ((db.superListMasterChef~=nil) and db.superListMasterChef or 'auto')
+    local brMode=(context.barteringMode~=nil) and context.barteringMode or ((db.superListBartering~=nil) and db.superListBartering or 'auto')
+    local legFn=(ns.RecipeStats and ns.RecipeStats.ResolveLegacy) or (ns.SuperListModel and ns.SuperListModel.ResolveLegacy)
+    local leg=legFn and legFn({masterChefMode=mcMode,barteringMode=brMode}) or nil
     return tostring(context.econInfo and context.econInfo.effectiveKey or '')..'\31'
         ..tostring((ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion()) or ns.priceCacheEpoch or 0)..'\31'
         ..tostring(db.priceSource or '')..'\31'..tostring(db.applyAHCut)..'\31'
@@ -3803,7 +3812,9 @@ local function computeDatasetSig(context)
         ..tostring(statsContext and statsContext.favorCopper or '')..'\31'..tostring(context.charKey or '')..'\31'
         ..(context.craftableAllChars==true and '1' or '0')..'\31'..tostring(ns.RecipeStats.GetCatalog())..'\31'
         ..tostring(effectiveLedgerVersion(store) or '')..'\31'..tostring(store and store.db or '')..'\31'
-        ..tostring(time and math.floor(time()/86400) or '')
+        ..tostring(time and math.floor(time()/86400) or '')..'\31'
+        ..tostring(mcMode)..'\31'..tostring(brMode)..'\31'
+        ..tostring(leg and leg.masterChef or 0)..'\31'..tostring(leg and leg.bartering or 0)
 end
 local function snapshotValue(value)
     if type(value)~='table' then return value end
@@ -3883,6 +3894,8 @@ local function syncEvaluationState(context, sig)
             evaluation={}
             for k,v in pairs(statsContext) do evaluation[k]=v end
         else
+            local rawMc=(context.masterChefMode~=nil) and context.masterChefMode or db.superListMasterChef
+            local rawBr=(context.barteringMode~=nil) and context.barteringMode or db.superListBartering
             evaluation={
                 ownedCounts=context.counts,
                 profMap=snapshotValue(context.profMap),
@@ -3893,6 +3906,8 @@ local function syncEvaluationState(context, sig)
                 subCraftMode=context.subCraftMode,
                 subCraftOverrides=snapshotValue(context.subCraftOverrides),
                 outlierPrices=snapshotValue(db.outlierPrices),
+                masterChefMode=(rawMc~=nil and rawMc~='auto') and rawMc or nil,
+                barteringMode=(rawBr~=nil and rawBr~='auto') and rawBr or nil,
             }
         end
         evaluation.revision=nil; evaluation.hostRevision=nil; evaluation.dataset=sig
@@ -4106,6 +4121,7 @@ function provider.Refresh(context)
     sidebar.recCraftFilterBtn:SetText(host.findLabel(ns.CRAFTABLE_FILTERS,db.craftableFilter or 'all'))
     sidebar.recDemandFilterBtn:SetText(host.findLabel(ns.DEMAND_FILTERS,db.demandFilter or 'all'))
     sidebar.bisOnlyCheck:SetChecked(db.bisOnly==true)
+    if host.syncSuperListLegacyControls then host.syncSuperListLegacyControls() end
     if not active() then provider.CancelPresentation(); return end
     -- Accept dependency changes together after their notification burst has settled.
     if reconcilePending and next(changes) then return end
@@ -6649,7 +6665,11 @@ function provider.ToggleColumnSettings(force)
 end
 function provider.GetSidebarControls()
     local s=host.sidebar
-    return {s.sellBtn,view.categoryButton,view.sourceButton,view.skillControl,s.recCraftFilterBtn,s.recDemandFilterBtn,s.subCraftBtn,view.resetFiltersButton}
+    local list={s.sellBtn,view.categoryButton,view.sourceButton,view.skillControl,s.recCraftFilterBtn,s.recDemandFilterBtn,s.subCraftBtn}
+    if s.superListMasterChefBtn then list[#list+1]=s.superListMasterChefBtn end
+    if s.superListBarteringBtn then list[#list+1]=s.superListBarteringBtn end
+    list[#list+1]=view.resetFiltersButton
+    return list
 end
 MerchantMasterAPI.RegisterSuperList(provider)
 
@@ -6667,7 +6687,7 @@ do
     for _, col in ipairs(C.VENDOR_COLUMNS) do C.VENDOR_BY_KEY[col.key] = col end
 
     C.MOAT_FILTERS = {
-        {key='all', label='All Moats'},
+        {key='all', label='All Depths'},
         {key='vendor_loop', label='Vendor Loop (Inf)'},
         {key='ah_only', label='AH Crafts Only'},
         {key='deep', label='Infinite & Deep'},
@@ -6675,7 +6695,7 @@ do
         {key='moment', label='Moment Only'},
     }
     C.MOAT_PILL_LABELS = {
-        all = 'All Moats',
+        all = 'All Depths',
         vendor_loop = 'Vendor Loop',
         ah_only = 'AH Only',
         deep = 'Inf & Deep',
@@ -7077,7 +7097,7 @@ do
     end
 
     function H.findMoatLabel(key)
-        return C.MOAT_PILL_LABELS[key] or H.findOptionLabel(C.MOAT_FILTERS, key, 'All Moats')
+        return C.MOAT_PILL_LABELS[key] or H.findOptionLabel(C.MOAT_FILTERS, key, 'All Depths')
     end
 
     function H.findYieldModeLabel(key)
@@ -7575,7 +7595,7 @@ do
         local moat = row.moat
         if type(moat) == 'table' then
             GameTooltip:AddLine(' ')
-            GameTooltip:AddLine('Buy Moat: ' .. text(moat.label ~= '' and moat.label or moat.short), 1, 0.82, 0)
+            GameTooltip:AddLine('Buy Depth: ' .. text(moat.label ~= '' and moat.label or moat.short), 1, 0.82, 0)
             if text(moat.reason) ~= '' then
                 GameTooltip:AddLine(moat.reason, 0.80, 0.90, 1, true)
             end
@@ -7627,10 +7647,10 @@ do
         local moat = row.moat
         GameTooltip:SetOwner(owner, 'ANCHOR_RIGHT')
         if GameTooltip.ClearLines then GameTooltip:ClearLines() end
-        local title = (text(row.name) ~= '' and row.name or 'Recipe') .. ' — Buy Moat'
+        local title = (text(row.name) ~= '' and row.name or 'Recipe') .. ' -- Buy Depth'
         GameTooltip:AddLine(title, 1, 0.82, 0)
         if type(moat) ~= 'table' then
-            GameTooltip:AddLine('Buy Moat data unavailable.', 0.8, 0.8, 0.8, true)
+            GameTooltip:AddLine('Buy Depth data unavailable.', 0.8, 0.8, 0.8, true)
             H.liftAndShowTooltip()
             return
         end
@@ -10276,7 +10296,7 @@ do
         end)
         uiCache.hookBtnScript(v.honoredBtn, 'OnLeave', function() if GameTooltip then GameTooltip:Hide() end end)
 
-        v.moatFilterBtn = T.CreatePlateButton(row2, 'All Moats', 116, 24, {variant='secondary', pill=true, dropdown=true, fontSize=11})
+        v.moatFilterBtn = T.CreatePlateButton(row2, 'All Depths', 116, 24, {variant='secondary', pill=true, dropdown=true, fontSize=11})
         addLeftBtn(v.moatFilterBtn, 116)
         v.moatFilterBtn:RegisterForClicks('LeftButtonUp', 'RightButtonUp')
         v.moatFilterBtn:SetScript('OnClick', function(self, button)
@@ -10299,9 +10319,9 @@ do
         end)
         uiCache.hookBtnScript(v.moatFilterBtn, 'OnEnter', function(self)
             GameTooltip:SetOwner(self, 'ANCHOR_BOTTOMRIGHT')
-            GameTooltip:AddLine('Buy Moat Depth Filter', 1, 0.82, 0)
+            GameTooltip:AddLine('Buy Depth Filter', 1, 0.82, 0)
             GameTooltip:AddLine('Filter recipes by reagent depth: Infinite (all vendor), Deep (50+ crafts), Steady (15+ crafts), Thin, or Moment (flash dips / <5 crafts).', 1, 1, 1, true)
-            GameTooltip:AddLine('Right-click: All Moats.', 0.7, 0.9, 1)
+            GameTooltip:AddLine('Right-click: All Depths.', 0.7, 0.9, 1)
             H.liftAndShowTooltip()
         end)
         uiCache.hookBtnScript(v.moatFilterBtn, 'OnLeave', function() if GameTooltip then GameTooltip:Hide() end end)
@@ -10794,7 +10814,7 @@ do
         uiCache.hookBtnScript(v.resetFiltersButton, 'OnEnter', function(self)
             GameTooltip:SetOwner(self, 'ANCHOR_RIGHT')
             GameTooltip:AddLine('Reset ' .. spec.title .. ' Filters', 1, 0.82, 0)
-            GameTooltip:AddLine('Resets Search, Profession, Sources, Skill range, Legacy overrides, Buy Moat, and Sub-Craft mode.', 1, 1, 1, true)
+            GameTooltip:AddLine('Resets Search, Profession, Sources, Skill range, Legacy overrides, Buy Depth, and Sub-Craft mode.', 1, 1, 1, true)
             H.liftAndShowTooltip()
         end)
         uiCache.hookBtnScript(v.resetFiltersButton, 'OnLeave', function() if GameTooltip then GameTooltip:Hide() end end)
@@ -10949,7 +10969,7 @@ do
                 {key='maxVendor',label='Max Vendor',width=66,minWidth=60,grow=14,align='RIGHT',money=true,currencySection='table_vendor_crafter',hint='Max Vendor: maximum NPC vendor sell revenue per craft on a Master Chef double-proc.'},
                 {key='avgProfit',label='Avg Profit',width=70,minWidth=64,grow=18,align='RIGHT',money=true,moneySigned=true,currencySection='table_vendor_crafter',defaultAsc=false,hint='Avg Profit: expected net vendor profit per craft (Avg Vendor - Craft Cost). Only Avg Profit > 0 rows are shown.'},
                 {key='marginPct',label='Margin',width=50,minWidth=42,grow=14,align='RIGHT',defaultAsc=false,hint='Margin: expected return on craft cost (Avg Profit / Craft Cost).'},
-                {key='moatScore',label='Buy Moat',width=82,minWidth=64,grow=45,align='CENTER',defaultAsc=false,hint='Buy Moat: how many profitable crafts exist in AH reagent depth before hitting supply or break-even walls.'},
+                {key='moatScore',label='Buy Depth',width=82,minWidth=64,grow=45,align='CENTER',defaultAsc=false,hint='Buy Depth: how many profitable crafts exist in AH reagent depth before hitting supply or break-even walls.'},
                 {key='profitableCrafts',label='Max Crafts',width=60,minWidth=48,grow=16,align='RIGHT',defaultAsc=false,hint='Max Crafts: maximum profitable crafts supported by AH depth (Inf for unlimited vendor loops). Hover for safe/plan limits.'},
                 {key='buyCeiling',label='Buy Up To',width=70,minWidth=62,grow=14,align='RIGHT',money=true,currencySection='table_vendor_crafter',defaultAsc=false,hint='Buy Up To: marginal craft cost of the last profitable craft before hitting the break-even price wall (Vendor if all-vendor).'},
                 {key='totalProfitCap',label='Profit Cap',width=70,minWidth=62,grow=14,align='RIGHT',money=true,moneySigned=true,currencySection='table_vendor_crafter',defaultAsc=false,hint='Profit Cap: realizable profit in the active Top-N Plan (or standalone total profit cap across profitable reagent lots).'},
@@ -10992,7 +11012,7 @@ do
                 {key='maxDE',label='Max DE',width=66,minWidth=60,grow=14,align='RIGHT',money=true,currencySection='table_disenchant_crafter',hint='Max DE: best-case net AH disenchant roll per craft after AH cut.'},
                 {key='avgProfit',label='Avg Profit',width=70,minWidth=64,grow=18,align='RIGHT',money=true,moneySigned=true,currencySection='table_disenchant_crafter',defaultAsc=false,hint='Avg Profit: expected net disenchant profit per craft (Avg DE - Craft Cost).'},
                 {key='marginPct',label='Margin',width=50,minWidth=42,grow=14,align='RIGHT',defaultAsc=false,hint='Margin: expected return on craft cost (Avg Profit / Craft Cost).'},
-                {key='moatScore',label='Buy Moat',width=82,minWidth=64,grow=45,align='CENTER',defaultAsc=false,hint='Buy Moat: how many profitable crafts exist in AH reagent depth before hitting supply or break-even walls.'},
+                {key='moatScore',label='Buy Depth',width=82,minWidth=64,grow=45,align='CENTER',defaultAsc=false,hint='Buy Depth: how many profitable crafts exist in AH reagent depth before hitting supply or break-even walls.'},
                 {key='profitableCrafts',label='Max Crafts',width=60,minWidth=48,grow=16,align='RIGHT',defaultAsc=false,hint='Max Crafts: maximum profitable crafts supported by AH depth (Inf for unlimited vendor loops).'},
                 {key='buyCeiling',label='Buy Up To',width=70,minWidth=62,grow=14,align='RIGHT',money=true,currencySection='table_disenchant_crafter',defaultAsc=false,hint='Buy Up To: marginal craft cost of the last profitable craft before hitting the break-even price wall.'},
                 {key='totalProfitCap',label='Profit Cap',width=70,minWidth=62,grow=14,align='RIGHT',money=true,moneySigned=true,currencySection='table_disenchant_crafter',defaultAsc=false,hint='Profit Cap: realizable profit in the active Top-N Plan (or standalone total profit cap across profitable reagent lots).'},

@@ -226,10 +226,14 @@ do
 	local toolbarAvailW = hdrW - tbLeftX - controlsSpan
 	check(toolbarAvailW >= 260,
 		"Goblin 1136px toolbar fits statusCapsule + toolsBtn cleanly even with max 184px cart (avail=" .. tostring(toolbarAvailW) .. ")")
-	-- Verify sidebarCollapseBtn clears Baron portrait & scopeSeg
+	-- Verify scopeSeg/charScopeSeg removed and sidebarCollapseBtn aligns with top-anchored searchWrap
 	local cPt, cRel, cRelPt, cX, cY = collapseBtn:GetPoint(1)
-	check(cPt == "TOPRIGHT" and cRel == sidebar and cRelPt == "TOPRIGHT" and cX == -10 and cY == -39,
-		"Goblin sidebarCollapseBtn sits at TOPRIGHT (-10, -39) clear of scopeSeg and Baron portrait")
+	local swPt, swRel, swRelPt, swX, swY = ui.searchWrap:GetPoint(1)
+	check(ui.scopeSeg == nil and ui.charScopeSeg == nil, "Goblin skin has no scopeSeg or charScopeSeg widget")
+	check(swPt == "TOPLEFT" and swRel == sidebar and swRelPt == "TOPLEFT" and swX == 12 and swY == -8,
+		"Goblin searchWrap anchors cleanly at top of sidebar TOPLEFT (12, -8) with zero dead gap")
+	check(cPt == "TOPRIGHT" and cRel == sidebar and cRelPt == "TOPRIGHT" and cX == -10 and cY == -9,
+		"Goblin sidebarCollapseBtn sits at TOPRIGHT (-10, -9) aligned with searchWrap")
 end
 app.setSidebarCollapsed(false)
 check(panel:GetWidth() == 1320 and ui.brandSubFs:IsShown(), "Goblin 1320px expanded restores brandSubFs and 1320 width")
@@ -673,17 +677,22 @@ do
 	check(ui.statusCapsule._compactEcon == true and wGob1320 <= 200,
 		"Goblin 1320px expanded engages compactEcon cleanly (w=" .. tostring(wGob1320) .. ")")
 
-	-- Apple 1140px collapsed: with 102px empty cart (CORE-076 +36px fix) fits 308px, and with 184px max cart engages compactEcon cleanly
+	-- Apple 1140px collapsed: without scopeSeg in toolbar, full statusCapsule fits cleanly for both 102px empty cart and 184px max cart;
+	-- narrow toolbar still engages compactEcon cleanly without overlap
 	app.applyUiSkin("standard")
 	wCtrl:SetSize(1320, 730)
 	app.setSidebarCollapsed(true)
 	local wApp1140Empty = ui._updateStatusCapsuleWidth("Auto \194\183 Normal \194\183 Horde", "AH Ready")
-	check(ui.statusCapsule._compactEcon == false and wApp1140Empty <= 308,
+	check(ui.statusCapsule._compactEcon == false and wApp1140Empty <= 440,
 		"Apple 1140px collapsed with 102px cart fits full statusCapsule (w=" .. tostring(wApp1140Empty) .. ")")
 	if ui.topCartBtn then ui.topCartBtn:SetWidth(184) end
 	local wApp1140 = ui._updateStatusCapsuleWidth("Auto \194\183 Normal \194\183 Horde", "AH Ready")
-	check(ui.statusCapsule._compactEcon == true and wApp1140 <= 192,
-		"Apple 1140px collapsed with 184px cart engages compactEcon cleanly (w=" .. tostring(wApp1140) .. ")")
+	check(ui.statusCapsule._compactEcon == false and wApp1140 <= 440,
+		"Apple 1140px collapsed with 184px cart fits full statusCapsule without scopeSeg (w=" .. tostring(wApp1140) .. ")")
+	ui.toolbar:SetWidth(440)
+	local wAppNarrow = ui._updateStatusCapsuleWidth("Auto \194\183 Normal \194\183 Horde", "AH Ready")
+	check(ui.statusCapsule._compactEcon == true and wAppNarrow <= 200,
+		"Apple narrow toolbar (tbW=440) still engages compactEcon cleanly (w=" .. tostring(wAppNarrow) .. ")")
 
 	app.setSidebarCollapsed(false)
 	if rb then rb:SetWidth(origRbW) end
@@ -897,24 +906,19 @@ do
 		and ui.trafficLights.minBtn:IsMouseEnabled() == true and ui.trafficLights.maxBtn:IsMouseEnabled() == true,
 		"R2 #3 after close: trafficLights re-enabled on finishFlyoutClose")
 
-	-- Goblin -> Standard skin switch mid-close must still restore scopeSeg mouse state
+	-- Goblin -> Standard skin switch mid-close must stay nil-safe and restore searchWrap/searchBox mouse state
 	app.applyUiSkin("goblin")
 	app.openSidebarFlyout(true)
-	check(ui.scopeSeg and ui.scopeSeg.frame:GetParent() == sidebar, "R2 #3 Goblin: scopeSeg parented to sidebar")
+	check(ui.scopeSeg == nil and ui.charScopeSeg == nil, "R2 #3 Goblin: scopeSeg/charScopeSeg cleanly removed")
+	check(ui.searchWrap and ui.searchWrap:GetParent() == sidebar and ui.searchWrap:IsMouseEnabled() == true,
+		"R2 #3 Goblin open: searchWrap parented to sidebar and mouse-enabled")
 	app.closeSidebarFlyout(true)
-	check(app._sidebarFlyoutClosing == true and ui.scopeSeg.frame:IsMouseEnabled() == false,
-		"R2 #3 Goblin closing: scopeSeg.frame disabled during flyoutClosing")
-	for k, btn in pairs(ui.scopeSeg.buttons or {}) do
-		check(btn:IsMouseEnabled() == false, "R2 #3 Goblin closing: scopeSeg button '" .. tostring(k) .. "' disabled")
-	end
+	check(app._sidebarFlyoutClosing == true and ui.searchWrap:IsMouseEnabled() == false and ui.searchBox:IsMouseEnabled() == false,
+		"R2 #3 Goblin closing: searchWrap/searchBox disabled during flyoutClosing")
 	app.applyUiSkin("standard")
-	check(ui.scopeSeg.frame:GetParent() ~= sidebar, "R2 #3 mid-close switch moved scopeSeg back to toolbar")
 	ns._mmHostAnim.Step(0.25)
-	check(not app._sidebarFlyoutClosing and ui.scopeSeg.frame:IsMouseEnabled() == true,
-		"R2 #3 post-switch finishFlyoutClose: scopeSeg.frame restored even after goblin->standard switch")
-	for k, btn in pairs(ui.scopeSeg.buttons or {}) do
-		check(btn:IsMouseEnabled() == true, "R2 #3 post-switch finishFlyoutClose: scopeSeg button '" .. tostring(k) .. "' restored")
-	end
+	check(not app._sidebarFlyoutClosing and ui.searchWrap:IsMouseEnabled() == true and ui.searchBox:IsMouseEnabled() == true,
+		"R2 #3 post-switch finishFlyoutClose: searchWrap/searchBox restored cleanly after goblin->standard switch")
 	app.setSidebarCollapsed(false)
 end
 

@@ -2944,8 +2944,49 @@ function H.buildHeadlines(allStocks, summary, rangeKey, watchlistCount, trackedC
         stories[#stories + 1] = story
     end
 
+    local cd = ns.CraftDefense
+    local craftOut = {}
     for i = 1, #allStocks do
         local st = allStocks[i]
+
+        -- Track D: Resolve craft supply profile even when st.kind == "item" (exempt raw skinning upcycles).
+        local itemIsCrafted = false
+        local itemMoatTier, itemMoatMask = nil, 0
+        local itemIsLvl = false
+        local itemElasticCeilC = nil
+        if st.itemID and cd and type(cd.GetItemMoatTier) == "function"
+            and not (type(ns.DE_MAT_INFO) == "table" and ns.DE_MAT_INFO[st.itemID] ~= nil) then
+            local mt, mm = cd.GetItemMoatTier(st.itemID)
+            if mt ~= nil then
+                local isLvl, lvlReason = false, nil
+                if type(cd.ClassifyLevelingByproduct) == "function" then
+                    isLvl, lvlReason = cd.ClassifyLevelingByproduct(st.itemID, econKey)
+                end
+                if lvlReason ~= "STRUCTURAL_RAW_UPCYCLE" then
+                    itemIsCrafted = true
+                    itemMoatTier = mt
+                    itemMoatMask = mm or 0
+                    itemIsLvl = (itemMoatTier < 3) and (isLvl == true) and (lvlReason ~= "HYBRID_MOAT_OVERRIDE")
+                    if type(cd.GetNormalizedCraftCost) == "function" then
+                        local ncc = cd.GetNormalizedCraftCost(st.itemID, econKey, {
+                            role = "mid",
+                            allowSubCraft = true,
+                            out = craftOut,
+                        })
+                        if type(ncc) == "number" and ncc > 0 then
+                            local mult = (type(cd.GetElasticCeilingMult) == "function")
+                                and cd.GetElasticCeilingMult(itemMoatTier, itemMoatMask, st.vol)
+                                or 0
+                            if mult and mult > 0 then
+                                itemElasticCeilC = floor(ncc * mult + 0.5)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        local craftFeederBlocked = itemIsLvl
+            or (itemElasticCeilC ~= nil and itemElasticCeilC > 0 and st.ahPrice ~= nil and st.ahPrice >= itemElasticCeilC)
 
         -- 1. Craft Cost Spikes / Drops (category = "costs")
         if (st.craftCount or 0) >= 1 and st.craftCost and st.craftCost > 0
@@ -2991,7 +3032,7 @@ function H.buildHeadlines(allStocks, summary, rangeKey, watchlistCount, trackedC
         -- 2. Heavily Bought Reagent Dips & Supply Surges (category = "deals")
         if (st.buyCount or 0) >= 1 and st.ahPrice and st.ahPrice > 0 then
             if st.ledgerAvgBuyPrice and st.ledgerAvgBuyPrice > 0 and st.buyDeltaPct then
-                if st.buyDeltaPct <= C.DEAL_DIP_PCT_THRESHOLD then
+                if st.buyDeltaPct <= C.DEAL_DIP_PCT_THRESHOLD and (not craftFeederBlocked) then
                     local title = format("%s dipped %.1f%% below your %s avg buy (now %s, %d listed) - Prime Buy Zone",
                         st.name,
                         st.buyDeltaPct,
@@ -3024,6 +3065,7 @@ function H.buildHeadlines(allStocks, summary, rangeKey, watchlistCount, trackedC
                         H.formatCopper(st.ledgerAvgBuyPrice),
                         H.formatCopper(st.ahPrice),
                         st.vol or 0)
+                    local itemNoun = itemIsCrafted and "crafted item" or "reagent"
                     pushStory({
                         id = "cost_buy:" .. st.key,
                         category = "costs",
@@ -3031,19 +3073,19 @@ function H.buildHeadlines(allStocks, summary, rangeKey, watchlistCount, trackedC
                         severity = "alert",
                         tone = "bad",
                         title = title,
-                        detail = format("Frequently bought reagent (x%d in 30d) is trading above your %s avg buy. Consider waiting for %s.",
-                            st.buyCount, H.formatCopper(st.ledgerAvgBuyPrice), st.bestBuyText or "--"),
+                        detail = format("Frequently bought %s (x%d in 30d) is trading above your %s avg buy. Consider waiting for %s.",
+                            itemNoun, st.buyCount, H.formatCopper(st.ledgerAvgBuyPrice), st.bestBuyText or "--"),
                         stockKey = st.key,
                         itemID = st.itemID,
                         spellID = st.spellID,
                         targetName = st.name,
-                        cartItemID = st.itemID,
-                        cartName = st.name,
-                        cartQty = max(5, min(100, st.buyCount)),
+                        cartItemID = (not craftFeederBlocked) and st.itemID or nil,
+                        cartName = (not craftFeederBlocked) and st.name or nil,
+                        cartQty = (not craftFeederBlocked) and max(5, min(100, st.buyCount)) or nil,
                         priority = 82 + st.buyDeltaPct,
                     })
                 end
-            elseif st.deltaPct and st.deltaPct <= C.DEAL_DIP_PCT_THRESHOLD and st.baseline then
+            elseif st.deltaPct and st.deltaPct <= C.DEAL_DIP_PCT_THRESHOLD and st.baseline and (not craftFeederBlocked) then
                 local title = format("%s dipped %.1f%% vs avg (%s -> %s, %d listed) - Buy Zone",
                     st.name, st.deltaPct, H.formatCopper(st.baseline), H.formatCopper(st.ahPrice), st.vol or 0)
                 pushStory({
@@ -3068,9 +3110,14 @@ function H.buildHeadlines(allStocks, summary, rangeKey, watchlistCount, trackedC
 
             if (st.vol or 0) > 0 and st.avgVol and st.avgVol > 0
                 and st.vol >= st.avgVol * C.SURGE_VOL_RATIO
-                and (not st.buyDeltaPct or st.buyDeltaPct <= 2.0) then
+                and (not st.buyDeltaPct or st.buyDeltaPct <= 2.0)
+                and (not craftFeederBlocked)
+                and (itemMoatTier == nil or itemMoatTier >= 3) then
                 local title = format("%s supply surged to %d listed (avg %d) at %s",
                     st.name, st.vol, floor(st.avgVol + 0.5), H.formatCopper(st.ahPrice))
+                local surgeDetail = itemIsCrafted
+                    and format("Heavy AH supply on a cooldown-capped craft you bought x%d recently. Verify mat cost before restocking.", st.buyCount)
+                    or format("Heavy AH supply on a reagent you bought x%d recently. Good window to restock.", st.buyCount)
                 pushStory({
                     id = "surge:" .. st.key,
                     category = "deals",
@@ -3078,7 +3125,7 @@ function H.buildHeadlines(allStocks, summary, rangeKey, watchlistCount, trackedC
                     severity = "down",
                     tone = "good",
                     title = title,
-                    detail = format("Heavy AH supply on a reagent you bought x%d recently. Good window to restock.", st.buyCount),
+                    detail = surgeDetail,
                     stockKey = st.key,
                     itemID = st.itemID,
                     spellID = st.spellID,
@@ -3095,6 +3142,7 @@ function H.buildHeadlines(allStocks, summary, rangeKey, watchlistCount, trackedC
         if st.isWatched then
             if st.deltaPct and abs(st.deltaPct) >= C.WATCH_MOVER_PCT_THRESHOLD and st.baseline then
                 local isUp = st.deltaPct > 0
+                local allowMoverCart = (not isUp) and (not craftFeederBlocked)
                 local title = format("%s %s %s vs avg (%s -> %s)",
                     st.name,
                     isUp and "rallied" or "pulled back",
@@ -3114,9 +3162,9 @@ function H.buildHeadlines(allStocks, summary, rangeKey, watchlistCount, trackedC
                     itemID = st.itemID,
                     spellID = st.spellID,
                     targetName = st.name,
-                    cartItemID = (not isUp) and st.itemID or nil,
-                    cartName = (not isUp) and st.name or nil,
-                    cartQty = (not isUp) and 5 or nil,
+                    cartItemID = allowMoverCart and st.itemID or nil,
+                    cartName = allowMoverCart and st.name or nil,
+                    cartQty = allowMoverCart and 5 or nil,
                     priority = 68 + abs(st.deltaPct),
                 })
             end

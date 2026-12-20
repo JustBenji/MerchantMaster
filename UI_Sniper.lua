@@ -1678,8 +1678,17 @@ local function createPooledTable(parent, columns, opts)
 				if fs.SetWordWrap then fs:SetWordWrap(false) end
 				if fs.SetMaxLines then fs:SetMaxLines(1) end
 				applyFont(fs, 11, "regular")
+				local badgeFs = cell:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+				badgeFs:SetPoint("RIGHT", cell, "RIGHT", -4, 0)
+				badgeFs:SetJustifyH("RIGHT")
+				if badgeFs.SetWordWrap then badgeFs:SetWordWrap(false) end
+				if badgeFs.SetMaxLines then badgeFs:SetMaxLines(1) end
+				applyFont(badgeFs, 9.5, "semibold")
+				badgeFs:Hide()
 				cell.icon = ic
 				cell.fs = fs
+				cell.badgeFs = badgeFs
+				cell._badgeShown = false
 				row.cells[idx] = cell
 			elseif col.kind == "action" then
 				local cell = CreateFrame("Frame", nil, row)
@@ -2663,14 +2672,25 @@ local function buildLadderPanel(parent, onClose)
 			else
 				lotText = format("%d %s", totalLots, totalLots == 1 and "lot" or "lots")
 			end
-			subtitleFs:SetText(format("Price Ladder · Equipment (%sx, %s @ avg %s -> Total %s)", formatInt(buyQty), lotText, formatMoney(avgBuy), formatMoney(totalCost)))
+			subtitleFs:SetText(format("Price Ladder | Equipment (%sx, %s @ avg %s -> Total %s)", formatInt(buyQty), lotText, formatMoney(avgBuy), formatMoney(totalCost)))
 		else
-			subtitleFs:SetText(format("Price Ladder · Commodity (Buy %s @ avg %s -> Total %s)", formatInt(buyQty), formatMoney(avgBuy), formatMoney(totalCost)))
+			subtitleFs:SetText(format("Price Ladder | Commodity (Buy %s @ avg %s -> Total %s)", formatInt(buyQty), formatMoney(avgBuy), formatMoney(totalCost)))
 		end
 
 		local capNote = ""
 		if nextTier > 0 and relist > 0 and relist < (nextTier - 1) then
 			capNote = " [Ref Cap]"
+		end
+		if state._h and type(state._h.resolveSniperBadges) == "function" then
+			local actD, riskD, moatD = state._h.resolveSniperBadges(deal, "gap")
+			if riskD and riskD.bracket then
+				capNote = capNote .. " " .. riskD.bracket
+			elseif actD and actD.key == "ACT_BUY_MAT" and actD.bracket then
+				capNote = capNote .. " " .. actD.bracket
+			end
+			if moatD and moatD.bracket then
+				capNote = capNote .. " " .. moatD.bracket
+			end
 		end
 		econFs:SetText(format(
 			"Relist: %s%s  |  AH Cut (%d%%): -%s  |  Deposit Risk (%dh): %s  |  Net: %s (%s ROI)  |  Est. Sell: %s (%.1f/d)",
@@ -2930,6 +2950,125 @@ do
 	H.collectGapDeals = collectGapDeals
 	H.buildLadderPanel = buildLadderPanel
 	H.layoutGapFilterCard = layoutGapFilterCard
+
+	-- Unified ns.BadgeSpec helpers (zero runtime table/closure allocs; graceful fallback when nil)
+	function H.resolveSniperBadges(deal, laneKey)
+		local BS = ns.BadgeSpec
+		if not (BS and type(deal) == "table") then return nil, nil, nil end
+		local actDesc = nil
+		if deal.actionKey ~= nil then
+			actDesc = BS.GetAction(deal.actionKey)
+		end
+		if not actDesc then
+			if deal.belowMatVerified == true or deal.isBelowMat == true or deal.isBelowMatBargain == true then
+				actDesc = BS.GetAction("BUY_MAT")
+			elseif laneKey == "vendor" then
+				actDesc = BS.GetAction("VEND")
+			elseif laneKey == "de" then
+				actDesc = BS.GetAction("DE")
+			else
+				actDesc = BS.GetAction("FLIP")
+			end
+		end
+		local riskDesc = nil
+		if deal.riskKey ~= nil then
+			riskDesc = BS.GetRisk(deal.riskKey)
+		elseif deal.riskCode ~= nil then
+			riskDesc = BS.GetRisk(deal.riskCode)
+		elseif deal.craftRiskCode ~= nil then
+			riskDesc = BS.GetRisk(deal.craftRiskCode)
+		end
+		if not riskDesc then
+			if deal.craftFeeder == true or deal.isCraftFeeder == true or deal.craftFeederTrap == true or deal.craftFeederCapped == true then
+				riskDesc = BS.GetRisk("FEEDER")
+			elseif deal.isLevelingDump == true or deal.isLvlDump == true or deal.levelingDump == true then
+				riskDesc = BS.GetRisk("LVL_DUMP")
+			elseif deal.isBaitAsk1 == true or deal.baitAsk1 == true then
+				riskDesc = BS.GetRisk("BAIT_1")
+			elseif deal.deMatWickUp == true or deal.isNextTierWickUp == true or deal.wickUp == true or deal.hasWickUp == true then
+				riskDesc = BS.GetRisk("WICK_UP")
+			elseif deal.highUndercut == true or (safeNum(deal.rivalSellers, 0) >= 5) then
+				riskDesc = BS.GetRisk("HIGH_UC")
+			end
+		end
+		local moatDesc = nil
+		if deal.moatTier ~= nil then
+			moatDesc = BS.GetMoat(deal.moatTier, deal.moatMask)
+		elseif deal.craftMoatTier ~= nil then
+			moatDesc = BS.GetMoat(deal.craftMoatTier, deal.moatMask)
+		end
+		return actDesc, riskDesc, moatDesc
+	end
+
+	function H.paintItemBadge(itemCell, deal, laneKey, pal)
+		local bfs = itemCell and itemCell.badgeFs
+		if not bfs then return end
+		local BS = ns.BadgeSpec
+		local actDesc, riskDesc = H.resolveSniperBadges(deal, laneKey)
+		local pick = riskDesc
+		if not pick and actDesc and (actDesc.key == "ACT_BUY_MAT" or (deal and deal.actionKey ~= nil)) then
+			pick = actDesc
+		end
+		if pick and BS then
+			local isLight = (type(pal) == "table" and pal.mode == "light")
+			local bp = BS.GetPalette(pick.tone, isLight)
+			local lbl = pick.bracket or pick.text
+			if itemCell._badgeText ~= lbl then
+				itemCell._badgeText = lbl
+				bfs:SetText(lbl)
+			end
+			if bp and bp.txt then
+				setFsColor(bfs, bp.txt)
+			end
+			if not itemCell._badgeShown then
+				itemCell._badgeShown = true
+				bfs:Show()
+				if itemCell.fs then
+					itemCell.fs:ClearAllPoints()
+					itemCell.fs:SetPoint("LEFT", itemCell.icon, "RIGHT", 6, 0)
+					itemCell.fs:SetPoint("RIGHT", bfs, "LEFT", -4, 0)
+				end
+			end
+		else
+			if itemCell._badgeShown then
+				itemCell._badgeShown = false
+				itemCell._badgeText = nil
+				bfs:Hide()
+				if itemCell.fs then
+					itemCell.fs:ClearAllPoints()
+					itemCell.fs:SetPoint("LEFT", itemCell.icon, "RIGHT", 6, 0)
+					itemCell.fs:SetPoint("RIGHT", itemCell, "RIGHT", -4, 0)
+				end
+			end
+		end
+	end
+
+	function H.appendSniperBadgeTooltip(deal, laneKey)
+		if not (_G.GameTooltip and ns.BadgeSpec) then return end
+		local actDesc, riskDesc, moatDesc = H.resolveSniperBadges(deal, laneKey)
+		if actDesc and actDesc.tip and actDesc.tip ~= "" then
+			local ap = ns.BadgeSpec.GetPalette(actDesc.tone, false)
+			if ap and ap.txt then
+				_G.GameTooltip:AddLine(actDesc.tip, ap.txt[1], ap.txt[2], ap.txt[3], true)
+			else
+				_G.GameTooltip:AddLine(actDesc.tip, 0.85, 0.92, 1.0, true)
+			end
+		end
+		local ceilC = safeNum(deal.elasticCeilC or deal.craftCost or deal.normCraftC, 0)
+		if moatDesc or ceilC > 0 then
+			local moatTxt = (moatDesc and moatDesc.text) or "Crafted"
+			local valTxt = ceilC > 0 and format("%s (%s)", formatMoney(ceilC), moatTxt) or moatTxt
+			_G.GameTooltip:AddDoubleLine("Craft Ceiling / Moat:", valTxt, 0.78, 0.78, 0.82, 0.87, 0.83, 1.0)
+		end
+		if riskDesc and riskDesc.tip and riskDesc.tip ~= "" then
+			local rp = ns.BadgeSpec.GetPalette(riskDesc.tone, false)
+			if rp and rp.txt then
+				_G.GameTooltip:AddLine(riskDesc.tip, rp.txt[1], rp.txt[2], rp.txt[3], true)
+			else
+				_G.GameTooltip:AddLine(riskDesc.tip, 1.0, 0.82, 0.45, true)
+			end
+		end
+	end
 end
 
 local function buildGapView(parent)
@@ -3338,6 +3477,7 @@ local function buildGapView(parent)
 			_G.GameTooltip:AddDoubleLine("Relist / Next Wall:", format("%s / %s", formatMoney(H.getGapRelistPrice(deal)), formatMoney(H.getGapNextTier(deal))), 0.78, 0.78, 0.82, 1, 0.82, 0.2)
 			_G.GameTooltip:AddDoubleLine("Net Profit / ROI:", format("%s (%s)", formatMoney(H.getGapNetProfit(deal), true), formatPercent(H.getGapRoiPct(deal))), 0.78, 0.78, 0.82, 0.2, 0.85, 0.4)
 			_G.GameTooltip:AddDoubleLine("Est. Sell / Daily:", format("%s (%.1f/d)", formatHours(H.getGapEstHours(deal)), H.getGapDailySold(deal)), 0.78, 0.78, 0.82, 0.6, 0.82, 1)
+			if H.appendSniperBadgeTooltip then H.appendSniperBadgeTooltip(deal, "gap") end
 			_G.GameTooltip:AddLine("Left-Click: Price Ladder | Right-Click: Deep Analysis | Shift-Click: Link", 0.65, 0.72, 0.80)
 			UI._liftTooltip()
 			_G.GameTooltip:Show()
@@ -3349,6 +3489,7 @@ local function buildGapView(parent)
 			state._h.setTex(itemCell.icon, ic or (T and T.ASSETS and T.ASSETS.icon_coins) or "Interface\\Icons\\INV_Misc_QuestionMark")
 			state._h.setText(itemCell.fs, name)
 			setFsColor(itemCell.fs, qualityColorForDeal(quality, pal))
+			if state._h.paintItemBadge then state._h.paintItemBadge(itemCell, deal, "gap", pal) end
 
 			state._h.setText(row.cells[2], H.formatGapQty(deal))
 			setFsColor(row.cells[2], deal.kind == "item" and pal.textSecondary or pal.text)
@@ -3988,6 +4129,7 @@ local function buildVendorView(parent)
 				_G.GameTooltip:AddDoubleLine("Listed Qty / Total:", format("x%d  (%s)", qty, formatMoney(H.getVendorTotalProfit(deal), true)), 0.78, 0.78, 0.82, 0.2, 0.85, 0.4)
 			end
 			_G.GameTooltip:AddDoubleLine("Source:", safeStr(deal.source, "Snapshot"), 0.78, 0.78, 0.82, 0.6, 0.82, 1)
+			if H.appendSniperBadgeTooltip then H.appendSniperBadgeTooltip(deal, "vendor") end
 			_G.GameTooltip:AddLine("Right-Click: Deep Analysis | Shift-Click: Link", 0.65, 0.72, 0.80)
 			UI._liftTooltip()
 			_G.GameTooltip:Show()
@@ -3999,6 +4141,7 @@ local function buildVendorView(parent)
 			H.setTex(itemCell.icon, ic or (T and T.ASSETS and T.ASSETS.icon_coins) or "Interface\\Icons\\INV_Misc_QuestionMark")
 			H.setText(itemCell.fs, name)
 			setFsColor(itemCell.fs, qualityColorForDeal(quality, pal))
+			if H.paintItemBadge then H.paintItemBadge(itemCell, deal, "vendor", pal) end
 
 			H.setText(row.cells[2], formatMoney(H.getVendorAhPrice(deal)))
 			setFsColor(row.cells[2], pal.text)
@@ -4212,11 +4355,11 @@ end
 
 local DE_COLUMNS = {
 	{ key = "name",          label = "Item",          flex = true, align = "LEFT",   kind = "item",   hint = "Equipment listed below expected Disenchant value. Shift-click to link in chat." },
-	{ key = "qty",           label = "Qty",           width = 58,  minWidth = 44, align = "RIGHT",  hint = "Profitable Buy Moat / total listed (4/9 means 4 profitable out of 9 listed; <=N means Check needed for tiers)." },
+	{ key = "qty",           label = "Qty",           width = 58,  minWidth = 44, align = "RIGHT",  hint = "Profitable Buy Depth / total listed (4/9 means 4 profitable out of 9 listed; <=N means Check needed for tiers)." },
 	{ key = "ahPrice",       label = "AH Price",      width = 82,  align = "RIGHT",  money = true, currencySection = "disenchant", hint = "Cheapest Auction House buyout price per unit." },
 	{ key = "deValue",       label = "DE Value",      width = 82,  align = "RIGHT",  money = true, currencySection = "disenchant", hint = "Expected gross Disenchant material value (+20% with AS)." },
 	{ key = "profitPerUnit", label = "Profit / Unit", width = 84,  align = "RIGHT",  money = true, moneySigned = true, currencySection = "disenchant", hint = "Expected profit per unit (Effective DE Value - AH Price; applies dynamic 5%/15% AH cut when toggled ON)." },
-	{ key = "totalProfit",   label = "Max Profit",    width = 90,  align = "RIGHT",  bold = true, money = true, moneySigned = true, currencySection = "disenchant", hint = "Max potential Buy Moat profit across all profitable listings (Max DE Revenue - Total Buy Cost)." },
+	{ key = "totalProfit",   label = "Max Profit",    width = 90,  align = "RIGHT",  bold = true, money = true, moneySigned = true, currencySection = "disenchant", hint = "Max potential Buy Depth profit across all profitable listings (Max DE Revenue - Total Buy Cost)." },
 	{ key = "yieldSummary",  label = "Expected Mat",  width = 104, minWidth = 74, align = "LEFT",   hint = "Primary expected Disenchant material and drop rate." },
 	{ key = "source",        label = "Source",        width = 62,  minWidth = 50, align = "CENTER", hint = "Where the deal was detected on the Auction House." },
 	{ key = "status",        label = "Status",        width = 68,  minWidth = 56, align = "CENTER", hint = "Live verification and purchase state." },
@@ -4680,9 +4823,9 @@ local function buildDEView(parent)
 			end
 			_G.GameTooltip:AddDoubleLine("Expected Profit / Unit:", format("%s (%s ROI)", formatMoney(pUnit, true, "disenchant"), formatPercent(roi)), 0.78, 0.78, 0.82, 0.2, 0.85, 0.4)
 			if deal.depthVerified == true then
-				_G.GameTooltip:AddDoubleLine("Buy Moat (Qty):", format("%d profitable / %d listed", profQty, listedQty), 0.78, 0.78, 0.82, 0.65, 0.90, 1.0)
+				_G.GameTooltip:AddDoubleLine("Buy Depth (Qty):", format("%d profitable / %d listed", profQty, listedQty), 0.78, 0.78, 0.82, 0.65, 0.90, 1.0)
 			else
-				_G.GameTooltip:AddDoubleLine("Buy Moat (Qty):", format("Up to %d listed (click Check for exact listings)", listedQty), 0.78, 0.78, 0.82, 0.95, 0.82, 0.35)
+				_G.GameTooltip:AddDoubleLine("Buy Depth (Qty):", format("Up to %d listed (click Check for exact listings)", listedQty), 0.78, 0.78, 0.82, 0.95, 0.82, 0.35)
 			end
 			_G.GameTooltip:AddDoubleLine("Total Buy Cost:", formatMoney(totCost, nil, "disenchant"), 0.78, 0.78, 0.82, 1, 1, 1)
 			_G.GameTooltip:AddDoubleLine("Max DE Revenue:", formatMoney(totRev, nil, "disenchant"), 0.78, 0.78, 0.82, 1, 0.82, 0.2)
@@ -4755,6 +4898,7 @@ local function buildDEView(parent)
 				end
 			end
 			_G.GameTooltip:AddDoubleLine("Source:", safeStr(deal.source, "Snapshot"), 0.78, 0.78, 0.82, 0.6, 0.82, 1)
+			if H.appendSniperBadgeTooltip then H.appendSniperBadgeTooltip(deal, "de") end
 			_G.GameTooltip:AddLine("Right-Click: Deep Analysis | Shift-Click: Link", 0.65, 0.72, 0.80)
 			UI._liftTooltip()
 			_G.GameTooltip:Show()
@@ -4769,6 +4913,7 @@ local function buildDEView(parent)
 			state._h.setTex(itemCell.icon, ic or (T and T.ASSETS and T.ASSETS.icon_star) or "Interface\\Icons\\INV_Misc_QuestionMark")
 			state._h.setText(itemCell.fs, name)
 			setFsColor(itemCell.fs, qualityColorForDeal(quality, pal))
+			if H.paintItemBadge then H.paintItemBadge(itemCell, deal, "de", pal) end
 
 			local profQty = H.getDEProfitableQty(deal)
 			state._h.setText(row.cells[2], H.formatDEQty(deal))
@@ -5562,6 +5707,8 @@ function UI.GetViews()
 		contentHost = state.contentHost,
 	}
 end
+
+UI._h = state._h
 
 function UI.Layout()
 	if not state.built or not UI.IsShown() then return end

@@ -1486,6 +1486,17 @@ function H.showOpportunityTooltip(owner, row)
 	gt:AddLine("|cff" .. qHex .. tostring(row.name or "Unknown") .. "|r", 1, 1, 1)
 	gt:AddLine(format("Lv %d%s | %s | %d active | %s",
 		lv, twinkTag, tostring(row.slotKey or row.catLabel or "-"), row.liveCount or 1, depthTag), 0.72, 0.76, 0.84)
+	if ns.BadgeSpec then
+		local actD = ns.BadgeSpec.GetAction(row.isBelowMatSteal == true and "BUY_MAT" or "FLIP")
+		if actD and actD.tip and actD.tip ~= "" then
+			local ap = ns.BadgeSpec.GetPalette(actD.tone, false)
+			if ap and ap.txt then
+				gt:AddLine(actD.tip, ap.txt[1], ap.txt[2], ap.txt[3], true)
+			else
+				gt:AddLine(actD.tip, 0.82, 0.98, 0.90, true)
+			end
+		end
+	end
 
 	-- Block 2: Plain-English 5-Line "Why this price?" Waterfall (0 per-hover table allocs)
 	gt:AddLine(" ", 1, 1, 1)
@@ -1585,9 +1596,12 @@ function H.showOpportunityTooltip(owner, row)
 	end
 	if row.hasRecipe == true then
 		local mt = row.craftMoatTier or 0
+		local BS = ns.BadgeSpec
+		local moatD = BS and BS.GetMoat(mt, row.craftMoatMask) or nil
+		local moatStr = (moatD and moatD.text) or format("M%d", mt)
 		local cCode = tostring(row.craftRiskCode or (row.isCraftedGlut and "CRAFT_FEEDER" or "CRAFT_OK"))
 		local matStr = row.baseCraftCost and H.formatMoney(row.baseCraftCost) or "?"
-		gt:AddLine(format("Craft: Moat M%d | Mats: %s | %s", mt, matStr, cCode),
+		gt:AddLine(format("Craft: Moat %s | Mats: %s | %s", moatStr, matStr, cCode),
 			row.isBelowMatSteal and 0.35 or (row.isCraftedGlut and 1.0 or 0.78),
 			row.isBelowMatSteal and 0.88 or (row.isCraftedGlut and 0.45 or 0.82),
 			row.isBelowMatSteal and 0.90 or (row.isCraftedGlut and 0.45 or 0.88), true)
@@ -1627,11 +1641,19 @@ function H.showOpportunityTooltip(owner, row)
 	end
 	local flags = S._ttRoleParts
 	for i = #flags, 1, -1 do flags[i] = nil end
+	local BS = ns.BadgeSpec
 	if row.isCompCapped then flags[#flags + 1] = "[CompCap]" end
 	if row.isBaitTrap then flags[#flags + 1] = "[Bait]" end
 	if row.isLowballVerify then flags[#flags + 1] = "[Low!]" end
-	if row.isBelowMatSteal then flags[#flags + 1] = "[<MAT]" end
-	if row.isCraftedGlut then flags[#flags + 1] = (row.craftRiskCode == "LEVELING_DUMP" or row.craftRiskCode == "DUD_ROLL_DUMP") and "[LVL]" or "[FEEDER]" end
+	if row.isBelowMatSteal then
+		local bmD = BS and BS.GetAction("BUY_MAT") or nil
+		flags[#flags + 1] = (bmD and bmD.bracketShort) or "[<MAT]"
+	end
+	if row.isCraftedGlut then
+		local isLvl = (row.craftRiskCode == "LEVELING_DUMP" or row.craftRiskCode == "DUD_ROLL_DUMP")
+		local rD = BS and BS.GetRisk(isLvl and "LVL_DUMP" or "FEEDER") or nil
+		flags[#flags + 1] = isLvl and ((rD and rD.bracketShort) or "[LVL]") or ((rD and rD.bracket) or "[FEEDER]")
+	end
 	if row.isDepositTrap then flags[#flags + 1] = "[Trap]" end
 	if row.listStatus == "good" then flags[#flags + 1] = "[GoodList]" end
 	if row.listStatus == "bad" then flags[#flags + 1] = "[BadList]" end
@@ -2078,7 +2100,10 @@ function H.bindOppRow(r, data, tbl)
 				r._lastShowUC = showUC
 				c.name.ucBtn:SetShown(showUC)
 				if showUC and c.name.ucBtn.fs then
-					c.name.ucBtn.fs:SetText("|cff" .. badHex .. "[UC]|r")
+					local BS = ns.BadgeSpec
+					local isL = (pal and pal.mode == "light")
+					local ucCff = (BS and BS.GetPalette("danger", isL).cff) or ("|cff" .. badHex)
+					c.name.ucBtn.fs:SetText(ucCff .. "[UC]|r")
 				end
 				if c.name.fs then
 					c.name.fs:ClearAllPoints()
@@ -2091,25 +2116,38 @@ function H.bindOppRow(r, data, tbl)
 			local qHex = H.qualityHex(data.quality, pal)
 			local wf = data.wickFlags or 0
 			local hasUpperWick = (wf % 2 == 1) or (floor(wf / 8) % 2 == 1)
+			local BS = ns.BadgeSpec
+			local isL = (pal and pal.mode == "light")
 			local prefix = ""
 			if data.isUndercut == true then
 				prefix = ""
 			elseif data.isBaitTrap == true then
-				prefix = "|cff" .. badHex .. "[Bait]|r "
+				local p = BS and BS.GetPalette("danger", isL) or nil
+				prefix = (p and p.cff or ("|cff" .. badHex)) .. "[Bait]|r "
 			elseif data.isCraftedGlut == true and (data.craftRiskCode == "LEVELING_DUMP" or data.craftRiskCode == "DUD_ROLL_DUMP") then
-				prefix = "|cff" .. badHex .. "[LVL]|r "
+				local d = BS and BS.GetRisk("LVL_DUMP") or nil
+				local p = BS and BS.GetPalette((d and d.tone) or "danger", isL) or nil
+				prefix = (p and p.cff or ("|cff" .. badHex)) .. ((d and d.bracketShort) or "[LVL]") .. "|r "
 			elseif data.isCraftedGlut == true then
-				prefix = "|cff" .. badHex .. "[FEEDER]|r "
+				local d = BS and BS.GetRisk("FEEDER") or nil
+				local p = BS and BS.GetPalette((d and d.tone) or "danger", isL) or nil
+				prefix = (p and p.cff or ("|cff" .. badHex)) .. ((d and d.bracket) or "[FEEDER]") .. "|r "
 			elseif data.isLowballVerify == true then
-				prefix = "|cff" .. warnHex .. "[Low!]|r "
+				local p = BS and BS.GetPalette("warn", isL) or nil
+				prefix = (p and p.cff or ("|cff" .. warnHex)) .. "[Low!]|r "
 			elseif hasUpperWick then
-				prefix = "|cff" .. warnHex .. "[Wick]|r "
+				local p = BS and BS.GetPalette("warn", isL) or nil
+				prefix = (p and p.cff or ("|cff" .. warnHex)) .. "[Wick]|r "
 			elseif data.listStatus == "good" then
-				prefix = "|cff" .. okHex .. "[+]|r "
+				local p = BS and BS.GetPalette("buy", isL) or nil
+				prefix = (p and p.cff or ("|cff" .. okHex)) .. "[+]|r "
 			elseif data.listStatus == "bad" then
-				prefix = "|cff" .. badHex .. "[!]|r "
+				local p = BS and BS.GetPalette("danger", isL) or nil
+				prefix = (p and p.cff or ("|cff" .. badHex)) .. "[!]|r "
 			elseif data.isBelowMatSteal == true then
-				prefix = "|cff" .. blueHex .. "[<MAT]|r "
+				local d = BS and BS.GetAction("BUY_MAT") or nil
+				local p = BS and BS.GetPalette((d and d.tone) or "buymat", isL) or nil
+				prefix = (p and p.cff or ("|cff" .. blueHex)) .. ((d and d.bracketShort) or "[<MAT]") .. "|r "
 			end
 			c.name.fs:SetText(prefix .. "|cff" .. qHex .. tostring(data.name or "-") .. "|r")
 		end

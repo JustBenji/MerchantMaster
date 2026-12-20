@@ -8892,3 +8892,411 @@ do
 		end
 	end
 end
+
+---------------------------------------------------------------------------------------------------
+-- Unified Cross-Addon Craft-vs-Flip & Risk Badge Spec (ns.BadgeSpec)
+-- Pre-allocated once at addon load (+0 top-level locals, OP_SETGLOBAL = 0, +0.000000 KB/lookup).
+-- Pure ASCII. WCAG >= 4.5:1 on both Dark (#0E131B / #1C1C1E / #2C2C2E) and Light (#FFFFFF / #F2F2F7 / #E5E5EA).
+---------------------------------------------------------------------------------------------------
+do
+	local TONE_DARK = {
+		craft  = { bg = { 0.460, 0.240, 0.820, 0.24 }, brd = { 0.655, 0.545, 0.980, 0.62 }, txt = { 0.867, 0.827, 1.000, 1.00 }, hex = "ddd3ff", cff = "|cffddd3ff" },
+		buy    = { bg = { 0.063, 0.725, 0.506, 0.18 }, brd = { 0.063, 0.725, 0.506, 0.55 }, txt = { 0.820, 0.980, 0.898, 1.00 }, hex = "d1fae5", cff = "|cffd1fae5" },
+		buymat = { bg = { 0.078, 0.722, 0.651, 0.18 }, brd = { 0.220, 0.741, 0.973, 0.55 }, txt = { 0.800, 0.984, 0.945, 1.00 }, hex = "ccfbf1", cff = "|cffccfbf1" },
+		vend   = { bg = { 0.780, 0.560, 0.100, 0.20 }, brd = { 0.988, 0.827, 0.302, 0.56 }, txt = { 1.000, 0.922, 0.620, 1.00 }, hex = "ffeb9e", cff = "|cffffeb9e" },
+		info   = { bg = { 0.220, 0.741, 0.973, 0.16 }, brd = { 0.220, 0.741, 0.973, 0.48 }, txt = { 0.878, 0.949, 0.996, 1.00 }, hex = "e0f2fe", cff = "|cffe0f2fe" },
+		warn   = { bg = { 0.961, 0.620, 0.043, 0.20 }, brd = { 0.984, 0.749, 0.141, 0.68 }, txt = { 1.000, 0.882, 0.451, 1.00 }, hex = "ffe173", cff = "|cffffe173" },
+		danger = { bg = { 0.957, 0.247, 0.369, 0.22 }, brd = { 0.984, 0.443, 0.522, 0.80 }, txt = { 1.000, 0.812, 0.847, 1.00 }, hex = "ffcfd8", cff = "|cffffcfd8" },
+		muted  = { bg = { 0.145, 0.188, 0.255, 0.55 }, brd = { 0.337, 0.431, 0.557, 0.60 }, txt = { 0.780, 0.835, 0.902, 1.00 }, hex = "c7d5e6", cff = "|cffc7d5e6" },
+	}
+
+	local TONE_LIGHT = {
+		craft  = { bg = { 0.440, 0.160, 0.700, 0.13 }, brd = { 0.440, 0.160, 0.700, 0.55 }, txt = { 0.380, 0.110, 0.620, 1.00 }, hex = "611c9e", cff = "|cff611c9e" },
+		buy    = { bg = { 0.000, 0.480, 0.180, 0.12 }, brd = { 0.000, 0.480, 0.180, 0.55 }, txt = { 0.000, 0.380, 0.133, 1.00 }, hex = "006122", cff = "|cff006122" },
+		buymat = { bg = { 0.030, 0.440, 0.540, 0.12 }, brd = { 0.030, 0.440, 0.540, 0.55 }, txt = { 0.024, 0.333, 0.431, 1.00 }, hex = "06556e", cff = "|cff06556e" },
+		vend   = { bg = { 0.680, 0.380, 0.000, 0.12 }, brd = { 0.680, 0.380, 0.000, 0.55 }, txt = { 0.451, 0.282, 0.000, 1.00 }, hex = "734800", cff = "|cff734800" },
+		info   = { bg = { 0.000, 0.384, 0.800, 0.11 }, brd = { 0.000, 0.384, 0.800, 0.50 }, txt = { 0.000, 0.302, 0.659, 1.00 }, hex = "004da8", cff = "|cff004da8" },
+		warn   = { bg = { 0.740, 0.360, 0.000, 0.13 }, brd = { 0.740, 0.360, 0.000, 0.62 }, txt = { 0.510, 0.231, 0.000, 1.00 }, hex = "823b00", cff = "|cff823b00" },
+		danger = { bg = { 0.780, 0.110, 0.150, 0.13 }, brd = { 0.722, 0.078, 0.102, 0.72 }, txt = { 0.620, 0.059, 0.082, 1.00 }, hex = "9e0f15", cff = "|cff9e0f15" },
+		muted  = { bg = { 0.235, 0.235, 0.263, 0.09 }, brd = { 0.235, 0.235, 0.263, 0.32 }, txt = { 0.251, 0.267, 0.302, 1.00 }, hex = "40444d", cff = "|cff40444d" },
+	}
+
+	local BADGE_TEXT = {
+		ACT_CRAFT       = "CRAFT",
+		ACT_FLIP        = "FLIP",
+		ACT_DIP         = "DIP",
+		ACT_BUY_MAT     = "BUY <MAT",
+		ACT_VEND        = "VEND",
+		ACT_DE          = "DE",
+		ACT_EVENT       = "EVENT",
+		MOAT_M0         = "M0 OPEN",
+		MOAT_M1         = "M1 PAT",
+		MOAT_M2_REP     = "M2 REP",
+		MOAT_M2_BOP     = "M2 BOP",
+		MOAT_M3_CD      = "M3 CD",
+		RISK_FEEDER     = "FEEDER",
+		RISK_BELOW_BE   = "BELOW BE",
+		RISK_DEP_TRAP   = "DEP TRAP",
+		RISK_LVL_DUMP   = "LVL DUMP",
+		RISK_UNOWNED    = "UNOWNED",
+		RISK_REP_LOCK   = "REP LOCK",
+		RISK_BAIT_1     = "BAIT #1",
+		RISK_WICK_UP    = "WICK UP",
+		RISK_WICK_DN    = "WICK DN",
+		RISK_MKT_DROP   = "MKT DROP",
+		RISK_WAR        = "WAR",
+		RISK_CRWD       = "CRWD",
+		RISK_WASH       = "WASH",
+		RISK_CAP        = "CAP",
+		RISK_NO_SUF     = "NO SUF",
+		RISK_BASE_PRIOR = "NO SUF",
+		RISK_HIGH_UC    = "HIGH UC",
+		RISK_WICK       = "WICK",
+		RISK_MAT_WICK   = "MAT WICK",
+	}
+
+	local BADGE_TEXT_SHORT = {
+		ACT_CRAFT       = "CRF",
+		ACT_FLIP        = "FLP",
+		ACT_DIP         = "DIP",
+		ACT_BUY_MAT     = "<MAT",
+		ACT_VEND        = "VND",
+		ACT_DE          = "DE",
+		ACT_EVENT       = "EVT",
+		MOAT_M0         = "M0",
+		MOAT_M1         = "M1",
+		MOAT_M2_REP     = "M2R",
+		MOAT_M2_BOP     = "M2B",
+		MOAT_M3_CD      = "M3",
+		RISK_FEEDER     = "FDR",
+		RISK_BELOW_BE   = "<BE",
+		RISK_DEP_TRAP   = "DEP",
+		RISK_LVL_DUMP   = "LVL",
+		RISK_UNOWNED    = "NO RCP",
+		RISK_REP_LOCK   = "REP",
+		RISK_BAIT_1     = "BAIT",
+		RISK_WICK_UP    = "WK+",
+		RISK_WICK_DN    = "WK-",
+		RISK_MKT_DROP   = "DROP",
+		RISK_WAR        = "WAR",
+		RISK_CRWD       = "CRWD",
+		RISK_WASH       = "WASH",
+		RISK_CAP        = "CAP",
+		RISK_NO_SUF     = "SUF?",
+		RISK_BASE_PRIOR = "SUF?",
+		RISK_HIGH_UC    = "UC!",
+		RISK_WICK       = "WICK",
+		RISK_MAT_WICK   = "MWK",
+	}
+
+	local BADGE_TONE_KEY = {
+		ACT_CRAFT       = "craft",
+		ACT_FLIP        = "buy",
+		ACT_DIP         = "buy",
+		ACT_BUY_MAT     = "buymat",
+		ACT_VEND        = "vend",
+		ACT_DE          = "info",
+		ACT_EVENT       = "warn",
+		MOAT_M0         = "muted",
+		MOAT_M1         = "info",
+		MOAT_M2_REP     = "craft",
+		MOAT_M2_BOP     = "craft",
+		MOAT_M3_CD      = "vend",
+		RISK_FEEDER     = "danger",
+		RISK_BELOW_BE   = "danger",
+		RISK_DEP_TRAP   = "danger",
+		RISK_LVL_DUMP   = "danger",
+		RISK_UNOWNED    = "warn",
+		RISK_REP_LOCK   = "warn",
+		RISK_BAIT_1     = "warn",
+		RISK_WICK_UP    = "warn",
+		RISK_WICK_DN    = "warn",
+		RISK_MKT_DROP   = "warn",
+		RISK_WAR        = "danger",
+		RISK_CRWD       = "warn",
+		RISK_WASH       = "warn",
+		RISK_CAP        = "info",
+		RISK_NO_SUF     = "warn",
+		RISK_BASE_PRIOR = "warn",
+		RISK_HIGH_UC    = "warn",
+		RISK_WICK       = "warn",
+		RISK_MAT_WICK   = "warn",
+	}
+
+	local BADGE_TIP_LINE = {
+		ACT_CRAFT       = "Action: Buy mats on AH and craft this item (do NOT buy finished item).",
+		ACT_FLIP        = "Action: Buy finished item off AH and relist at target exit.",
+		ACT_DIP         = "Action: Buy finished item off AH during a verified dip below clean 7D body.",
+		ACT_BUY_MAT     = "Action: Buy finished item off AH (cheaper than crafting mats; verify not Leveling Dump).",
+		ACT_VEND        = "Action: Buy finished item off AH and sell to an NPC vendor.",
+		ACT_DE          = "Action: Buy finished item off AH and disenchant for mats.",
+		ACT_EVENT       = "Action: Buy finished item off AH ahead of scheduled event demand.",
+		MOAT_M0         = "Recipe Moat [M0 OPEN]: Trainer or open vendor recipe -- anyone can craft it.",
+		MOAT_M1         = "Recipe Moat [M1 PAT]: Tradeable AH/world pattern -- moderate competition.",
+		MOAT_M2_REP     = "Recipe Moat [M2 REP]: Reputation-gated recipe -- strong supply moat.",
+		MOAT_M2_BOP     = "Recipe Moat [M2 BOP]: BoP drop or quest recipe -- strong supply moat.",
+		MOAT_M3_CD      = "Recipe Moat [M3 CD]: Cooldown or BoP-reagent gated -- tightest supply moat.",
+		RISK_FEEDER     = "Risk [FEEDER]: Spot/target is at or above open craft cost -- buying feeds rival crafters.",
+		RISK_BELOW_BE   = "Risk [BELOW BE]: Net AH payout is below your tracked unit cost.",
+		RISK_DEP_TRAP   = "Risk [DEP TRAP]: AH deposit eats >35% of margin (use 2h duration or skip).",
+		RISK_LVL_DUMP   = "Risk [LVL DUMP]: Skill-up byproduct chronically dumped below mat cost.",
+		RISK_UNOWNED    = "Gate [UNOWNED]: Recipe not learned on this character or tracked alts.",
+		RISK_REP_LOCK   = "Gate [REP LOCK]: Unowned recipe requires faction reputation or BoP drop.",
+		RISK_BAIT_1     = "Wick [BAIT #1]: Ask #1 is a thin lowball bait listing (<10% depth, <=80% of Ask #2).",
+		RISK_WICK_UP    = "Wick [WICK UP]: Ask #1, 7D avg, or key mat is inflated by a thin upward spike.",
+		RISK_WICK_DN    = "Wick [WICK DN]: Spot Ask #1 is a thin downward outlier -- real market sits at Ask #2.",
+		RISK_MKT_DROP   = "Warn [MKT DROP]: Heavy wall well below 7D body -- real price crash, not 1u bait.",
+		RISK_WAR        = "Comp [WAR]: Active undercut war (high 8h undercut rate) -- use 8h duration or skip thin edges.",
+		RISK_CRWD       = "Comp [CRWD]: Crowded market with heavy rival supply and slower fill odds.",
+		RISK_WASH       = "Warn [WASH]: Suspicious velocity surge vs flat/falling price -- possible cancel/relist noise.",
+		RISK_CAP        = "Warn [CAP]: Target price clamped against 30d history or NPC ceiling.",
+		RISK_NO_SUF     = "Warn [NO SUF]: Priced from suffix-blind base item history (verify exact suffix).",
+		RISK_BASE_PRIOR = "Warn [NO SUF]: Priced from suffix-blind base item history (verify exact suffix).",
+		RISK_HIGH_UC    = "Comp [HIGH UC]: Heavy rival seller competition / frequent undercut pressure.",
+		RISK_WICK       = "Wick [WICK]: Thin outlier listing filtered by anti-bait shield.",
+		RISK_MAT_WICK   = "Wick [MAT WICK]: Key crafting reagent is spiked above its 7D body -- wait before crafting.",
+	}
+
+	local function makeDesc(key, prio, tier)
+		local txt = BADGE_TEXT[key] or key
+		local sht = BADGE_TEXT_SHORT[key] or txt
+		return {
+			key          = key,
+			text         = txt,
+			short        = sht,
+			bracket      = "[" .. txt .. "]",
+			bracketShort = "[" .. sht .. "]",
+			tone         = BADGE_TONE_KEY[key] or "muted",
+			tip          = BADGE_TIP_LINE[key] or "",
+			priority     = prio,
+			tier         = tier,
+		}
+	end
+
+	local D_ACT_CRAFT   = makeDesc("ACT_CRAFT")
+	local D_ACT_FLIP    = makeDesc("ACT_FLIP")
+	local D_ACT_DIP     = makeDesc("ACT_DIP")
+	local D_ACT_BUY_MAT = makeDesc("ACT_BUY_MAT")
+	local D_ACT_VEND    = makeDesc("ACT_VEND")
+	local D_ACT_DE      = makeDesc("ACT_DE")
+	local D_ACT_EVENT   = makeDesc("ACT_EVENT")
+
+	local ACTION_CHIPS = {
+		CRAFT       = D_ACT_CRAFT,
+		FLIP        = D_ACT_FLIP,
+		DIP         = D_ACT_DIP,
+		BUY_MAT     = D_ACT_BUY_MAT,
+		VEND        = D_ACT_VEND,
+		DE          = D_ACT_DE,
+		EVENT       = D_ACT_EVENT,
+		ACT_CRAFT   = D_ACT_CRAFT,
+		ACT_FLIP    = D_ACT_FLIP,
+		ACT_DIP     = D_ACT_DIP,
+		ACT_BUY_MAT = D_ACT_BUY_MAT,
+		ACT_VEND    = D_ACT_VEND,
+		ACT_DE      = D_ACT_DE,
+		ACT_EVENT   = D_ACT_EVENT,
+	}
+
+	local ACTION_LOOKUP = {
+		CRAFT       = D_ACT_CRAFT,   Craft       = D_ACT_CRAFT,   craft       = D_ACT_CRAFT,   ACT_CRAFT   = D_ACT_CRAFT,
+		FLIP        = D_ACT_FLIP,    Flip        = D_ACT_FLIP,    flip        = D_ACT_FLIP,    ACT_FLIP    = D_ACT_FLIP,
+		DIP         = D_ACT_DIP,     Dip         = D_ACT_DIP,     dip         = D_ACT_DIP,     ACT_DIP     = D_ACT_DIP,
+		BUY_MAT     = D_ACT_BUY_MAT, buy_mat     = D_ACT_BUY_MAT, ["BUY <MAT"] = D_ACT_BUY_MAT, ACT_BUY_MAT = D_ACT_BUY_MAT, BELOW_MAT = D_ACT_BUY_MAT,
+		VEND        = D_ACT_VEND,    VENDOR      = D_ACT_VEND,    vendor      = D_ACT_VEND,    ACT_VEND    = D_ACT_VEND,
+		DE          = D_ACT_DE,      de          = D_ACT_DE,      disenchant  = D_ACT_DE,      ACT_DE      = D_ACT_DE,
+		EVENT       = D_ACT_EVENT,   CATALYST    = D_ACT_EVENT,   event       = D_ACT_EVENT,   ACT_EVENT   = D_ACT_EVENT,
+	}
+
+	local D_MOAT_M0     = makeDesc("MOAT_M0", nil, 0)
+	local D_MOAT_M1     = makeDesc("MOAT_M1", nil, 1)
+	local D_MOAT_M2_REP = makeDesc("MOAT_M2_REP", nil, 2)
+	local D_MOAT_M2_BOP = makeDesc("MOAT_M2_BOP", nil, 2)
+	local D_MOAT_M3_CD  = makeDesc("MOAT_M3_CD", nil, 3)
+
+	local MOAT_TAGS = {
+		[0]         = D_MOAT_M0,
+		[1]         = D_MOAT_M1,
+		[2]         = D_MOAT_M2_REP,
+		[3]         = D_MOAT_M3_CD,
+		M0          = D_MOAT_M0,
+		M1          = D_MOAT_M1,
+		M2          = D_MOAT_M2_REP,
+		M2_REP      = D_MOAT_M2_REP,
+		M2_BOP      = D_MOAT_M2_BOP,
+		M3          = D_MOAT_M3_CD,
+		M3_CD       = D_MOAT_M3_CD,
+		MOAT_M0     = D_MOAT_M0,
+		MOAT_M1     = D_MOAT_M1,
+		MOAT_M2     = D_MOAT_M2_REP,
+		MOAT_M2_REP = D_MOAT_M2_REP,
+		MOAT_M2_BOP = D_MOAT_M2_BOP,
+		MOAT_M3     = D_MOAT_M3_CD,
+		MOAT_M3_CD  = D_MOAT_M3_CD,
+	}
+
+	-- Exact M4 Priority Risk Hierarchy:
+	-- FEEDER > BELOW BE > DEP TRAP > LVL DUMP > UNOWNED > REP LOCK > BAIT #1 > WICK UP > WICK DN > MKT DROP > WAR > CRWD > WASH > CAP > NO SUF
+	local RISK_ORDER = {
+		"RISK_FEEDER",
+		"RISK_BELOW_BE",
+		"RISK_DEP_TRAP",
+		"RISK_LVL_DUMP",
+		"RISK_UNOWNED",
+		"RISK_REP_LOCK",
+		"RISK_BAIT_1",
+		"RISK_WICK_UP",
+		"RISK_WICK_DN",
+		"RISK_MKT_DROP",
+		"RISK_WAR",
+		"RISK_CRWD",
+		"RISK_WASH",
+		"RISK_CAP",
+		"RISK_NO_SUF",
+	}
+
+	local RISK_PRIORITY = {}
+	local RISK_CHIPS = {}
+	for idx = 1, #RISK_ORDER do
+		local k = RISK_ORDER[idx]
+		RISK_PRIORITY[k] = idx
+		RISK_CHIPS[k] = makeDesc(k, idx)
+	end
+	local D_RISK_WICK     = makeDesc("RISK_WICK", 8)
+	local D_RISK_MAT_WICK = makeDesc("RISK_MAT_WICK", 8)
+	local D_RISK_HIGH_UC  = makeDesc("RISK_HIGH_UC", 12)
+	RISK_CHIPS.RISK_BASE_PRIOR = RISK_CHIPS.RISK_NO_SUF
+	RISK_CHIPS.RISK_WICK       = D_RISK_WICK
+	RISK_CHIPS.RISK_MAT_WICK   = D_RISK_MAT_WICK
+	RISK_CHIPS.RISK_HIGH_UC    = D_RISK_HIGH_UC
+	RISK_PRIORITY.RISK_BASE_PRIOR = RISK_PRIORITY.RISK_NO_SUF
+	RISK_PRIORITY.RISK_WICK       = 8
+	RISK_PRIORITY.RISK_MAT_WICK   = 8
+	RISK_PRIORITY.RISK_HIGH_UC    = 12
+
+	local RISK_LOOKUP = {
+		RISK_FEEDER     = RISK_CHIPS.RISK_FEEDER,   FEEDER        = RISK_CHIPS.RISK_FEEDER,   CRAFT_FEEDER = RISK_CHIPS.RISK_FEEDER,
+		RISK_BELOW_BE   = RISK_CHIPS.RISK_BELOW_BE, BELOW_BE      = RISK_CHIPS.RISK_BELOW_BE, ["BELOW BE"] = RISK_CHIPS.RISK_BELOW_BE, below_breakeven = RISK_CHIPS.RISK_BELOW_BE,
+		RISK_DEP_TRAP   = RISK_CHIPS.RISK_DEP_TRAP, DEP_TRAP      = RISK_CHIPS.RISK_DEP_TRAP, ["DEP TRAP"] = RISK_CHIPS.RISK_DEP_TRAP, DEPOSIT_TRAP = RISK_CHIPS.RISK_DEP_TRAP,
+		RISK_LVL_DUMP   = RISK_CHIPS.RISK_LVL_DUMP, LVL_DUMP      = RISK_CHIPS.RISK_LVL_DUMP, ["LVL DUMP"] = RISK_CHIPS.RISK_LVL_DUMP, LEVELING_DUMP = RISK_CHIPS.RISK_LVL_DUMP, DUD_ROLL_DUMP = RISK_CHIPS.RISK_LVL_DUMP,
+		RISK_UNOWNED    = RISK_CHIPS.RISK_UNOWNED,  UNOWNED       = RISK_CHIPS.RISK_UNOWNED,
+		RISK_REP_LOCK   = RISK_CHIPS.RISK_REP_LOCK, REP_LOCK      = RISK_CHIPS.RISK_REP_LOCK, ["REP LOCK"] = RISK_CHIPS.RISK_REP_LOCK,
+		RISK_BAIT_1     = RISK_CHIPS.RISK_BAIT_1,   BAIT_1        = RISK_CHIPS.RISK_BAIT_1,   ["BAIT #1"]  = RISK_CHIPS.RISK_BAIT_1,   BAIT = RISK_CHIPS.RISK_BAIT_1,
+		RISK_WICK_UP    = RISK_CHIPS.RISK_WICK_UP,  WICK_UP       = RISK_CHIPS.RISK_WICK_UP,  ["WICK UP"]  = RISK_CHIPS.RISK_WICK_UP,
+		RISK_WICK_DN    = RISK_CHIPS.RISK_WICK_DN,  WICK_DN       = RISK_CHIPS.RISK_WICK_DN,  ["WICK DN"]  = RISK_CHIPS.RISK_WICK_DN,
+		RISK_MKT_DROP   = RISK_CHIPS.RISK_MKT_DROP, MKT_DROP      = RISK_CHIPS.RISK_MKT_DROP, ["MKT DROP"] = RISK_CHIPS.RISK_MKT_DROP,
+		RISK_WAR        = RISK_CHIPS.RISK_WAR,      WAR           = RISK_CHIPS.RISK_WAR,
+		RISK_CRWD       = RISK_CHIPS.RISK_CRWD,     CRWD          = RISK_CHIPS.RISK_CRWD,     CROWD        = RISK_CHIPS.RISK_CRWD,
+		RISK_WASH       = RISK_CHIPS.RISK_WASH,     WASH          = RISK_CHIPS.RISK_WASH,
+		RISK_CAP        = RISK_CHIPS.RISK_CAP,      CAP           = RISK_CHIPS.RISK_CAP,
+		RISK_NO_SUF     = RISK_CHIPS.RISK_NO_SUF,   NO_SUF        = RISK_CHIPS.RISK_NO_SUF,   ["NO SUF"]   = RISK_CHIPS.RISK_NO_SUF,   RISK_BASE_PRIOR = RISK_CHIPS.RISK_NO_SUF, BASE_PRIOR = RISK_CHIPS.RISK_NO_SUF,
+		RISK_HIGH_UC    = D_RISK_HIGH_UC,           HIGH_UC       = D_RISK_HIGH_UC,           ["HIGH UC"]  = D_RISK_HIGH_UC,
+		RISK_WICK       = D_RISK_WICK,              WICK          = D_RISK_WICK,
+		RISK_MAT_WICK   = D_RISK_MAT_WICK,          MAT_WICK      = D_RISK_MAT_WICK,          ["MAT WICK"] = D_RISK_MAT_WICK,
+	}
+
+	-- Pre-allocated 1-screen legend lines (mk-19 Sec 5) -> +0.000000 KB per BuildLegendLines() call
+	local LEGEND_LINES = {
+		{ kind = "section", text = "1. ACTION CHIPS (WHAT YOU DO)" },
+		{ kind = "entry",   tag = "[CRAFT]",    tone = "craft",  desc = "Buy mats on AH and craft it. Do NOT buy finished item." },
+		{ kind = "entry",   tag = "[FLIP]",     tone = "buy",    desc = "Buy finished item off AH and relist higher for net profit." },
+		{ kind = "entry",   tag = "[DIP]",      tone = "buy",    desc = "Buy finished item off AH on a clean pullback below 7D body." },
+		{ kind = "entry",   tag = "[BUY <MAT]", tone = "buymat", desc = "Buy finished item off AH (cheaper than crafting its mats)." },
+		{ kind = "entry",   tag = "[VEND]",     tone = "vend",   desc = "Buy finished item off AH and sell to an NPC vendor." },
+		{ kind = "entry",   tag = "[DE]",       tone = "info",   desc = "Buy finished item off AH and disenchant for mats." },
+		{ kind = "section", text = "2. RECIPE MOAT TAGS (HOW HARD FOR RIVALS TO CRAFT)" },
+		{ kind = "entry",   tag = "[M0 OPEN]",  tone = "muted",  desc = "Trainer/vendor recipe. Anyone can craft (weakest moat)." },
+		{ kind = "entry",   tag = "[M1 PAT]",   tone = "info",   desc = "Tradeable AH/world pattern. Moderate competition." },
+		{ kind = "entry",   tag = "[M2 REP]",   tone = "craft",  desc = "Reputation or BoP drop recipe. Strong supply moat." },
+		{ kind = "entry",   tag = "[M3 CD]",    tone = "vend",   desc = "Cooldown or BoP-mat gated. Tightest supply moat." },
+		{ kind = "section", text = "3. PRIORITY RISK & WICK WARNINGS (HIGHEST WINS)" },
+		{ kind = "entry",   tag = "[FEEDER]",   tone = "danger", desc = "Buying/resetting above M0/M1 craft cost feeds rival crafters." },
+		{ kind = "entry",   tag = "[BELOW BE]", tone = "danger", desc = "Sell payout is below your tracked unit break-even cost." },
+		{ kind = "entry",   tag = "[DEP TRAP]", tone = "danger", desc = "AH deposit eats >35% of margin (use 2h duration or skip)." },
+		{ kind = "entry",   tag = "[LVL DUMP]", tone = "danger", desc = "Skill-up byproduct chronically dumped below mat cost." },
+		{ kind = "entry",   tag = "[UNOWNED]",  tone = "warn",   desc = "Recipe not learned on this character or tracked alts." },
+		{ kind = "entry",   tag = "[REP LOCK]", tone = "warn",   desc = "Unowned recipe gated by faction rep or BoP drop." },
+		{ kind = "entry",   tag = "[BAIT #1]",  tone = "warn",   desc = "Ask #1 is thin lowball bait -- real price is Ask #2." },
+		{ kind = "entry",   tag = "[WICK UP]",  tone = "warn",   desc = "Ask #1, Next Tier, or mat price is a 1u upward spike." },
+		{ kind = "entry",   tag = "[WICK DN]",  tone = "warn",   desc = "Spot price is a 1u downward dip -- do not panic dump." },
+		{ kind = "entry",   tag = "[MKT DROP]", tone = "warn",   desc = "Deep lowball wall (>=10% depth) -- real price drop." },
+		{ kind = "entry",   tag = "[WAR]",      tone = "danger", desc = "Active undercut war -- use 8h listing or skip thin edges." },
+		{ kind = "entry",   tag = "[CRWD]",     tone = "warn",   desc = "Crowded listings / heavy rival seller competition." },
+		{ kind = "entry",   tag = "[WASH]",     tone = "warn",   desc = "Suspicious velocity surge vs flat/falling price." },
+		{ kind = "entry",   tag = "[CAP]",      tone = "info",   desc = "Target price clamped to 30d history or NPC ceiling." },
+		{ kind = "entry",   tag = "[NO SUF]",   tone = "warn",   desc = "Base-item price prior (verify exact random suffix)." },
+		{ kind = "note",    text = "Note: Buy Depth (Sniper/SuperList) = AH supply before a price wall; Recipe Moat (M0-M3) = recipe barrier." },
+	}
+
+	local function getAction(key)
+		if key == nil then return nil end
+		return ACTION_LOOKUP[key]
+	end
+
+	local function getRisk(key)
+		if key == nil then return nil end
+		return RISK_LOOKUP[key]
+	end
+
+	local function getMoat(tier, mask)
+		if tier == nil then return nil end
+		if tier == 2 and type(mask) == "number" then
+			local hasRep = (math.floor(mask / 128) % 2 == 1) or (math.floor(mask / 64) % 2 == 1)
+			local hasBop = (math.floor(mask / 32) % 2 == 1)
+			if hasBop and not hasRep then
+				return D_MOAT_M2_BOP
+			end
+			return D_MOAT_M2_REP
+		end
+		return MOAT_TAGS[tier]
+	end
+
+	local function getPalette(toneKey, isLight)
+		local lightMode = isLight
+		if lightMode == nil then
+			lightMode = (Theme.GetMode and Theme.GetMode() == "light")
+		end
+		local tbl = lightMode and TONE_LIGHT or TONE_DARK
+		return tbl[toneKey] or tbl.muted
+	end
+
+	local function buildLegendLines()
+		return LEGEND_LINES
+	end
+
+	local function resolveBadge(key, isLight, compact)
+		if key == nil then return nil, nil, nil, nil end
+		local desc = ACTION_LOOKUP[key] or RISK_LOOKUP[key] or MOAT_TAGS[key]
+		if not desc then
+			local txt = compact and BADGE_TEXT_SHORT[key] or BADGE_TEXT[key]
+			if not txt then return nil, nil, nil, nil end
+			local tone = BADGE_TONE_KEY[key] or "muted"
+			return txt, getPalette(tone, isLight), BADGE_TIP_LINE[key], nil
+		end
+		return compact and desc.short or desc.text, getPalette(desc.tone, isLight), desc.tip, desc
+	end
+
+	local BadgeSpec = {
+		ACTION_CHIPS     = ACTION_CHIPS,
+		MOAT_TAGS        = MOAT_TAGS,
+		RISK_CHIPS       = RISK_CHIPS,
+		RISK_ORDER       = RISK_ORDER,
+		RISK_PRIORITY    = RISK_PRIORITY,
+		BADGE_TEXT       = BADGE_TEXT,
+		BADGE_TEXT_SHORT = BADGE_TEXT_SHORT,
+		BADGE_TONE_KEY   = BADGE_TONE_KEY,
+		BADGE_TIP_LINE   = BADGE_TIP_LINE,
+		TONE_DARK        = TONE_DARK,
+		TONE_LIGHT       = TONE_LIGHT,
+		LEGEND_LINES     = LEGEND_LINES,
+		GetAction        = getAction,
+		GetRisk          = getRisk,
+		GetMoat          = getMoat,
+		GetPalette       = getPalette,
+		BuildLegendLines = buildLegendLines,
+		ResolveBadge     = resolveBadge,
+	}
+
+	ns.BadgeSpec = BadgeSpec
+	Theme.BadgeSpec = BadgeSpec
+end

@@ -104,7 +104,7 @@ local origStart = model.Start
 local origFilterSort = model.FilterSort
 
 stats.Get = function(recipe, ctx)
-	if not (type(ctx) == "table" and (ctx.masterChefMode ~= nil or ctx.barteringMode ~= nil)) then
+	if not (type(ctx) == "table" and (ctx.moatFilter ~= nil or ctx.topN ~= nil)) then
 		evalCount = evalCount + 1
 		evalProfs[#evalProfs + 1] = recipe and recipe.prof or "?"
 		if recipe then seenRecipes[recipe] = (seenRecipes[recipe] or 0) + 1 end

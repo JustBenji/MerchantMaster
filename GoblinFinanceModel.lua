@@ -4047,12 +4047,268 @@ function H.bucketDepthTiers(tiers)
     return merged
 end
 
+H._cdOut = H._cdOut or {}
+H._cdMemo = H._cdMemo or {}
+H._cdMemoSig = nil
+H._rgSigBuf = H._rgSigBuf or {}
+
+function H.collectCraftReagentIds(itemID, singleRec)
+    local rbo = (type(ns.RECIPES_BY_OUTPUT) == "table") and ns.RECIPES_BY_OUTPUT or nil
+    local seen, out = {}, {}
+    local function visit(id, recOv, depth)
+        if not id or depth > 3 then return end
+        local list = nil
+        if recOv ~= nil then
+            list = { recOv }
+        elseif rbo and type(rbo[id]) == "table" then
+            local raw = rbo[id]
+            list = (raw[1] ~= nil) and raw or { raw }
+        end
+        if not list then return end
+        for i = 1, #list do
+            local r = list[i]
+            local rgs = type(r) == "table" and (r.reagents or r.r) or nil
+            if type(rgs) == "table" then
+                for k = 1, #rgs do
+                    local rg = rgs[k]
+                    local rid = type(rg) == "table" and (rg[1] or rg.itemID or rg.id) or nil
+                    if rid and rid ~= id and not seen[rid] then
+                        seen[rid] = true
+                        out[#out + 1] = rid
+                        if depth < 3 and rbo and rbo[rid] ~= nil then
+                            visit(rid, nil, depth + 1)
+                        end
+                    end
+                end
+            end
+        end
+    end
+    visit(itemID, singleRec, 1)
+    return out
+end
+
+function H.computeReagentLiveSig(rgIds, liveBank)
+    if type(rgIds) ~= "table" or #rgIds == 0 or type(liveBank) ~= "table" then
+        return ""
+    end
+    local buf = H._rgSigBuf
+    local n = 0
+    for i = 1, #rgIds do
+        local rid = rgIds[i]
+        local e = liveBank[rid]
+        if type(e) == "table" then
+            n = n + 1
+            buf[n] = format("%d:%s:%s", rid, tostring(e.price or e.minBuyout or ""), tostring(e.qty or ""))
+        elseif type(e) == "number" then
+            n = n + 1
+            buf[n] = format("%d:%s", rid, tostring(e))
+        end
+    end
+    if n == 0 then return "" end
+    return table.concat(buf, ";", 1, n)
+end
+
+function H.getCraftDefenseMemoSig(econKey)
+    local sp = (type(ns.snapshotParsed) == "table" and econKey) and ns.snapshotParsed[econKey] or nil
+    local snapUpd = (type(sp) == "table" and type(sp.meta) == "table" and H.safeNum(sp.meta.updatedAt, 0)) or 0
+    local db = _G.MerchantMasterDB
+    local ahPrices = (type(db) == "table" and type(db.ahPrices) == "table") and db.ahPrices or nil
+    local liveBank = (ahPrices and econKey and type(ahPrices[econKey]) == "table") and ahPrices[econKey] or nil
+    local liveAt = (type(liveBank) == "table" and H.safeNum(liveBank._scannedAt, 0)) or 0
+    local itemRev = (type(ns.priceItemRevision) == "number") and ns.priceItemRevision or 0
+    local pRev = (type(ns.GetPriceDataRevision) == "function" and ns.GetPriceDataRevision())
+        or (ns.priceCacheEpoch or 0)
+    local priceMode = (type(ns.GetEffectivePriceSource) == "function" and ns.GetEffectivePriceSource())
+        or (type(db) == "table" and db.priceSource) or "auto"
+    local barterRank = (type(ns.GetBarteringRank) == "function" and ns.GetBarteringRank()) or 0
+    local dbBarter = (type(db) == "table" and db.superListBartering) or "auto"
+    local subMode = (type(db) == "table" and db.subCraftMode) or "smart"
+    local baseSig = format("%s|%s|%s|%s|%s|%s|%s|%s|%s|%s",
+        tostring(econKey or ""), tostring(snapUpd), tostring(liveAt),
+        tostring(sp or ""), tostring(liveBank or ""),
+        tostring(itemRev), tostring(priceMode), tostring(barterRank), tostring(dbBarter), tostring(subMode))
+    return baseSig, pRev, liveBank
+end
+
+function H.resolveCraftDefenseProfile(sec, econKey)
+    if type(sec) ~= "table" or not sec.itemID then return end
+    if econKey == nil then econKey = sec._craftDefenseEcon end
+    if sec._craftDefenseResolved and sec._craftDefenseEcon == econKey then return end
+    sec._craftDefenseResolved = true
+    sec._craftDefenseEcon = econKey
+    local cd = ns.CraftDefense
+    if not cd or type(cd.GetItemMoatTier) ~= "function" then return end
+
+    local id = sec.itemID
+    -- Cooldown (M3) recipes are exempt from elastic ceilings & below-mat floors (saves Hist7d reads)
+    if sec.craftIsCooldown == true then
+        sec.isCrafted = true
+        sec.craftMoatTier = 3
+        sec.craftMoatMask = 512
+        sec.craftMoatLabel = (cd.MOAT_TIER_LABELS and cd.MOAT_TIER_LABELS[3]) or "M3 CAP"
+        sec.craftIsLevelingRisk = false
+        sec.craftElasticCeilG = nil
+        return
+    end
+
+    local sig, pRev, liveBank = H.getCraftDefenseMemoSig(econKey)
+    if H._cdMemoSig ~= sig then
+        H._cdMemo = {}
+        H._cdMemoSig = sig
+    end
+    local rawRecPtr = (type(ns.RECIPES_BY_OUTPUT) == "table") and ns.RECIPES_BY_OUTPUT[id] or nil
+    local rec = H._cdMemo[id]
+    if rec ~= nil and type(rec) == "table" and rec.rawRecPtr ~= rawRecPtr then
+        rec = nil
+    elseif rec == false and rawRecPtr ~= nil then
+        rec = nil
+    elseif rec ~= nil and type(rec) == "table" and rec.notCrafted ~= true and rec.pRev ~= pRev then
+        -- When only priceCacheEpoch changed (e.g. unrelated item / UI-037 tick), re-evaluate ONLY if
+        -- one of this craft's reagents actually changed in liveBank (preserves <=35 Hist7d invariant).
+        local curRgSig = H.computeReagentLiveSig(rec.rgIds, liveBank)
+        if curRgSig ~= rec.rgLiveSig then
+            rec = nil
+        else
+            rec.pRev = pRev
+        end
+    end
+    if rec == nil then
+        -- Raw DE materials (Lesser/Greater Essences, Dusts, Shards) have 3:1 split/merge recipes
+        -- but are finite raw enchanting reagents, NOT elastic crafted goods.
+        if type(ns.DE_MAT_INFO) == "table" and ns.DE_MAT_INFO[id] ~= nil then
+            rec = { notCrafted = true, rawRecPtr = rawRecPtr }
+        else
+            local mt, mm = cd.GetItemMoatTier(id)
+            local singleRec = nil
+            if mt == nil and rawRecPtr ~= nil then
+                if type(rawRecPtr) == "table" and rawRecPtr[1] == nil and (rawRecPtr.reagents ~= nil or rawRecPtr.r ~= nil) then
+                    singleRec = rawRecPtr
+                    if type(cd.GetRecipeMoatTier) == "function" then
+                        mt, mm = cd.GetRecipeMoatTier(rawRecPtr)
+                    else
+                        mt, mm = 0, 0
+                    end
+                end
+            end
+            if mt == nil then
+                rec = { notCrafted = true, rawRecPtr = rawRecPtr }
+            elseif mt >= 3 then
+                rec = {
+                    notCrafted = false,
+                    rawRecPtr = rawRecPtr,
+                    pRev = pRev,
+                    rgIds = nil,
+                    rgLiveSig = "",
+                    mt = mt,
+                    mm = mm or 0,
+                    moatLabel = (cd.MOAT_TIER_LABELS and cd.MOAT_TIER_LABELS[mt]) or ("M" .. tostring(mt)),
+                    isLvl = false,
+                    isChronicBelow = false,
+                    singleRec = singleRec,
+                    normC = nil,
+                    hasHighWick = false,
+                    hasLowWick = false,
+                    hasThinMajor = false,
+                    hasCrashReagent = false,
+                }
+            else
+                local isLvl, lvlReason = false, nil
+                if type(cd.ClassifyLevelingByproduct) == "function" then
+                    if singleRec ~= nil then
+                        isLvl, lvlReason = cd.ClassifyLevelingByproduct(id, singleRec, econKey)
+                    else
+                        isLvl, lvlReason = cd.ClassifyLevelingByproduct(id, econKey)
+                    end
+                end
+                if lvlReason == "STRUCTURAL_RAW_UPCYCLE" then
+                    rec = { notCrafted = true, rawRecPtr = rawRecPtr }
+                else
+                    -- HYBRID_MOAT_OVERRIDE (sc < 0 endgame items trading below mat cost) blocks BUY <MAT
+                    -- via IsVerifiedBelowMatBargain Gate 2, but is NOT a skill-up leveling dump.
+                    local isSkillDump = (mt < 3) and (isLvl == true) and (lvlReason ~= "HYBRID_MOAT_OVERRIDE")
+                    local rgIds = H.collectCraftReagentIds(id, singleRec)
+                    rec = {
+                        notCrafted = false,
+                        rawRecPtr = rawRecPtr,
+                        pRev = pRev,
+                        rgIds = rgIds,
+                        rgLiveSig = H.computeReagentLiveSig(rgIds, liveBank),
+                        mt = mt,
+                        mm = mm or 0,
+                        moatLabel = (cd.MOAT_TIER_LABELS and cd.MOAT_TIER_LABELS[mt]) or ("M" .. tostring(mt)),
+                        isLvl = isSkillDump,
+                        isChronicBelow = (isLvl == true),
+                        singleRec = singleRec,
+                        normC = nil,
+                        hasHighWick = false,
+                        hasLowWick = false,
+                        hasThinMajor = false,
+                        hasCrashReagent = false,
+                    }
+                    if mt < 3 and type(cd.GetNormalizedCraftCost) == "function" then
+                        local out = H._cdOut
+                        local normC = cd.GetNormalizedCraftCost(id, econKey, {
+                            role = "floor",
+                            allowSubCraft = true,
+                            rec = singleRec,
+                            out = out,
+                        })
+                        if type(normC) == "number" and normC > 0 then
+                            rec.normC = normC
+                            rec.hasHighWick = (out.hasHighWick == true)
+                            rec.hasLowWick = (out.hasLowWick == true)
+                            rec.hasThinMajor = (out.hasThinMajor == true)
+                            rec.hasCrashReagent = (out.hasCrashReagent == true)
+                        end
+                    end
+                end
+            end
+        end
+        H._cdMemo[id] = rec
+    end
+
+    if rec == false or rec.notCrafted == true then
+        sec.isCrafted = false
+        return
+    end
+
+    sec.isCrafted = true
+    sec.craftMoatTier = rec.mt
+    sec.craftMoatMask = rec.mm
+    sec.craftMoatLabel = rec.moatLabel
+    sec.craftIsLevelingRisk = rec.isLvl
+    sec.craftSingleRec = rec.singleRec
+    if rec.normC and rec.normC > 0 then
+        sec.normCraftCostG = rec.normC / 10000.0
+        sec.craftHasHighWick = rec.hasHighWick
+        sec.craftHasLowWick = rec.hasLowWick
+        sec.craftHasThinMajor = rec.hasThinMajor
+        sec.craftHasCrashReagent = rec.hasCrashReagent
+        if rec.mt < 3 then
+            local mult = (type(cd.GetElasticCeilingMult) == "function")
+                and cd.GetElasticCeilingMult(rec.mt, rec.mm, sec.numAuctions or sec.listedQty)
+                or 0
+            if mult and mult > 0 then
+                sec.craftElasticCeilG = (rec.normC * mult) / 10000.0
+            else
+                sec.craftElasticCeilG = nil
+            end
+        else
+            sec.craftElasticCeilG = nil
+        end
+    end
+end
+
 function H.buildOrderBook(sec, econKey, preloadedDepth)
+    H.resolveCraftDefenseProfile(sec, econKey)
     local spot = max(0.0001, sec.rawMinAskPx or sec.minAskPx or sec.lastPrice or 1.0)
     local mktAvg7d = (sec.marketAvg7d and sec.marketAvg7d > 0) and sec.marketAvg7d or spot
     local histAvg30d = (sec.histAvg30d and sec.histAvg30d > 0) and H.roundPrice(sec.histAvg30d) or nil
     local craftCostG = (sec.craftIsLive and (not sec.craftIsCooldown) and sec.craftCostG and sec.craftCostG > 0) and sec.craftCostG or 0
+    local normCraftG = (not sec.craftIsCooldown and sec.normCraftCostG and sec.normCraftCostG > 0) and sec.normCraftCostG or craftCostG
     local cdCraftCostG = (sec.craftIsLive and sec.craftIsCooldown and sec.craftCostG and sec.craftCostG > 0) and sec.craftCostG or 0
+    local elasticCeilG = (not sec.craftIsCooldown and sec.craftElasticCeilG and sec.craftElasticCeilG > 0) and sec.craftElasticCeilG or nil
+    local isLvlRisk = (sec.craftIsLevelingRisk == true) and (not sec.craftIsCooldown)
     local vendorSellG = sec.vendorSellG or H.resolveVendorSellG(sec.itemID)
     local vendorCapG = C.FOREVER_VENDOR_CAP_G[sec.itemID]
 
@@ -4096,7 +4352,10 @@ function H.buildOrderBook(sec, econKey, preloadedDepth)
     local ahNet = (sec and H.safeNum(sec.ahNet, nil)) or H.resolveAhNet(econKey)
     local ahCut = 1.0 - ahNet
     local ahCutPct = floor(ahCut * 100.0 + 0.5)
-    local netMktCeil = mktAvg7d * ahNet
+    local resetTargetG = (elasticCeilG and elasticCeilG > 0) and min(mktAvg7d, elasticCeilG) or mktAvg7d
+    local netMktCeil = resetTargetG * ahNet
+    local resetCraftTrap = isLvlRisk
+        or (elasticCeilG ~= nil and elasticCeilG > 0 and mktAvg7d > elasticCeilG * 1.02)
     for i = 1, #rawAsks do
         local a = rawAsks[i]
         local rowNot = a._notRaw or (a.qty * a.rawPx)
@@ -4107,7 +4366,7 @@ function H.buildOrderBook(sec, econKey, preloadedDepth)
         a.cum = cumA
         a.cumNotional = H.round(cumANot, 2)
         a.isBelowMkt = (a.rawPx <= mktAvg7d + 1e-6)
-        a.isFlipProfitable = (a.rawPx <= netMktCeil + 1e-6)
+        a.isFlipProfitable = (not isLvlRisk) and (a.rawPx <= netMktCeil + 1e-6)
         a.isNetProfitBelowMkt = a.isFlipProfitable
         if a.isBelowMkt then
             belowQty = belowQty + a.qty
@@ -4132,8 +4391,11 @@ function H.buildOrderBook(sec, econKey, preloadedDepth)
     local totalListed = max(cumA, floor((sec.listedQty or 0) + 0.5))
     local isTopTiersOnly = (cumA < totalListed)
     local isResetTruncated = (isTopTiersOnly and aboveQty == 0)
-    local resetNetProfitG = belowQty > 0 and H.round((belowQty * netMktCeil) - belowNot, 2) or 0
-    local flipNetProfitG = flipQty > 0 and H.round((flipQty * netMktCeil) - flipNot, 2) or 0
+    local depRate = (ahCut >= 0.14) and 1.00 or 0.20
+    local resetDepG = (elasticCeilG and vendorSellG > 0 and belowQty > 0) and max(0.01, belowQty * vendorSellG * depRate) or 0
+    local flipDepG = (elasticCeilG and vendorSellG > 0 and flipQty > 0) and max(0.01, flipQty * vendorSellG * depRate) or 0
+    local resetNetProfitG = (not isLvlRisk and belowQty > 0) and H.round((belowQty * netMktCeil) - belowNot - resetDepG, 2) or 0
+    local flipNetProfitG = (not isLvlRisk and flipQty > 0) and H.round((flipQty * netMktCeil) - flipNot - flipDepG, 2) or 0
 
     -- 6-Tier Dynamic Box 3 priority: Near Cap (>=70%) > Craft (non-CD) > CD Mats > Vendor Cap > Vendor Floor (>=5%) > Dynamic BE Resale
     local box3Mode, box3Label, box3ValueG, box3Sub
@@ -4186,7 +4448,14 @@ function H.buildOrderBook(sec, econKey, preloadedDepth)
         marketAvg7d = H.roundPrice(mktAvg7d),
         histAvg30d = histAvg30d,
         craftCostG = H.round(craftCostG, 2),
+        normCraftCostG = normCraftG > 0 and H.round(normCraftG, 2) or 0,
         cdCraftCostG = H.round(cdCraftCostG, 2),
+        craftElasticCeilG = elasticCeilG and H.roundPrice(elasticCeilG) or nil,
+        craftMoatTier = sec.craftMoatTier,
+        craftMoatLabel = sec.craftMoatLabel,
+        craftIsLevelingRisk = isLvlRisk,
+        resetCraftTrap = resetCraftTrap,
+        resetTargetG = H.roundPrice(resetTargetG),
         vendorSellG = vendorSellG,
         vendorCapG = vendorCapG,
         box3Mode = box3Mode,
@@ -4926,10 +5195,14 @@ function H.matchCalendarCatalyst(sec, calendar)
 end
 
 function H.buildEconomicGuard(sec, ob, econKey)
+    H.resolveCraftDefenseProfile(sec, econKey)
     local minAsk = max(0.0001, (sec and (sec.rawMinAskPx or sec.minAskPx or sec.lastPrice)) or 0.01)
     local mkt7d = (sec and sec.marketAvg7d and sec.marketAvg7d > 0) and sec.marketAvg7d or minAsk
     local vendorCapG = sec and (sec.vendorCapG or C.FOREVER_VENDOR_CAP_G[sec.itemID]) or nil
     local craftCostG = (sec and sec.craftIsLive and (not sec.craftIsCooldown) and sec.craftCostG and sec.craftCostG > 0) and sec.craftCostG or 0
+    local normCraftG = (sec and (not sec.craftIsCooldown) and sec.normCraftCostG and sec.normCraftCostG > 0) and sec.normCraftCostG or craftCostG
+    local elasticCeilG = (sec and (not sec.craftIsCooldown) and sec.craftElasticCeilG and sec.craftElasticCeilG > 0) and sec.craftElasticCeilG or nil
+    local isLvlDump = (sec ~= nil and sec.craftIsLevelingRisk == true and not sec.craftIsCooldown)
     local vendorSellG = (sec and sec.vendorSellG) or 0
     local ahNet = (ob and H.safeNum(ob.ahNet, nil))
         or (sec and H.safeNum(sec.ahNet, nil))
@@ -4940,7 +5213,9 @@ function H.buildEconomicGuard(sec, ob, econKey)
     local breakEvenSellG = H.roundPrice(minAsk / ahNet)
 
     local primary, flags = nil, {}
-    local capNetCeilG, capHeadroomNetPct, belowCraftPct = nil, nil, nil
+    local capNetCeilG, capHeadroomNetPct, belowCraftPct, aboveCraftPct = nil, nil, nil, nil
+    local rawBelowCraftPct = nil
+    local belowMatVerified, belowMatReason = false, nil
     local atVendorFloor = false
 
     if vendorCapG and vendorCapG > 0 then
@@ -4957,10 +5232,44 @@ function H.buildEconomicGuard(sec, ob, econKey)
         end
     end
 
-    if craftCostG > 0 and minAsk < craftCostG * 0.98 then
-        belowCraftPct = H.round(((minAsk - craftCostG) / craftCostG) * 100.0, 1)
-        flags[#flags + 1] = "< CRAFT FLOOR"
-        primary = primary or "< CRAFT FLOOR"
+    if sec and (not sec.craftIsCooldown) and normCraftG > 0 then
+        if minAsk < normCraftG then
+            rawBelowCraftPct = H.round(((minAsk - normCraftG) / normCraftG) * 100.0, 1)
+        end
+        local cd = ns.CraftDefense
+        local bmThresh = (ahCut >= 0.14) and 0.70 or 0.80
+        if sec._preBelowMatSpotC ~= nil and sec._preBelowMatSpotC == floor(minAsk * 10000.0 + 0.5) then
+            belowMatVerified = (sec._preBelowMatVerified == true)
+            belowMatReason = sec._preBelowMatReason
+        elseif (not isLvlDump) and minAsk <= (normCraftG * bmThresh + 1e-6)
+            and cd and type(cd.IsVerifiedBelowMatBargain) == "function" and sec.itemID then
+            local bmDs7d = H.safeNum(sec.estDailySold or sec.dailySold, nil)
+            if bmDs7d == nil and ns.Pricing and type(ns.Pricing.GetItemSnapshotVelocity) == "function" then
+                local okV, vRec = pcall(ns.Pricing.GetItemSnapshotVelocity, sec.itemID, econKey)
+                if okV and type(vRec) == "table" then
+                    bmDs7d = H.safeNum(vRec.estDailySold, nil)
+                end
+            end
+            local okBM, bmReason = cd.IsVerifiedBelowMatBargain(sec.itemID, floor(minAsk * 10000.0 + 0.5), econKey, {
+                ahCutRate = ahCut,
+                rec = sec.craftSingleRec,
+                ds7d = bmDs7d,
+            })
+            belowMatVerified = (okBM == true)
+            belowMatReason = bmReason
+        end
+        if isLvlDump and minAsk < normCraftG * 0.98 then
+            flags[#flags + 1] = "LEVELING DUMP"
+            primary = primary or "LEVELING DUMP"
+        elseif belowMatVerified then
+            belowCraftPct = H.round(((minAsk - normCraftG) / normCraftG) * 100.0, 1)
+            flags[#flags + 1] = "BUY <MAT"
+            primary = primary or "BUY <MAT"
+        elseif elasticCeilG and minAsk > elasticCeilG * 1.05 then
+            aboveCraftPct = H.round(((minAsk - normCraftG) / normCraftG) * 100.0, 1)
+            flags[#flags + 1] = "CRAFT FEEDER"
+            primary = primary or "CRAFT FEEDER"
+        end
     end
 
     if vendorSellG > 0 and minAsk <= vendorSellG * 1.08 then
@@ -4976,6 +5285,9 @@ function H.buildEconomicGuard(sec, ob, econKey)
         isFeeTrap = false
     end
     local resetFeeTrap = (ob ~= nil and (ob.belowMktQty or 0) > 0 and (ob.belowNetProfitQty or 0) > 0 and (ob.resetNetProfitG or 0) <= 0)
+    local resetCraftTrap = (ob ~= nil and ob.resetCraftTrap == true)
+        or (isLvlDump and (ob ~= nil and (ob.belowMktQty or 0) > 0))
+        or (elasticCeilG ~= nil and mkt7d > elasticCeilG * 1.02)
     if isFeeTrap then
         local feeLbl = format("%d%% FEE TRAP", ahCutPct)
         flags[#flags + 1] = feeLbl
@@ -4994,6 +5306,19 @@ function H.buildEconomicGuard(sec, ob, econKey)
         capHeadroomNetPct = capHeadroomNetPct,
         ahBreakevenPxG = breakEvenSellG,
         belowCraftPct = belowCraftPct,
+        rawBelowCraftPct = rawBelowCraftPct,
+        aboveCraftPct = aboveCraftPct,
+        belowMatVerified = belowMatVerified,
+        belowMatReason = belowMatReason,
+        isLevelingDump = isLvlDump,
+        resetCraftTrap = resetCraftTrap,
+        normCraftCostG = (normCraftG > 0) and H.round(normCraftG, 2) or nil,
+        craftElasticCeilG = elasticCeilG and H.roundPrice(elasticCeilG) or nil,
+        craftMoatTier = sec and sec.craftMoatTier or nil,
+        craftMoatLabel = sec and sec.craftMoatLabel or nil,
+        craftHasHighWick = (sec ~= nil and sec.craftHasHighWick == true),
+        craftHasThinMajor = (sec ~= nil and sec.craftHasThinMajor == true),
+        craftHasCrashReagent = (sec ~= nil and sec.craftHasCrashReagent == true),
         atVendorFloor = atVendorFloor,
         resetFeeTrap = resetFeeTrap,
     }
@@ -5012,7 +5337,7 @@ function H.buildVerdictContext(sec, calendar, activeTech, altTech, ob)
         and ((aScore >= 0.15 and altScore <= -0.15) or (aScore <= -0.15 and altScore >= 0.15))
 
     local cat = H.matchCalendarCatalyst(sec, calendar)
-    local eg = H.buildEconomicGuard(sec, ob)
+    local eg = H.buildEconomicGuard(sec, ob, sec and sec._craftDefenseEcon or nil)
     local cutPct = eg.ahCutPct or floor((1.0 - (eg.ahNet or (sec and sec.ahNet) or C.AH_NET)) * 100.0 + 0.5)
     local conflictsWithTech = (cat.catalystBias ~= "NONE") and (aSigs >= 3) and (aScore <= -0.15)
 
@@ -5033,8 +5358,13 @@ function H.buildVerdictContext(sec, calendar, activeTech, altTech, ob)
             aTf, tostring(cat.eventTitle or "event"), tostring(cat.countdown or "soon"),
             (cat.matchKind == "DIRECT") and tostring(sec.sym) or tostring(sec.sector), stockNoun
         )
-    elseif eg.belowCraftPct then
-        caveat = format("Spot trades %.1f%% below live reagent craft cost (%.2fg) -- strong craft-floor support.", abs(eg.belowCraftPct), sec.craftCostG or 0)
+    elseif eg.isLevelingDump and eg.normCraftCostG and eg.normCraftCostG > 0 then
+        caveat = format("Skill-up byproduct chronically dumped below mat cost (%.2fg) -- NOT craft-floor support.", eg.normCraftCostG)
+    elseif eg.belowMatVerified and eg.belowCraftPct then
+        caveat = format("Verified BUY <MAT: %.1f%% below normalized craft cost (%.2fg) -- passed all 6 arbitrage gates.", abs(eg.belowCraftPct), eg.normCraftCostG or sec.craftCostG or 0)
+    elseif eg.aboveCraftPct and eg.normCraftCostG then
+        caveat = format("Spot sits +%.1f%% above %s craft cost (%.2fg) -- buying finished stock feeds rival crafters; craft instead.",
+            eg.aboveCraftPct, tostring(eg.craftMoatLabel or "open"), eg.normCraftCostG)
     elseif eg.isFeeTrap or (type(eg.primary) == "string" and eg.primary:find("FEE TRAP", 1, true) ~= nil) then
         caveat = format("Discount vs 7D Avg is smaller than the %d%% AH cut (needs >= %.2fg to break even).", cutPct, eg.ahBreakevenPxG or 0)
     elseif tfDiverges then
@@ -5153,6 +5483,8 @@ function H.enrichSecurityCraftAndVerdict(sec, bySym, econKey, calendar, now, utc
         sec.craftCooldownHrs = nil
     end
 
+    sec._craftDefenseResolved = false
+    H.resolveCraftDefenseProfile(sec, econKey)
     sec.tech1H = H.computeSecurityTechForTF(sec, "1H", now, utcOffset)
     sec.tech1D = H.computeSecurityTechForTF(sec, "1D", now, utcOffset)
     local defTech = (#sec.hourlyReal >= 12 and #sec.dailyReal < 14) and sec.tech1H or sec.tech1D
@@ -7487,6 +7819,8 @@ end
 
 function M.Invalidate()
     H.clearUniverseCaches()
+    H._cdMemo = {}
+    H._cdMemoSig = nil
     CACHE.realmStats = nil
     CACHE.realmStatsSig = nil
     CACHE.searchCatalog = nil

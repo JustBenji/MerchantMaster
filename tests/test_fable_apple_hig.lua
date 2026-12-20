@@ -1630,28 +1630,27 @@ do
 
 	app.setActiveShoppingList({}, "Empty", "Shopping List", "dashboard")
 
-	-- Adaptive Craftable Now -> All Chars toolbar pill: shows alongside scopeSeg at 1840px,
-	-- auto-collapses with compact indicator at 1320px minimum window width so zero overlap occurs.
+	-- Top-left scopeSeg/charScopeSeg bar removed cleanly; underlying Filters/Settings craftableAllChars + knownRecipesOnly remain intact.
 	local prevKnown = MerchantMasterDB.knownRecipesOnly
 	local prevUnlock = MerchantMasterDB.unlockFilter
 	local prevAllChars = MerchantMasterDB.craftableAllChars
 	MerchantMasterDB.window.width, MerchantMasterDB.window.height = 1840, 730
 	win:ApplyFull()
-	ui.scopeSeg:SetActive("known", false)
-	check(ui.charScopeSeg and ui.charScopeSeg.frame and ui.charScopeSeg.frame:IsShown(),
-		"charScopeSeg shows next to scopeSeg when Craftable Now is active at 1840px")
-	ui.charScopeSeg:SetActive("all_chars", false)
-	check(MerchantMasterDB.craftableAllChars == true,
-		"Clicking All Chars in charScopeSeg enables MerchantMasterDB.craftableAllChars")
+	check(ui.scopeSeg == nil and ui.charScopeSeg == nil,
+		"Top-left scopeSeg and charScopeSeg widgets are removed cleanly")
+	MerchantMasterDB.knownRecipesOnly = true
+	MerchantMasterDB.unlockFilter = "known"
+	app.setCraftableAllChars(true)
+	check(MerchantMasterDB.craftableAllChars == true and ui.knownAllCharsCheck and ui.knownAllCharsCheck:GetChecked(),
+		"setCraftableAllChars(true) persists MerchantMasterDB.craftableAllChars and syncs Settings/Filters checkbox")
 	ui.winChrome.window:SetSize(800, 400)
 	ui.winChrome.window:Flush()
-	check(app.panel:GetWidth() == 1320 and not ui.charScopeSeg.frame:IsShown()
-		and ui.scopeSeg.buttons.known._label:GetText() == "Craftable (All)",
-		"Shrinking to 1320px hides charScopeSeg and marks scopeSeg button as Craftable (All)")
+	check(app.panel:GetWidth() == 1320 and ui.scopeSeg == nil and ui.charScopeSeg == nil,
+		"Shrinking to 1320px keeps layout clean with zero scopeSeg/charScopeSeg errors")
 	MerchantMasterDB.window.width, MerchantMasterDB.window.height = 1840, 730
 	win:ApplyFull()
 	if app.layoutWindow then app.layoutWindow() end
-	ui.scopeSeg:SetActive("all", false)
+	app.setCraftableAllChars(false)
 	MerchantMasterDB.knownRecipesOnly = prevKnown
 	MerchantMasterDB.unlockFilter = prevUnlock
 	MerchantMasterDB.craftableAllChars = prevAllChars

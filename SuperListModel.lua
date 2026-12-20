@@ -428,10 +428,13 @@ function Model.Start(context, onProgress, onComplete, resumeState, onTierReady)
     context=context or {}
     local catalog=ns.RecipeStats.GetCatalog()
     local identity=context.dataset or context
+    local vc=Model.VendorCrafter
+    local leg=(vc and vc.ResolveLegacy) and vc.ResolveLegacy(context) or nil
+    local legSig=leg and (tostring(context.masterChefMode or "auto")..":"..tostring(context.barteringMode or "auto")..":"..tostring(leg.masterChef)..":"..tostring(leg.bartering)) or ""
     local state=resumeState or states[context]
-    if not state or state.dataset~=identity or state.catalog~=catalog then
+    if not state or state.dataset~=identity or state.catalog~=catalog or state.legacySig~=legSig then
         if state and state.cancel then state.cancel() end
-        state={dataset=identity,catalog=catalog,rows={},index=1,favorWarmed=false,warmed=false,generation=0}
+        state={dataset=identity,catalog=catalog,legacySig=legSig,rows={},index=1,favorWarmed=false,warmed=false,generation=0}
     end
     states[context]=state
     local prevOnTierReady=state.onTierReady
@@ -1379,6 +1382,7 @@ do
             cookingProcChance = cookingProcChance,
         }
     end
+    Model.ResolveLegacy = VC.ResolveLegacy
 
     function H.countProfitableCrafts(ahLeaves, leafLots, fixedVendorCost, targetPayout, maxCrafts)
         if not numeric(targetPayout) or targetPayout <= fixedVendorCost then return 0 end
@@ -4970,8 +4974,52 @@ do
 
         local turnoverPerDay = (salesPerDay and unitAH) and (salesPerDay * unitAH) or nil
         local demandDaily = salesPerDay
-        local demand = ns.EvaluateMarketDemand and ns.EvaluateMarketDemand(listed, demandDaily, sellable) or nil
+        local demand = ns.EvaluateMarketDemand and ns.EvaluateMarketDemand(listed, demandDaily, sellable, id) or nil
         local demandSort = demand and demand.demandScore or nil
+
+        -- Track D: Moat tier, leveling-byproduct & normalized craft supply profile
+        local cd = ns.CraftDefense
+        local isCraftedItem, moatTier, moatMask, moatLabel, isLvlRisk = false, nil, 0, nil, false
+        local normCraftCost, elasticCeilC, belowMatVerified = nil, nil, false
+        if cd and type(cd.GetItemMoatTier) == "function"
+            and not (type(ns.DE_MAT_INFO) == "table" and ns.DE_MAT_INFO[id] ~= nil) then
+            local mt, mm = cd.GetItemMoatTier(id)
+            if mt ~= nil then
+                local isLvl, lvlReason = false, nil
+                if type(cd.ClassifyLevelingByproduct) == "function" then
+                    isLvl, lvlReason = cd.ClassifyLevelingByproduct(id, econ)
+                end
+                if lvlReason ~= "STRUCTURAL_RAW_UPCYCLE" then
+                    isCraftedItem = true
+                    moatTier = mt
+                    moatMask = mm or 0
+                    moatLabel = (cd.MOAT_TIER_LABELS and cd.MOAT_TIER_LABELS[mt]) or ("M" .. tostring(mt))
+                    isLvlRisk = (mt < 3) and (isLvl == true)
+                        and lvlReason ~= "STRUCTURAL_RAW_UPCYCLE"
+                        and lvlReason ~= "STRUCTURAL_XMUTE"
+                        and lvlReason ~= "HYBRID_MOAT_OVERRIDE"
+                    if type(cd.GetNormalizedCraftCost) == "function" then
+                        local ncc = cd.GetNormalizedCraftCost(id, econ, {
+                            role = "mid",
+                            allowSubCraft = true,
+                            rec = entry.bestRecipe,
+                        })
+                        if numeric(ncc) and ncc > 0 then
+                            normCraftCost = ncc
+                            local mult = (type(cd.GetElasticCeilingMult) == "function")
+                                and cd.GetElasticCeilingMult(moatTier, moatMask, listed) or 0
+                            if mult and mult > 0 then
+                                elasticCeilC = math.floor(ncc * mult + 0.5)
+                            end
+                        end
+                    end
+                    if unitAH and unitAH > 0 and type(cd.IsVerifiedBelowMatBargain) == "function" then
+                        local okBM = cd.IsVerifiedBelowMatBargain(id, unitAH, econ, { ds7d = salesPerDay })
+                        belowMatVerified = (okBM == true)
+                    end
+                end
+            end
+        end
 
         local craftCost, profit
         local rec = entry.bestRecipe
@@ -5097,6 +5145,15 @@ do
             recipe = rec,
             numMade = (rec and rec.numMade) or 1,
             coverageStart = state.coverageStart,
+            isCrafted = isCraftedItem,
+            moatTier = moatTier,
+            moatMask = moatMask,
+            moatLabel = moatLabel,
+            isLevelingRisk = isLvlRisk,
+            normCraftCost = normCraftCost,
+            elasticCeilC = elasticCeilC,
+            belowMatVerified = belowMatVerified,
+            isFragileMonopoly = (isCraftedItem and moatTier ~= nil and moatTier <= 1),
         }
     end
 
@@ -5808,6 +5865,7 @@ do
 
         local craftableAllChars = (context.craftableAllChars == true)
         local craftCost, craftBreakdown, leafReagents = nil, nil, nil
+        local rawCraftCost, normBatchCraftCost, reagentLowWickFlag = nil, nil, false
         if type(reagents) == "table" and #reagents > 0 then
             local subBucket = S.resolveSubBucket(evalScratch, legacy, subCraftMode, overrides, profMap, craftableAllChars, econKey)
 
@@ -5817,8 +5875,30 @@ do
             )
             if numeric(cCost) then
                 craftCost = cCost
+                rawCraftCost = cCost
                 craftBreakdown = cBreak
                 leafReagents = cLeaves
+            end
+            -- Track D dual-normalization: guard DE-Shuffle reagent cost against 1u lowball reagent wicks
+            local cd = ns.CraftDefense
+            if cd and type(cd.GetNormalizedCraftCost) == "function" and numeric(outID) and outID > 0 then
+                DC._normOut = DC._normOut or {}
+                local nOut = DC._normOut
+                local nUnit = cd.GetNormalizedCraftCost(outID, econKey, {
+                    role = "craft",
+                    allowSubCraft = (subCraftMode ~= "buy" and subCraftMode ~= "buy_only"),
+                    rec = recipe,
+                    out = nOut,
+                })
+                if numeric(nUnit) and nUnit > 0 then
+                    normBatchCraftCost = math.floor(nUnit * numMade + 0.5)
+                    reagentLowWickFlag = (nOut.hasLowWick == true)
+                    if craftCost == nil then
+                        craftCost = normBatchCraftCost
+                    elseif reagentLowWickFlag and normBatchCraftCost > craftCost then
+                        craftCost = normBatchCraftCost
+                    end
+                end
             end
         end
 
@@ -5903,6 +5983,8 @@ do
         row.deReason = deReason
         row.deLearnedCasts = (deEligible and bd and bd.learnedCasts) or 0
         row.dePartialPrice = (deEligible and bd and (bd.missingPriceCount or 0) > 0) and true or false
+        row.missingPriceCount = (deEligible and bd and tonumber(bd.missingPriceCount)) or 0
+        row.isNormalizedDE = (deEligible and bd ~= nil and bd.isNormalized ~= false) and true or false
         row.minDE = minDE
         row.avgDE = avgDE
         row.avgDEBase = baseAvgDE
@@ -5917,6 +5999,9 @@ do
         row.deQuality = bd and bd.quality or nil
         row.isBoP = (recipe.bop == true) or (numeric(outID) and ns.ITEM_BOP and ns.ITEM_BOP[outID] == true) or false
         row.craftCost = craftCost
+        row.rawCraftCost = rawCraftCost
+        row.normCraftCost = normBatchCraftCost
+        row.reagentLowWickFlag = reagentLowWickFlag
         row.minProfit = minProfit
         row.avgProfit = avgProfit
         row.maxProfit = maxProfit

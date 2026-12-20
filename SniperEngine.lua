@@ -90,6 +90,7 @@ local DEFAULTS = {
 	maxShortlistItems = 120,          -- Max items queued for live gap scan
 	tolerancePct = 5,                 -- Quote slippage tolerance %
 	relistDurationHours = 8,          -- Default Forever listing duration (2 / 8 / 24)
+	guardCraftFeeder = true,          -- Cap buy/relist on elastic crafted items (M0/M1/M2) at normalized craft ceiling
 	-- Vendor Sniper
 	vendorMinProfitCopper = 1000,     -- 10s default min profit per unit
 	vendorIncludeCommodities = true,
@@ -98,6 +99,7 @@ local DEFAULTS = {
 	vendorMaxQty = 0,                 -- 0 = all profitable units
 	-- Disenchant Sniper
 	deMinProfitCopper = 1000,         -- 10s default min expected DE profit per unit
+	deMinRoiPct = 10,                 -- 10% minimum DE expected ROI margin guard (Track D)
 	deAutoFromBrowse = true,
 	deUseArcaneSalvager = false,      -- +20% Arcane Salvager yield toggle
 	deApplyAHCut = true,              -- Deduct 5% AH cut from DE material value in profit math
@@ -756,6 +758,109 @@ end
 SE.GetLinkVerifiedVendorSell = getLinkVerifiedVendorSell
 ns.GetLinkVerifiedVendorSell = getLinkVerifiedVendorSell
 
+-- Track D helpers attached on SE (zero top-level locals added; SniperEngine stays at 143 topLoc).
+SE._cdOut = {}
+SE._UNLIMITED_NPC_CAPS = {
+	[2686] = 50, -- Thunder Ale (50c unlimited innkeeper NPC vs 12.5s AH)
+}
+
+function SE._getLiveClientVendorSell(itemID)
+	local id = safeNumber(itemID)
+	if not id or id <= 0 then return nil end
+	if type(ns.SyncLiveVendorSell) == "function" then
+		local ok, v = pcall(ns.SyncLiveVendorSell, id)
+		local n = ok and safeNumber(v) or nil
+		if n ~= nil and n >= 0 then
+			return math.floor(n)
+		end
+		return nil
+	end
+	local info = readItemInfoSafe(id)
+	if info and info.sellPrice ~= nil then
+		return math.floor(info.sellPrice)
+	end
+	return nil
+end
+
+function SE._resolveVendorBuyCap(itemID)
+	local id = safeNumber(itemID)
+	if not id or id <= 0 then return nil end
+	local capC = nil
+	if type(ns.FOREVER_VENDOR_CAP_C) == "table" then
+		local fc = safeNumber(ns.FOREVER_VENDOR_CAP_C[id])
+		if fc and fc > 0 then capC = math.floor(fc) end
+	end
+	local staticV = (type(ns.VENDOR_REAGENTS) == "table") and safeNumber(ns.VENDOR_REAGENTS[id]) or nil
+	if type(ns.GetVendorBuyPrice) == "function" then
+		local ok, vp = pcall(ns.GetVendorBuyPrice, id, staticV, false)
+		local n = ok and safeNumber(vp) or nil
+		if n and n > 0 then
+			n = math.floor(n)
+			if not capC or n < capC then capC = n end
+		end
+	elseif staticV and staticV > 0 then
+		local n = math.floor(staticV)
+		if not capC or n < capC then capC = n end
+	end
+	local extraCap = SE._UNLIMITED_NPC_CAPS[id]
+	if extraCap and extraCap > 0 and (not capC or extraCap < capC) then
+		capC = extraCap
+	end
+	return capC
+end
+
+function SE._resolveGapCraftGuard(itemID, econ, numAuctions)
+	local cd = ns.CraftDefense
+	if not cd or type(cd.GetItemMoatTier) ~= "function" then
+		return false, nil, nil, 0, nil, false, nil
+	end
+	if type(ns.DE_MAT_INFO) == "table" and ns.DE_MAT_INFO[itemID] ~= nil then
+		return false, nil, nil, 0, nil, false, nil
+	end
+	local mt, mm = cd.GetItemMoatTier(itemID)
+	if mt == nil then
+		return false, nil, nil, 0, nil, false, nil
+	end
+	local isLvl, lvlReason = false, nil
+	if type(cd.ClassifyLevelingByproduct) == "function" then
+		isLvl, lvlReason = cd.ClassifyLevelingByproduct(itemID, econ)
+	end
+	if lvlReason == "STRUCTURAL_RAW_UPCYCLE" then
+		return false, nil, nil, 0, nil, false, nil
+	end
+	local isSkillDump = (mt < 3) and (isLvl == true) and (lvlReason ~= "HYBRID_MOAT_OVERRIDE")
+	local normCraftC = nil
+	local elasticCeilC = nil
+	if type(cd.GetNormalizedCraftCost) == "function" then
+		local ncc = cd.GetNormalizedCraftCost(itemID, econ, {
+			role = "mid",
+			allowSubCraft = true,
+			out = SE._cdOut,
+		})
+		if type(ncc) == "number" and ncc > 0 then
+			normCraftC = math.floor(ncc + 0.5)
+			local mult = (type(cd.GetElasticCeilingMult) == "function")
+				and cd.GetElasticCeilingMult(mt, mm or 0, numAuctions)
+				or 0
+			if mult and mult > 0 then
+				elasticCeilC = math.floor(normCraftC * mult + 0.5)
+			end
+		end
+	end
+	local moatLabel = (cd.MOAT_TIER_LABELS and cd.MOAT_TIER_LABELS[mt]) or ("M" .. tostring(mt))
+	return true, normCraftC, mt, mm or 0, moatLabel, isSkillDump, elasticCeilC
+end
+
+function SE._deEffMinProfit(unitPrice, minProfit, minRoiPct)
+	local base = math.max(0, safeNumber(minProfit) or 0)
+	local roi = safeNumber(minRoiPct) or 0
+	if roi > 0 and unitPrice and unitPrice > 0 then
+		local roiFloor = math.floor(unitPrice * (roi / 100) + 0.5)
+		if roiFloor > base then return roiFloor end
+	end
+	return base
+end
+
 -------------------------------------------------------------------------------
 -- Settings / Defaults (MerchantMasterDB.sniper)
 -------------------------------------------------------------------------------
@@ -1331,6 +1436,7 @@ local function buildGapDrillFilterSig(econ, opts)
 		.. "|" .. tostring(minQuality)
 		.. "|" .. tostring(safeNumber(o.relistDurationHours) or settings.relistDurationHours or 24)
 		.. "|" .. tostring(safeNumber(o.depositCapPct) or settings.depositCapPct or 0)
+		.. "|" .. ((((o.guardCraftFeeder ~= nil) and (o.guardCraftFeeder == true)) or (o.guardCraftFeeder == nil and settings.guardCraftFeeder ~= false)) and "CG1" or "CG0")
 	return effEcon, isNeutral, sig
 end
 
@@ -1611,10 +1717,36 @@ function SE.BuildGapShortlist(opts)
 			else
 				refFound = refFound + 1
 				refPrice, refSrc = rRec[1], rRec[2]
-				local ceiling = math.floor(refPrice * effCeilingRatio + 1e-9)
-				maxNetUnit = math.floor(refPrice * (1 - ahCutRate))
-				if cand.minPrice > ceiling or maxNetUnit <= cand.minPrice then
-					keep = false
+				local effRef = refPrice
+				local vendorCapC = SE._resolveVendorBuyCap(id)
+				if vendorCapC and vendorCapC > 0 then
+					if cand.minPrice >= math.floor(vendorCapC * 0.90 + 0.5) then
+						keep = false
+					else
+						effRef = math.min(effRef, math.floor(vendorCapC * 0.95 + 0.5))
+					end
+				end
+				local guardCraft = (opts.guardCraftFeeder ~= nil) and (opts.guardCraftFeeder == true)
+					or (opts.guardCraftFeeder == nil and settings.guardCraftFeeder ~= false)
+				if keep and guardCraft then
+					local isCrafted, _, _, _, _, isLvl, elasticCeilC = SE._resolveGapCraftGuard(id, econ, totalQty)
+					if isCrafted then
+						if isLvl then
+							keep = false
+						elseif elasticCeilC and elasticCeilC > 0 then
+							effRef = math.min(effRef, elasticCeilC)
+							if cand.minPrice >= elasticCeilC then
+								keep = false
+							end
+						end
+					end
+				end
+				if keep then
+					local ceiling = math.floor(effRef * effCeilingRatio + 1e-9)
+					maxNetUnit = math.floor(effRef * (1 - ahCutRate))
+					if cand.minPrice > ceiling or maxNetUnit <= cand.minPrice then
+						keep = false
+					end
 				end
 			end
 		end
@@ -1875,10 +2007,43 @@ function SE.EvaluateCommodityGap(itemID, tiers, opts)
 		effMaxQty = math.min(effMaxQty, liqCap)
 	end
 
-	-- Per-unit buy ceiling relative to reference price
+	-- Track D: Craft supply elasticity ceiling + vendor-buy cap + leveling-byproduct exclusion
+	local guardCraft = (opts.guardCraftFeeder ~= nil) and (opts.guardCraftFeeder == true)
+		or (opts.guardCraftFeeder == nil and settings.guardCraftFeeder ~= false)
+	local vendorCapC = SE._resolveVendorBuyCap(id)
+	local snapNA = 0
+	if ns.Pricing then
+		local st = (type(ns.Pricing.GetItemSnapshotStats) == "function" and ns.Pricing.GetItemSnapshotStats(id, econ))
+			or (type(ns.Pricing.GetItemSnapshotLatest) == "function" and ns.Pricing.GetItemSnapshotLatest(id, econ))
+			or nil
+		if type(st) == "table" then
+			snapNA = safeNumber(st.numAuctions) or 0
+		end
+	end
+	local isCrafted, normCraftC, moatTier, moatMask, moatLabel, isLvl, elasticCeilC =
+		SE._resolveGapCraftGuard(id, econ, math.max(#norm, snapNA))
+	if guardCraft and isLvl then
+		return nil
+	end
+
+	-- Per-unit buy ceiling relative to effective reference price (capped by vendor buy & elastic craft ceiling)
+	local effectiveRef = refPrice
 	local maxUnitPrice = math.huge
-	if refPrice and refPrice > 0 and buyCeilingPct and buyCeilingPct > 0 then
-		maxUnitPrice = math.floor(refPrice * (buyCeilingPct / 100))
+	if effectiveRef and effectiveRef > 0 and buyCeilingPct and buyCeilingPct > 0 then
+		maxUnitPrice = math.floor(effectiveRef * (buyCeilingPct / 100))
+		if maxUnitPrice <= 0 then return nil end
+	end
+	if vendorCapC and vendorCapC > 0 then
+		local vRef = math.floor(vendorCapC * 0.95 + 0.5)
+		local vBuy = math.floor(vendorCapC * 0.90 + 0.5)
+		effectiveRef = (effectiveRef and effectiveRef > 0) and math.min(effectiveRef, vRef) or vRef
+		maxUnitPrice = math.min(maxUnitPrice, vBuy - 1)
+		if maxUnitPrice <= 0 then return nil end
+	end
+	if guardCraft and elasticCeilC and elasticCeilC > 0 then
+		effectiveRef = (effectiveRef and effectiveRef > 0) and math.min(effectiveRef, elasticCeilC) or elasticCeilC
+		local craftBuyCeil = math.min(elasticCeilC - 1, math.floor(elasticCeilC * ((buyCeilingPct or 95) / 100)))
+		maxUnitPrice = math.min(maxUnitPrice, craftBuyCeil)
 		if maxUnitPrice <= 0 then return nil end
 	end
 
@@ -1925,13 +2090,13 @@ function SE.EvaluateCommodityGap(itemID, tiers, opts)
 				local avgBuyPrice = runningSpend / runningQty
 				local rawRelist = nextTierPrice - 1
 				local relistPrice
-				if refPrice and refPrice > 0 then
-					relistPrice = math.min(rawRelist, math.floor(refPrice))
+				if effectiveRef and effectiveRef > 0 then
+					relistPrice = math.min(rawRelist, math.floor(effectiveRef))
 				else
 					relistPrice = rawRelist
 				end
-				-- Effective wall capped at refPrice so fake cliffs never inflate gapPct
-				local effectiveWall = (refPrice and refPrice > 0) and math.min(nextTierPrice, refPrice) or nextTierPrice
+				-- Effective wall capped at effectiveRef so fake cliffs & elastic craft ceilings never inflate gapPct
+				local effectiveWall = (effectiveRef and effectiveRef > 0) and math.min(nextTierPrice, effectiveRef) or nextTierPrice
 				local gapPct = avgBuyPrice > 0 and (((effectiveWall - avgBuyPrice) / avgBuyPrice) * 100) or 0
 
 				if relistPrice > avgBuyPrice then
@@ -2013,6 +2178,21 @@ function SE.EvaluateCommodityGap(itemID, tiers, opts)
 
 	local itemName, itemIcon, itemQuality, itemLink = getItemDisplayMeta(id, opts.itemLink)
 	local estHoursToSell = (dailySold and dailySold > 0) and ((best.buyQty / dailySold) * 24) or nil
+	local belowMatVerified, belowMatReason, belowMatDisc = false, nil, nil
+	if isCrafted and ns.CraftDefense and type(ns.CraftDefense.IsVerifiedBelowMatBargain) == "function" then
+		local okBM, bmR, bmD = ns.CraftDefense.IsVerifiedBelowMatBargain(id, math.floor(best.avgBuyPrice + 0.5), econ, {
+			ahCutRate = ahCutRate,
+			ds7d = dailySold,
+			vendorSell = vendorSell,
+		})
+		belowMatVerified = (okBM == true)
+		belowMatReason = bmR
+		belowMatDisc = bmD
+	end
+	local craftCapApplied = (elasticCeilC ~= nil and refPrice ~= nil and elasticCeilC < refPrice)
+		or (vendorCapC ~= nil and refPrice ~= nil and vendorCapC < refPrice)
+	local riskCode = isLvl and "LVL_DUMP"
+		or ((isCrafted and elasticCeilC and best.avgBuyPrice >= elasticCeilC) and "FEEDER" or nil)
 
 	return {
 		idKey = "gap:" .. tostring(id),
@@ -2032,6 +2212,7 @@ function SE.EvaluateCommodityGap(itemID, tiers, opts)
 		nextTierQty = best.nextTierQty,
 		relistPrice = best.relistPrice,
 		refPrice = refPrice,
+		effectiveRefPrice = effectiveRef,
 		refSource = refSource,
 		grossRevenue = best.grossRevenue,
 		ahCutRate = ahCutRate,
@@ -2049,6 +2230,21 @@ function SE.EvaluateCommodityGap(itemID, tiers, opts)
 		source = safeString(opts.source) or "Live",
 		foundAt = nowMono(),
 		status = "ready",
+		isCrafted = isCrafted,
+		normCraftCost = normCraftC,
+		elasticCeilC = elasticCeilC,
+		vendorCapC = vendorCapC,
+		moatTier = moatTier,
+		moatMask = moatMask,
+		moatLabel = moatLabel,
+		isLevelingRisk = isLvl,
+		craftCapApplied = craftCapApplied,
+		isBelowMatBargain = belowMatVerified,
+		belowMatVerified = belowMatVerified,
+		belowMatReason = belowMatReason,
+		belowMatDiscountPct = belowMatDisc,
+		actionChip = belowMatVerified and "BUY_MAT" or "FLIP",
+		riskCode = riskCode,
 	}
 end
 
@@ -2209,10 +2405,34 @@ function SE.EvaluateItemGap(itemID, rawRows, opts)
 		effMaxQty = math.min(effMaxQty, liqCap)
 	end
 
-	-- Per-unit buy ceiling relative to reference price
+	-- Track D: Craft supply elasticity ceiling + vendor-buy cap + leveling-byproduct exclusion
+	local guardCraft = (opts.guardCraftFeeder ~= nil) and (opts.guardCraftFeeder == true)
+		or (opts.guardCraftFeeder == nil and settings.guardCraftFeeder ~= false)
+	local vendorCapC = SE._resolveVendorBuyCap(id)
+	local isCrafted, normCraftC, moatTier, moatMask, moatLabel, isLvl, elasticCeilC =
+		SE._resolveGapCraftGuard(id, econ, #listings)
+	if guardCraft and isLvl then
+		return nil
+	end
+
+	-- Per-unit buy ceiling relative to effective reference price (capped by vendor buy & elastic craft ceiling)
+	local effectiveRef = refPrice
 	local maxUnitPrice = math.huge
-	if refPrice and refPrice > 0 and buyCeilingPct and buyCeilingPct > 0 then
-		maxUnitPrice = math.floor(refPrice * (buyCeilingPct / 100))
+	if effectiveRef and effectiveRef > 0 and buyCeilingPct and buyCeilingPct > 0 then
+		maxUnitPrice = math.floor(effectiveRef * (buyCeilingPct / 100))
+		if maxUnitPrice <= 0 then return nil end
+	end
+	if vendorCapC and vendorCapC > 0 then
+		local vRef = math.floor(vendorCapC * 0.95 + 0.5)
+		local vBuy = math.floor(vendorCapC * 0.90 + 0.5)
+		effectiveRef = (effectiveRef and effectiveRef > 0) and math.min(effectiveRef, vRef) or vRef
+		maxUnitPrice = math.min(maxUnitPrice, vBuy - 1)
+		if maxUnitPrice <= 0 then return nil end
+	end
+	if guardCraft and elasticCeilC and elasticCeilC > 0 then
+		effectiveRef = (effectiveRef and effectiveRef > 0) and math.min(effectiveRef, elasticCeilC) or elasticCeilC
+		local craftBuyCeil = math.min(elasticCeilC - 1, math.floor(elasticCeilC * ((buyCeilingPct or 95) / 100)))
+		maxUnitPrice = math.min(maxUnitPrice, craftBuyCeil)
 		if maxUnitPrice <= 0 then return nil end
 	end
 
@@ -2250,12 +2470,12 @@ function SE.EvaluateItemGap(itemID, rawRows, opts)
 			local avgBuyPrice = runningSpend / runningQty
 			local rawRelist = nextTierPrice - 1
 			local relistPrice
-			if refPrice and refPrice > 0 then
-				relistPrice = math.min(rawRelist, math.floor(refPrice))
+			if effectiveRef and effectiveRef > 0 then
+				relistPrice = math.min(rawRelist, math.floor(effectiveRef))
 			else
 				relistPrice = rawRelist
 			end
-			local effectiveWall = (refPrice and refPrice > 0) and math.min(nextTierPrice, refPrice) or nextTierPrice
+			local effectiveWall = (effectiveRef and effectiveRef > 0) and math.min(nextTierPrice, effectiveRef) or nextTierPrice
 			local gapPct = avgBuyPrice > 0 and (((effectiveWall - avgBuyPrice) / avgBuyPrice) * 100) or 0
 
 			if relistPrice > avgBuyPrice then
@@ -2355,6 +2575,21 @@ function SE.EvaluateItemGap(itemID, rawRows, opts)
 
 	local itemName, itemIcon, itemQuality, resolvedLink = getItemDisplayMeta(id, firstLink)
 	local estHoursToSell = (dailySold and dailySold > 0) and ((best.buyQty / dailySold) * 24) or nil
+	local belowMatVerified, belowMatReason, belowMatDisc = false, nil, nil
+	if isCrafted and ns.CraftDefense and type(ns.CraftDefense.IsVerifiedBelowMatBargain) == "function" then
+		local okBM, bmR, bmD = ns.CraftDefense.IsVerifiedBelowMatBargain(id, math.floor(best.avgBuyPrice + 0.5), econ, {
+			ahCutRate = ahCutRate,
+			ds7d = dailySold,
+			vendorSell = vendorSell,
+		})
+		belowMatVerified = (okBM == true)
+		belowMatReason = bmR
+		belowMatDisc = bmD
+	end
+	local craftCapApplied = (elasticCeilC ~= nil and refPrice ~= nil and elasticCeilC < refPrice)
+		or (vendorCapC ~= nil and refPrice ~= nil and vendorCapC < refPrice)
+	local riskCode = isLvl and "LVL_DUMP"
+		or ((isCrafted and elasticCeilC and best.avgBuyPrice >= elasticCeilC) and "FEEDER" or nil)
 
 	return {
 		idKey = makeGapDealKey(id, opts.itemKey),
@@ -2381,6 +2616,7 @@ function SE.EvaluateItemGap(itemID, rawRows, opts)
 		nextTierQty = best.nextTierQty,
 		relistPrice = best.relistPrice,
 		refPrice = refPrice,
+		effectiveRefPrice = effectiveRef,
 		refSource = refSource,
 		grossRevenue = best.grossRevenue,
 		ahCutRate = ahCutRate,
@@ -2398,6 +2634,21 @@ function SE.EvaluateItemGap(itemID, rawRows, opts)
 		source = safeString(opts.source) or "Live",
 		foundAt = nowMono(),
 		status = "ready",
+		isCrafted = isCrafted,
+		normCraftCost = normCraftC,
+		elasticCeilC = elasticCeilC,
+		vendorCapC = vendorCapC,
+		moatTier = moatTier,
+		moatMask = moatMask,
+		moatLabel = moatLabel,
+		isLevelingRisk = isLvl,
+		craftCapApplied = craftCapApplied,
+		isBelowMatBargain = belowMatVerified,
+		belowMatVerified = belowMatVerified,
+		belowMatReason = belowMatReason,
+		belowMatDiscountPct = belowMatDisc,
+		actionChip = belowMatVerified and "BUY_MAT" or "FLIP",
+		riskCode = riskCode,
 	}
 end
 
@@ -3029,6 +3280,32 @@ local function evaluateVendorCandidate(itemID, minPrice, qty, source, extra)
 	if not vendorSell or vendorSell <= minPrice then
 		return nil, false
 	end
+	-- Track D Vendor Sniper live hotfix guard: require live client vendor sell confirmation on
+	-- uncached commodities & high-supply hotfixed static items (e.g. Camp Blueprints 273125..273131).
+	local liveClientSell = SE._getLiveClientVendorSell(itemID)
+	local liveVendorVerified = (linkVerified == true) or (liveClientSell ~= nil)
+	if liveClientSell ~= nil and not linkVerified then
+		vendorSell = liveClientSell
+		if vendorSell <= minPrice then
+			return nil, false
+		end
+	elseif not liveVendorVerified then
+		local econTmp = activeEconomy(extra and extra.econ)
+		local countTmp = math.max(1, math.floor(safeNumber(qty) or 1))
+		local staleHotfix = false
+		if isComm == true then
+			staleHotfix = true
+		elseif countTmp >= 20 then
+			local snapRef = SE.GetReferencePrice(itemID, econTmp)
+			if snapRef and snapRef > 0 and snapRef < math.floor(vendorSell * 0.50 + 0.5) then
+				staleHotfix = true
+			end
+		end
+		if staleHotfix then
+			if allowLoad then requestItemLoad(itemID) end
+			return nil, true
+		end
+	end
 	local profitPerUnit = vendorSell - minPrice
 	if profitPerUnit < minProfit then
 		return nil, false
@@ -3060,6 +3337,7 @@ local function evaluateVendorCandidate(itemID, minPrice, qty, source, extra)
 		buyUnit = minPrice,
 		vendorSell = vendorSell,
 		linkVerified = linkVerified,
+		liveVendorVerified = liveVendorVerified,
 		profitPerUnit = profitPerUnit,
 		quantity = count,
 		buyQty = count,
@@ -3068,6 +3346,7 @@ local function evaluateVendorCandidate(itemID, minPrice, qty, source, extra)
 		roiPct = roiPct,
 		source = source or "Snapshot",
 		status = "unverified",
+		actionChip = "VENDOR",
 		foundAt = nowMono(),
 	}, false
 end
@@ -3179,9 +3458,10 @@ local function getItemPriceLadder(itemID, econ)
 	return nil, nil
 end
 
-local function computeDEMoatFromLadder(ladder, deValue, minProfitPerUnit, maxSpendCopper)
+local function computeDEMoatFromLadder(ladder, deValue, minProfitPerUnit, maxSpendCopper, minRoiPct)
 	if not safeTable(ladder) or not deValue or deValue <= 0 then return nil end
 	local minP = math.max(0, safeNumber(minProfitPerUnit) or 0)
+	local roiPctMin = math.max(0, safeNumber(minRoiPct) or 0)
 	local cap = math.floor(safeNumber(maxSpendCopper) or 0)
 	local profitableQty, listedQty, totalCost = 0, 0, 0
 	local moatTiers = {}
@@ -3191,7 +3471,8 @@ local function computeDEMoatFromLadder(ladder, deValue, minProfitPerUnit, maxSpe
 		if t and t.price and t.price > 0 and t.qty and t.qty > 0 then
 			listedQty = listedQty + t.qty
 			local unitProfit = deValue - t.price
-			if unitProfit > 0 and unitProfit >= minP then
+			local effMinP = SE._deEffMinProfit(t.price, minP, roiPctMin)
+			if unitProfit > 0 and unitProfit >= effMinP then
 				local take = t.qty
 				if cap > 0 then
 					take = math.min(take, math.floor((cap - totalCost) / t.price))
@@ -3335,6 +3616,7 @@ local function recalcDEDealMoatFromQueue(deal, useAS, minProfit, applyAHCut, max
 	end
 	local minP = math.max(0, safeNumber(minProfit) or 0)
 	local settings = SE.GetSettings()
+	local minRoiPct = math.max(0, safeNumber(settings.deMinRoiPct) or 0)
 	local cap = math.floor(safeNumber(maxSpendCopper) or settings.deMaxSpendCopper or 0)
 	local useASBool = (useAS == true)
 	local cutOn
@@ -3364,13 +3646,16 @@ local function recalcDEDealMoatFromQueue(deal, useAS, minProfit, applyAHCut, max
 			local buyAmt = math.floor(safeNumber(e.buyoutAmount) or 0)
 			local fitsCap = (cap <= 0) or (buyAmt > 0 and (spentSoFar + buyAmt) <= cap)
 			local eQty = math.max(1, math.floor(safeNumber(e.lotQty) or safeNumber(e.quantity) or 1))
-			if sameSettings and e.deValue ~= nil and e.profitPerUnit ~= nil and e.totalProfit ~= nil then
-				if fitsCap and e.totalProfit > 0 and e.profitPerUnit >= minP then
+			local eEffMinP = SE._deEffMinProfit(e.unitBuyout, minP, minRoiPct)
+			local eBdCheck = safeTable(e.deBreakdown)
+			local eHasMissing = (eBdCheck and (safeNumber(eBdCheck.missingPriceCount) or 0) > 0) or false
+			if (not eHasMissing) and sameSettings and e.deValue ~= nil and e.profitPerUnit ~= nil and e.totalProfit ~= nil then
+				if fitsCap and e.totalProfit > 0 and e.profitPerUnit >= eEffMinP then
 					writeIdx = writeIdx + 1
 					spentSoFar = spentSoFar + buyAmt
 					outQueue[writeIdx] = e
 				end
-			else
+			elseif not eHasMissing then
 				local eHasOwnNet = (safeNumber(e.deNet) ~= nil)
 				local eBd = safeTable(e.deBreakdown)
 				local rawNet = eHasOwnNet and e.deNet or deal.deNet
@@ -3398,7 +3683,7 @@ local function recalcDEDealMoatFromQueue(deal, useAS, minProfit, applyAHCut, max
 					e.hasSalvagerBonus = eHasSB
 					e.profitPerUnit = math.floor(eDeVal - e.unitBuyout + 0.5)
 					e.totalProfit = math.floor(eDeVal * eQty + 0.5) - e.buyoutAmount
-					if fitsCap and e.totalProfit > 0 and e.profitPerUnit >= minP then
+					if fitsCap and e.totalProfit > 0 and e.profitPerUnit >= eEffMinP then
 						writeIdx = writeIdx + 1
 						spentSoFar = spentSoFar + buyAmt
 						outQueue[writeIdx] = e
@@ -3490,6 +3775,9 @@ local function recalcDEDealMoatFromQueue(deal, useAS, minProfit, applyAHCut, max
 	deal.roiPct = totCost > 0 and (((totRev - totCost) / totCost) * 100) or 0
 	deal.depthVerified = true
 	deal.moatTiers = tiersOrder
+	deal.highSingleCastVariance = (profQty < 5)
+		and (safeNumber(deal.deMinNet) ~= nil and deal.deMinNet < math.floor((first.unitBuyout or 0) * 0.50))
+	deal.actionChip = "DE"
 	return writeIdx
 end
 
@@ -3582,6 +3870,9 @@ local function evaluateDECandidate(itemID, minPrice, qty, source, extra)
 	end
 	local minProfit = (extra and safeNumber(extra.minProfitCopper))
 	if minProfit == nil then minProfit = settings.deMinProfitCopper or 0 end
+	local minRoiPct = (extra and safeNumber(extra.deMinRoiPct))
+	if minRoiPct == nil then minRoiPct = settings.deMinRoiPct or 0 end
+	local effMinProfit = SE._deEffMinProfit(minPrice, minProfit, minRoiPct)
 	local useAS
 	if extra and extra.useArcaneSalvager ~= nil then
 		useAS = (extra.useArcaneSalvager == true)
@@ -3618,16 +3909,18 @@ local function evaluateDECandidate(itemID, minPrice, qty, source, extra)
 		local hasObs = (type(ns.HasDEObservations) == "function")
 			and (ns.HasDEObservations(itemID, meta.classID, meta.quality, meta.ilvl) == true)
 		if not hasObs then
-			local fastVal, fastEst = ns.GetFastDEExpectedValue(meta.classID, meta.quality, meta.ilvl, useAS, applyAHCut, econ, cutRate)
+			local fastFn = (type(ns.GetFastNormalizedDEValue) == "function")
+				and ns.GetFastNormalizedDEValue or ns.GetFastDEExpectedValue
+			local fastVal, fastEst, fastMiss = fastFn(meta.classID, meta.quality, meta.ilvl, useAS, applyAHCut, econ, cutRate, true)
 			local fv = safeNumber(fastVal)
-			if fv == nil then
+			if fv == nil or (safeNumber(fastMiss) or 0) > 0 then
 				return nil, false
 			end
 			if fastEst == true and statsBucket then
 				statsBucket.estimated = (statsBucket.estimated or 0) + 1
 				countedEstimated = true
 			end
-			if fv <= minPrice or (fv - minPrice) < minProfit then
+			if fv <= minPrice or (fv - minPrice) < effMinProfit then
 				return nil, false
 			end
 		end
@@ -3638,7 +3931,7 @@ local function evaluateDECandidate(itemID, minPrice, qty, source, extra)
 	if err == "uncached" then
 		return nil, true
 	end
-	if not bd or bd.netCopper == nil then
+	if not bd or bd.netCopper == nil or (safeNumber(bd.missingPriceCount) or 0) > 0 then
 		return nil, false
 	end
 
@@ -3662,7 +3955,7 @@ local function evaluateDECandidate(itemID, minPrice, qty, source, extra)
 		return nil, false
 	end
 	local profitPerUnit = deValue - minPrice
-	if profitPerUnit < minProfit then
+	if profitPerUnit < effMinProfit then
 		return nil, false
 	end
 
@@ -3674,7 +3967,7 @@ local function evaluateDECandidate(itemID, minPrice, qty, source, extra)
 	if not isScaledVariant then
 		local ladder = getItemPriceLadder(itemID, econ)
 		if ladder and (not ladder[1] or ladder[1].price >= minPrice) then
-			moat = computeDEMoatFromLadder(ladder, deValue, minProfit, maxSpend)
+			moat = computeDEMoatFromLadder(ladder, deValue, minProfit, maxSpend, minRoiPct)
 		end
 	end
 
@@ -3704,6 +3997,8 @@ local function evaluateDECandidate(itemID, minPrice, qty, source, extra)
 		deMaxNet = bd.maxNetCopper,
 		dePrimarySummary = bd.primarySummary or "",
 		deBreakdown = bd,
+		isNormalizedDE = (bd.isNormalized ~= false),
+		missingPriceCount = safeNumber(bd.missingPriceCount) or 0,
 		isEstimated = (bd.isEstimated == true),
 		estimateReason = bd.estimateReason,
 		usedArcaneSalvager = useAS,
@@ -3714,9 +4009,12 @@ local function evaluateDECandidate(itemID, minPrice, qty, source, extra)
 		profitPerUnit = profitPerUnit,
 		source = source or "Snapshot",
 		status = "unverified",
+		actionChip = "DE",
 		foundAt = nowMono(),
 	}
 	applyDEMoatFields(deal, moat, minPrice, count, deValue, profitPerUnit)
+	deal.highSingleCastVariance = ((deal.profitableQty or count) < 5)
+		and (safeNumber(deal.deMinNet) ~= nil and deal.deMinNet < math.floor(minPrice * 0.50))
 	return deal, false
 end
 
@@ -4612,10 +4910,20 @@ function SE.StartCommodityBuy(deal)
 	local tolPct = math.max(0, safeNumber(settings.tolerancePct) or 5)
 	local maxTotalWithTol = math.floor(expectedTotal * (1 + tolPct / 100))
 
-	-- Vendor commodity buys must never exceed guaranteed vendor proceeds minus minProfit * qty
+	-- Vendor commodity buys must require live client vendor sell confirmation and never exceed guaranteed proceeds minus minProfit * qty
 	local vMinP = 0
 	if deal.mode == "vendor" then
-		local vSell = safeNumber(deal.vendorSell) or 0
+		local liveVS = SE._getLiveClientVendorSell(itemID)
+		if liveVS == nil then
+			requestItemLoad(itemID)
+			deal.status = "verifying_vendor"
+			deal.verifiedAt = nil
+			setStatusText("Waiting for live WoW client vendor sell confirmation before buying.")
+			return false, "unverified_vendor"
+		end
+		deal.vendorSell = liveVS
+		deal.liveVendorVerified = true
+		local vSell = liveVS
 		vMinP = math.max(0, safeNumber(settings.vendorMinProfitCopper) or 0)
 		local vendorCeiling = (vMinP > 0) and ((vSell - vMinP) * qty) or ((vSell * qty) - 1)
 		if vendorCeiling <= 0 or expectedTotal > vendorCeiling then
@@ -4891,7 +5199,18 @@ end
 
 local function applyVendorCommodityTiers(deal, tiers)
 	local settings = SE.GetSettings()
-	local vendorSell = getBaseVendorSell(deal.itemID) or deal.vendorSell or 0
+	local liveVendorSell = SE._getLiveClientVendorSell(deal.itemID)
+	if liveVendorSell == nil then
+		requestItemLoad(deal.itemID)
+		SE.pendingCheck = nil
+		deal.status = "verifying_vendor"
+		deal.verifiedAt = nil
+		deal.liveVendorVerified = false
+		setStatusText("Verifying live vendor sell price from WoW client...")
+		notify("vendor_unavailable", deal)
+		return
+	end
+	local vendorSell = liveVendorSell
 	local minProfit = math.max(0, safeNumber(settings.vendorMinProfitCopper) or 0)
 	local maxUnitBuy = vendorSell - math.max(1, minProfit)
 	local maxQty = math.floor(settings.vendorMaxQty or 0)
@@ -4925,6 +5244,8 @@ local function applyVendorCommodityTiers(deal, tiers)
 		deal.kind = "commodity"
 		deal.isCommodity = true
 		deal.vendorSell = vendorSell
+		deal.liveVendorVerified = true
+		deal.actionChip = "VENDOR"
 		deal.buyQty = totalQty
 		deal.quantity = totalQty
 		deal.totalCost = totalCost
@@ -4948,6 +5269,7 @@ end
 local function applyDEItemRows(deal, rows)
 	local settings = SE.GetSettings()
 	local minProfit = settings.deMinProfitCopper or 0
+	local minRoiPct = math.max(0, safeNumber(settings.deMinRoiPct) or 0)
 	local useAS = (settings.deUseArcaneSalvager == true)
 	local applyAHCut = (settings.deApplyAHCut ~= false)
 	local queue = {}
@@ -5018,7 +5340,7 @@ local function applyDEItemRows(deal, rows)
 				end
 				local liveDE, deDisplayValue, deNet, deAsNet, deGross, deAsGross, deMinNet, deMaxNet, deSummary
 				local deQuality, deIlvl, rowHasSB
-				if bd and bd.netCopper ~= nil then
+				if bd and bd.netCopper ~= nil and (safeNumber(bd.missingPriceCount) or 0) == 0 then
 					local bdNet = bd.netCopper
 					local bdAsNet = bd.asNetCopper
 					if bd.ahCutRate ~= nil and math.abs(bd.ahCutRate - cutRate) > 1e-6 and bd.grossCopper ~= nil then
@@ -5060,7 +5382,9 @@ local function applyDEItemRows(deal, rows)
 				local totalProceeds = liveDE and math.floor(liveDE * lotQty + 0.5) or 0
 				local totalProfit = liveDE and (totalProceeds - buyout) or -1
 				local profitPerUnit = liveDE and math.floor(liveDE - unitBuyout + 0.5) or -1
-				if liveDE and totalProceeds > buyout and totalProfit >= minProfit and profitPerUnit >= minProfit then
+				local rowEffMinP = SE._deEffMinProfit(unitBuyout, minProfit, minRoiPct)
+				local rowHasMissing = (bd and (safeNumber(bd.missingPriceCount) or 0) > 0) or false
+				if liveDE and (not rowHasMissing) and totalProceeds > buyout and totalProfit >= (rowEffMinP * lotQty) and profitPerUnit >= rowEffMinP then
 					queue[#queue + 1] = {
 						auctionID = auctionID,
 						buyoutAmount = buyout,
@@ -5419,7 +5743,9 @@ local function executeSingleItemBuy(deal, modeKey, proceedsPerUnit, unprofitable
 	)
 	local perUnit = safeNumber(proceedsPerUnit) or 0
 	local totalProceeds = math.floor(perUnit * lotQty + 0.5)
-	if not auctionID or auctionID <= 0 or buyout <= 0 or buyout >= totalProceeds then
+	local settings = SE.GetSettings()
+	local vMinRequired = (modeKey == "vendor") and (math.max(0, safeNumber(settings.vendorMinProfitCopper) or 0) * lotQty) or 0
+	if not auctionID or auctionID <= 0 or buyout <= 0 or buyout >= totalProceeds or (totalProceeds - buyout) < vMinRequired then
 		deal.status = "unverified"
 		deal.verifiedAt = nil
 		setStatusText(unprofitableMsg)
@@ -5427,7 +5753,6 @@ local function executeSingleItemBuy(deal, modeKey, proceedsPerUnit, unprofitable
 		return false, "unprofitable"
 	end
 
-	local settings = SE.GetSettings()
 	local maxSpend = math.floor(safeNumber(modeKey == "de" and settings.deMaxSpendCopper or settings.vendorMaxSpendCopper) or 0)
 	if maxSpend > 0 and buyout > maxSpend then
 		setStatusText("Auction buyout exceeds max spend limit.")

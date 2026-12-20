@@ -449,12 +449,12 @@ do
 		local deTipRaw = table.concat(GameTooltip._lines or {}, "\n")
 		local deTip = deTipRaw:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
 		check(deTip:find("Expected DE Value (AS +20%)", 1, true) ~= nil
-			and deTip:find("Buy Moat (Qty):", 1, true) ~= nil
+			and deTip:find("Buy Depth (Qty):", 1, true) ~= nil
 			and deTip:find("Max DE Revenue:", 1, true) ~= nil
 			and deTip:find("Max Total Profit:", 1, true) ~= nil
 			and deTip:find("Expected Disenchant Materials:", 1, true) ~= nil
 			and deTip:find("2g 70s", 1, true) ~= nil,
-			"Disenchant Sniper row tooltip displays Buy Moat, Max DE Revenue, Max Total Profit, and scaled material EV (2g 70s), got:\n" .. deTip)
+			"Disenchant Sniper row tooltip displays Buy Depth, Max DE Revenue, Max Total Profit, and scaled material EV (2g 70s), got:\n" .. deTip)
 
 		qualBtn:Click("LeftButton")
 		check(SE.GetSettings().deQualityFilter == "green", "Quality pill cycles All -> Uncommon")

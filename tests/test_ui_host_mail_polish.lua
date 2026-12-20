@@ -138,18 +138,18 @@ for idx, nb in ipairs(ui.navOrder) do
 end
 check(inactiveNavCount >= 17, "At least 17 inactive sidebar nav rows verified borderless")
 
--- scopeSeg custom-skin widths {96, 64, 30} at 11pt
-local expectedScopeSpecs = { { "known", 96 }, { "mine", 64 }, { "all", 30 } }
-for _, spec in ipairs(expectedScopeSpecs) do
-	local key, expW = spec[1], spec[2]
-	local sb = ui.scopeSeg and ui.scopeSeg.buttons and ui.scopeSeg.buttons[key]
-	check(sb ~= nil, "scopeSeg button '" .. key .. "' exists")
-	eq(sb:GetWidth(), expW, "Custom skin: scopeSeg button '" .. key .. "' width is " .. expW)
-	local lbl = sb._label or sb.fs or sb.label or sb._mmLabel
-	check(lbl ~= nil, "scopeSeg button '" .. key .. "' has label FontString")
-	local _, fsz = lbl:GetFont()
-	eq(fsz, 11, "Custom skin: scopeSeg button '" .. key .. "' font is 11pt")
-end
+-- scopeSeg/charScopeSeg removed; searchWrap sits cleanly at top of custom sidebar with zero dead gap
+check(ui.scopeSeg == nil and ui.charScopeSeg == nil, "Custom skin: scopeSeg and charScopeSeg are removed")
+local swPt, swRel, swRelPt, swX, swY = ui.searchWrap:GetPoint(1)
+eq(swPt, "TOPLEFT", "Custom skin: searchWrap anchored TOPLEFT")
+eq(swRel, ui.sidebar, "Custom skin: searchWrap anchored to sidebar")
+eq(swRelPt, "TOPLEFT", "Custom skin: searchWrap relative TOPLEFT")
+eq(swX, 12, "Custom skin: searchWrap x=12")
+eq(swY, -8, "Custom skin: searchWrap shifts cleanly to top of sidebar y=-8 (zero dead gap)")
+eq(ui.searchWrap:GetHeight(), 26, "Custom skin: searchWrap height is 26px")
+local _, _, _, _, ovY = ui.sidebarSections[1]:GetPoint(1)
+check(ovY == -38 and ovY < (swY - ui.searchWrap:GetHeight()),
+	"Custom skin: OVERVIEW header clears searchWrap bottom with zero dead gap (y=" .. tostring(ovY) .. ")")
 
 -- =========================================================================
 -- 4. P0 #11: Writs Table Column Minimums, Widened Item/Area & Framed + Buy
@@ -1643,11 +1643,7 @@ do
 					app.refresh()
 					eq(ui.unlockBtn:GetText(), "Show: My Profs (Potential)",
 						"CORE-077: legacy unlockFilter='mine_profs' normalizes to 'Show: My Profs (Potential)' on unlockBtn")
-					if ui.scopeSeg and ui.scopeSeg.SetActive then
-						ui.scopeSeg:SetActive("mine", false)
-						eq(MerchantMasterDB.unlockFilter, "applies",
-							"CORE-077: scopeSeg 'My Profs' sets unlockFilter='applies' matching UNLOCK_FILTERS")
-					end
+					check(ui.scopeSeg == nil, "CORE-077: removed scopeSeg leaves unlockBtn filtering intact")
 					MerchantMasterDB.unlockFilter = prevUnlock77
 					MerchantMasterDB.knownRecipesOnly = prevKnown77
 

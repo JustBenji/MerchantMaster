@@ -3026,13 +3026,14 @@ do
         app.setTab('recipes')
         db.knownRecipesOnly, db.unlockFilter, db.craftableAllChars = false, 'all', false
         app.refresh()
-        check(ui.charScopeSeg and not ui.charScopeSeg.frame:IsShown(), 'charScopeSeg hides outside Craftable Now')
-        ui.scopeSeg:SetActive('known', false)
-        check(db.knownRecipesOnly == true and ui.charScopeSeg.frame:IsShown() and not db.craftableAllChars,
-            'Selecting Craftable Now shows charScopeSeg defaulting to This Char')
-        ui.charScopeSeg:SetActive('all_chars', false)
+        check(ui.scopeSeg == nil and ui.charScopeSeg == nil, 'scopeSeg and charScopeSeg widgets are removed cleanly')
+        db.knownRecipesOnly, db.unlockFilter = true, 'known'
+        app.setCraftableAllChars(false)
+        check(db.knownRecipesOnly == true and not db.craftableAllChars,
+            'Enabling knownRecipesOnly via Filters/DB defaults craftableAllChars to This Char')
+        app.setCraftableAllChars(true)
         check(db.craftableAllChars == true and ui.knownAllCharsCheck:GetChecked(),
-            'Selecting All Chars updates SavedVariables and syncs sidebar All Chars checkbox')
+            'Enabling All Chars updates SavedVariables and syncs sidebar All Chars checkbox')
         local allCtx = app.buildSuperListContext()
         check(allCtx.craftableAllChars == true and allCtx.statsContext.craftableAllChars == true,
             'SuperList and RecipeStats contexts propagate craftableAllChars=true')
@@ -3054,7 +3055,7 @@ do
         local altTip = table.concat(GameTooltip._lines or {}, ' ')
         check(altTip:find('Yes (AlchUI)', 1, true) ~= nil, 'Alt-known row tooltip identifies AlchUI in Recipe learned')
         GameTooltip:Hide()
-        ui.charScopeSeg:SetActive('current', false)
+        app.setCraftableAllChars(false)
         local selfCtx = app.buildSuperListContext()
         local countSelf, countProfSelf = 0, 0
         for _, entry in ipairs(ns.RecipeStats.GetCatalog()) do
@@ -3066,8 +3067,9 @@ do
         end
         check(countAll > countSelf and countSelf == 14 and countProfSelf == 0,
             string.format('Switching This Char -> All Chars changes SuperList known count (%d -> %d)', countSelf, countAll))
-        ui.scopeSeg:SetActive('all', false)
-        check(not ui.charScopeSeg.frame:IsShown(), 'Returning to All hides charScopeSeg cleanly')
+        db.knownRecipesOnly, db.unlockFilter = false, 'all'
+        app.refresh()
+        check(db.knownRecipesOnly == false and db.unlockFilter == 'all', 'Returning to All restores unlockFilter cleanly')
     end)
     db.chars, ns.activeChar = savedChars, savedActive
     db.knownRecipesOnly, db.unlockFilter, db.craftableAllChars = savedKnown, savedUnlock, savedAll

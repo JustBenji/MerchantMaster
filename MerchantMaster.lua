@@ -5697,98 +5697,14 @@ function app.invalidateCraftableScope()
 	end
 end
 
-function app.canFitToolbarCharScope()
-	if ns.Theme.IsCustomSkin and ns.Theme.IsCustomSkin() then return false end
-	local tw = (app.ui.toolbar and app.ui.toolbar.GetWidth and app.ui.toolbar:GetWidth()) or 0
-	if tw <= 200 then
-		local cartW = (app.ui.topCartBtn and app.ui.topCartBtn.GetWidth and app.ui.topCartBtn:GetWidth()) or 184
-		local pw = (panel and panel.GetWidth and panel:GetWidth()) or 1840
-		local sbW = (app.isSidebarCollapsed and app.isSidebarCollapsed()) and 36 or 216
-		tw = pw - sbW - 12 - (12 + 48 + 6 + 48 + 6 + cartW + 8 + 48 + 8)
-	end
-	local rbW = (app.ui and app.ui.statusCapsule and app.ui.statusCapsule._getRefreshButtonWidth)
-		and app.ui.statusCapsule._getRefreshButtonWidth() or 24
-	local extraBtnW = math.max(0, rbW - 24)
-	return tw >= (910 + extraBtnW)
-end
-
 function app.setCraftableAllChars(on)
 	if not MerchantMasterDB then return end
 	MerchantMasterDB.craftableAllChars = (on == true)
 	app.invalidateCraftableScope()
-	if app.syncToolbarCharScope then app.syncToolbarCharScope(true) end
 	if app.ui.knownAllCharsCheck then app.ui.knownAllCharsCheck:SetChecked(MerchantMasterDB.craftableAllChars) end
 	if app.ui.optAllCharsCheck then app.ui.optAllCharsCheck:SetChecked(MerchantMasterDB.craftableAllChars) end
 	if app.consoleProvider and app.consoleProvider.SyncSettings then app.consoleProvider.SyncSettings() end
 	if app.refresh then app.refresh() end
-end
-
--- 3-Way Scope Segmented Control (Craftable Now | My Profs | All)
-local scopeSeg = ns.Theme.CreateSegmentedControl(toolbar, {
-	{ key = "known", label = "Craftable Now", width = 108 },
-	{ key = "mine",  label = "My Profs",      width = 82 },
-	{ key = "all",   label = "All",           width = 48 },
-}, {
-	height = 32,
-	padding = 2,
-	gap = 2,
-	fontSize = 12,
-	activeKey = "all",
-	onChange = function(key)
-		if not MerchantMasterDB then return end
-		if key == "known" then
-			if MerchantMasterDB.knownRecipesOnly == true and not app.canFitToolbarCharScope() then
-				return app.setCraftableAllChars(not MerchantMasterDB.craftableAllChars)
-			end
-			MerchantMasterDB.knownRecipesOnly = true
-			MerchantMasterDB.unlockFilter = "known"
-		elseif key == "mine" then
-			MerchantMasterDB.knownRecipesOnly = false
-			MerchantMasterDB.unlockFilter = "applies"
-		else
-			MerchantMasterDB.knownRecipesOnly = false
-			MerchantMasterDB.unlockFilter = "all"
-		end
-		if MerchantMasterDB.craftableAllChars then
-			app.invalidateCraftableScope()
-		end
-		if app.refresh then app.refresh() end
-	end,
-})
-scopeSeg.frame:SetPoint("LEFT", viewTitleFs, "RIGHT", 10, 0)
-app.ui.scopeSeg = scopeSeg
-
-local charScopeSeg = ns.Theme.CreateSegmentedControl(toolbar, {
-	{ key = "current",   label = "This Char", width = 74 },
-	{ key = "all_chars", label = "All Chars", width = 74 },
-}, {
-	height = 32,
-	padding = 2,
-	gap = 2,
-	fontSize = 12,
-	activeKey = "current",
-	onChange = function(key)
-		app.setCraftableAllChars(key == "all_chars")
-	end,
-})
-charScopeSeg.frame:SetPoint("LEFT", scopeSeg.frame, "RIGHT", 8, 0)
-charScopeSeg.frame:Hide()
-app.ui.charScopeSeg = charScopeSeg
-
-function app.syncToolbarCharScope(skipScanChrome)
-	local db = MerchantMasterDB or {}
-	local knownOnly = (db.knownRecipesOnly == true) or (db.unlockFilter == "known")
-	local showSeg = knownOnly and app.canFitToolbarCharScope()
-	charScopeSeg:SetActive(db.craftableAllChars and "all_chars" or "current", true)
-	local changed = (charScopeSeg.frame:IsShown() ~= showSeg)
-	charScopeSeg.frame:SetShown(showSeg)
-	local kBtn = scopeSeg.buttons and scopeSeg.buttons.known
-	if kBtn and kBtn._label and kBtn._label.SetText then
-		kBtn._label:SetText((knownOnly and not showSeg and db.craftableAllChars) and "Craftable (All)" or "Craftable Now")
-	end
-	if changed and not skipScanChrome and app.updateScanChrome then
-		app.updateScanChrome()
-	end
 end
 
 -- Toolbar Right Side: Compact Gear Options Button + Snug Status Capsule w/ Embedded AH Refresh
@@ -6282,10 +6198,6 @@ local function updateStatusCapsuleWidth(econStr, syncStr, minSyncW, floorW, stal
 			w = math.ceil(STATUS_LEAD_W + w2 + STATUS_TAIL_W) + 8
 		end
 	else
-		if app.ui and app.ui.charScopeSeg and app.ui.charScopeSeg.frame and app.ui.charScopeSeg.frame:IsShown()
-			and app.canFitToolbarCharScope and not app.canFitToolbarCharScope() and app.syncToolbarCharScope then
-			app.syncToolbarCharScope(true)
-		end
 		local rawTbW = (toolbar.GetWidth and toolbar:GetWidth()) or 0
 		local hasRealTbW = (rawTbW > 200)
 		local tbW = rawTbW
@@ -6295,29 +6207,9 @@ local function updateStatusCapsuleWidth(econStr, syncStr, minSyncW, floorW, stal
 			local sbW = (app.isSidebarCollapsed and app.isSidebarCollapsed()) and 36 or 216
 			tbW = math.max(520, pw - sbW - 12 - (12 + 48 + 6 + 48 + 6 + cartW + 8 + 48 + 8))
 		end
-		local scopeFrame = app.ui and app.ui.scopeSeg and app.ui.scopeSeg.frame
-		if hasRealTbW and scopeFrame then
-			if tbW < (498 + rbW + 96) then
-				if scopeFrame:IsShown() then
-					scopeFrame._mmCompactHidden = true
-					scopeFrame:Hide()
-				end
-			elseif scopeFrame._mmCompactHidden then
-				scopeFrame._mmCompactHidden = nil
-				scopeFrame:Show()
-			end
-		end
-		local scopeShown = (scopeFrame and scopeFrame:IsShown()) and true or false
-		local charShown = (app.ui and app.ui.charScopeSeg and app.ui.charScopeSeg.frame and app.ui.charScopeSeg.frame:IsShown()) and true or false
-		local leftUsed = charShown and 660 or (scopeShown and 498 or 240)
+		local leftUsed = 240
 		local rawAvail = math.floor(tbW - leftUsed)
-		if hasRealTbW then
-			maxAvailW = math.max(rbW + 24, rawAvail)
-		elseif charShown then
-			maxAvailW = math.max(176, rawAvail)
-		else
-			maxAvailW = math.max(rbW + 24, rawAvail)
-		end
+		maxAvailW = math.max(rbW + 24, rawAvail)
 		if maxAvailW < (210 + extraBtnW) or (w - 8) > maxAvailW then
 			compactEcon = true
 			w = math.ceil(STATUS_LEAD_W + w2 + STATUS_TAIL_W) + 8
@@ -6376,7 +6268,6 @@ updateStatusCapsuleWidth("Normal \194\183 Horde", "AH Ready")
 
 if toolbar.HookScript then
 	toolbar:HookScript("OnSizeChanged", function()
-		if app.syncToolbarCharScope then app.syncToolbarCharScope(true) end
 		if app.updateScanChrome then app.updateScanChrome() end
 	end)
 end
@@ -7186,7 +7077,7 @@ end
 		local walletH = (walletCard.GetHeight and walletCard:GetHeight()) or 114
 		local walletBottomPad = isCustom and 24 or 12
 		local clipBottom = -(sbH - walletH - walletBottomPad - 6)
-		local clipTop = isCustom and -62 or -105
+		local clipTop = isCustom and -36 or -105
 		local lowestBottom = 0
 		for _, nb in ipairs(app.ui.navOrder or {}) do
 			local by = nb._mmActiveBaseY or nb._mmBaseY or 0
@@ -8154,6 +8045,119 @@ end
 		"Market Demand & Listed Filter",
 		"Filter by * Monopoly, Unlisted (0), Listed (Yes), High Turn (>=1x), Hot/Fav (>=0.15x), or Cold.")
 
+	local function resolveSuperListLegacy()
+		local db = MerchantMasterDB or {}
+		local opts = {
+			masterChefMode = (db.superListMasterChef ~= nil) and db.superListMasterChef or "auto",
+			barteringMode = (db.superListBartering ~= nil) and db.superListBartering or "auto",
+		}
+		local vc = ns.SuperListModel and ns.SuperListModel.VendorCrafter
+		if vc and type(vc.ResolveLegacy) == "function" then
+			return vc.ResolveLegacy(opts)
+		end
+		if ns.RecipeStats and type(ns.RecipeStats.ResolveLegacy) == "function" then
+			return ns.RecipeStats.ResolveLegacy(opts)
+		end
+		local livePerks = ns.MP and type(ns.MP.DetectLegacyPerks) == "function" and ns.MP.DetectLegacyPerks() or nil
+		local liveMC = (type(livePerks) == "table" and tonumber(livePerks.masterChef)) or 0
+		liveMC = math.max(0, math.min(5, math.floor(liveMC)))
+		local liveBarter = 0
+		if type(livePerks) == "table" and tonumber(livePerks.bartering) and (livePerks.detected == true or tonumber(livePerks.bartering) > 0) then
+			liveBarter = tonumber(livePerks.bartering) or 0
+		elseif type(ns.GetBarteringRank) == "function" then
+			liveBarter = tonumber(ns.GetBarteringRank()) or 0
+		elseif type(livePerks) == "table" and tonumber(livePerks.bartering) then
+			liveBarter = tonumber(livePerks.bartering) or 0
+		end
+		liveBarter = math.max(0, math.min(2, math.floor(liveBarter)))
+		local mcAuto = (opts.masterChefMode == nil or opts.masterChefMode == "auto")
+		local mc = mcAuto and liveMC or (tonumber(opts.masterChefMode) or liveMC)
+		if not mcAuto and tonumber(opts.masterChefMode) == nil then mcAuto = true end
+		mc = math.max(0, math.min(5, math.floor(mc)))
+		local bAuto = (opts.barteringMode == nil or opts.barteringMode == "auto")
+		local b = bAuto and liveBarter or (tonumber(opts.barteringMode) or liveBarter)
+		if not bAuto and tonumber(opts.barteringMode) == nil then bAuto = true end
+		b = math.max(0, math.min(2, math.floor(b)))
+		return {
+			masterChef = mc, liveMasterChef = liveMC, masterChefAuto = mcAuto,
+			bartering = b, liveBartering = liveBarter, barteringAuto = bAuto,
+		}
+	end
+
+	function app.syncSuperListLegacyControls()
+		local leg = resolveSuperListLegacy()
+		if app.ui.superListMasterChefBtn then
+			local mcTxt = leg.masterChefAuto
+				and string.format("Master Chef: Auto (Live %d/5)", leg.liveMasterChef)
+				or (leg.masterChef > 0
+					and string.format("Master Chef: %d/5 (+%d%%)", leg.masterChef, leg.masterChef * 10)
+					or "Master Chef: 0/5 (0%)")
+			app.ui.superListMasterChefBtn:SetText(mcTxt)
+		end
+		if app.ui.superListBarteringBtn then
+			local bTxt = leg.barteringAuto
+				and string.format("Barter: Auto (Live %d/2)", leg.liveBartering)
+				or (leg.bartering > 0
+					and string.format("Barter: %d/2 (-%d%%)", leg.bartering, leg.bartering * 5)
+					or "Barter: 0/2 (0%)")
+			app.ui.superListBarteringBtn:SetText(bTxt)
+		end
+		return leg
+	end
+
+	app.ui.superListMasterChefBtn = makeSidebarDrop(function()
+		local leg = resolveSuperListLegacy()
+		return {
+			{ key = "auto", label = string.format("Auto (Live %d/5)", leg.liveMasterChef) },
+			{ key = 0, label = "0/5 (0%)" },
+			{ key = 1, label = "1/5 (+10%)" },
+			{ key = 2, label = "2/5 (+20%)" },
+			{ key = 3, label = "3/5 (+30%)" },
+			{ key = 4, label = "4/5 (+40%)" },
+			{ key = 5, label = "5/5 (+50%)" },
+		}
+	end,
+		function() return (MerchantMasterDB and MerchantMasterDB.superListMasterChef ~= nil) and MerchantMasterDB.superListMasterChef or "auto" end,
+		function(k)
+			MerchantMasterDB.superListMasterChef = k
+			app.recipeStatsRevision = (app.recipeStatsRevision or 0) + 1
+			app.syncSuperListLegacyControls()
+		end,
+		function()
+			MerchantMasterDB.superListMasterChef = "auto"
+			app.recipeStatsRevision = (app.recipeStatsRevision or 0) + 1
+			app.syncSuperListLegacyControls()
+		end,
+		"Master Chef Legacy Perk (Cooking)",
+		"+10% chance per rank (0-5) to double Cooking craft output, up to +50% expected yield/profit at 5/5. Non-Cooking recipes are unchanged.\nRight-click: reset to Auto (live character rank).")
+
+	app.ui.superListBarteringBtn = makeSidebarDrop(function()
+		local leg = resolveSuperListLegacy()
+		return {
+			{ key = "auto", label = string.format("Auto (Live %d/2)", leg.liveBartering) },
+			{ key = 0, label = "0/2 (0%)" },
+			{ key = 1, label = "1/2 (-5%)" },
+			{ key = 2, label = "2/2 (-10%)" },
+		}
+	end,
+		function() return (MerchantMasterDB and MerchantMasterDB.superListBartering ~= nil) and MerchantMasterDB.superListBartering or "auto" end,
+		function(k)
+			MerchantMasterDB.superListBartering = k
+			app.recipeStatsRevision = (app.recipeStatsRevision or 0) + 1
+			if ns.InvalidateCraftDecisionCache then ns.InvalidateCraftDecisionCache(app.uiPriceBank) end
+			app.syncSuperListLegacyControls()
+		end,
+		function()
+			MerchantMasterDB.superListBartering = "auto"
+			app.recipeStatsRevision = (app.recipeStatsRevision or 0) + 1
+			if ns.InvalidateCraftDecisionCache then ns.InvalidateCraftDecisionCache(app.uiPriceBank) end
+			app.syncSuperListLegacyControls()
+		end,
+		"Bartering Legacy Perk (Cheaper Vendor)",
+		"-5% per rank (0-2) on NPC vendor reagent buy prices, up to -10% at 2/2 (propagates to sub-crafts).\nRight-click: reset to Auto (live character rank).")
+
+	app.syncSuperListLegacyControls()
+
 	app.ui.simStartBtn = makeSidebarDrop(function()
 		local simMenu = {}
 		for idx, s in ipairs(SIM_START_OPTIONS) do
@@ -8222,6 +8226,7 @@ end
 		app.ui.writModeBtn, app.ui.writStatusBtn, app.ui.writZoneBtn, app.ui.writPouchCheck, app.ui.clearWritRouteBtn,
 		app.ui.subCraftBtn, app.ui.sellBtn,
 		app.ui.recipeSourcesBtn, app.ui.recCraftFilterBtn, app.ui.recDemandFilterBtn,
+		app.ui.superListMasterChefBtn, app.ui.superListBarteringBtn,
 		app.ui.simStartBtn, app.ui.shippingCheck,
 		app.ui.calcModeBtn, app.ui.respectStockCheck, app.ui.deepScanBtn,
 	}
@@ -8321,6 +8326,9 @@ end
 			sidebarOptionsHost:SetPoint("TOPRIGHT", toolsBtn, "BOTTOMRIGHT", 0, -8)
 		else
 			sidebarOptionsHost:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -12, -68)
+		end
+		if sidebarOptionsHost._mode == "filters" and app.syncSuperListLegacyControls then
+			app.syncSuperListLegacyControls()
 		end
 		app.layoutSidebarOptions(sidebarOptionsHost._lastList or {})
 		sidebarOptionsHost:Show()
@@ -8626,12 +8634,6 @@ end)()
 		for _, nb in ipairs(app.ui.navOrder or {}) do
 			if isOverFrame(nb) then return true end
 		end
-		if app.ui.scopeSeg and app.ui.scopeSeg.frame and app.ui.scopeSeg.frame:GetParent() == sidebar then
-			if isOverFrame(app.ui.scopeSeg.frame) then return true end
-			for _, sb in pairs(app.ui.scopeSeg.buttons or {}) do
-				if isOverFrame(sb) then return true end
-			end
-		end
 		return false
 	end
 
@@ -8678,15 +8680,6 @@ end)()
 			setWidgetMouse(tl.closeBtn, childEnabled)
 			setWidgetMouse(tl.minBtn, childEnabled)
 			setWidgetMouse(tl.maxBtn, childEnabled)
-		end
-		local seg = app.ui.scopeSeg
-		if seg and (childEnabled or (seg.frame and seg.frame:GetParent() == sidebar)) then
-			setWidgetMouse(seg.frame, childEnabled)
-			if seg.buttons then
-				for _, btn in pairs(seg.buttons) do
-					setWidgetMouse(btn, childEnabled)
-				end
-			end
 		end
 	end
 
@@ -9067,7 +9060,7 @@ end)()
 		onHoverLeave()
 	end)
 
-	-- Bind hover OnEnter/OnLeave across rail, sidebar, nav buttons, searchBox, walletCard, scopeSeg (when parented to sidebar), trafficLights, and sidebarOptionsHost
+	-- Bind hover OnEnter/OnLeave across rail, sidebar, nav buttons, searchBox, walletCard, trafficLights, and sidebarOptionsHost
 	hookHover(rail, true)
 	hookHover(sidebar)
 	hookHover(app.ui.walletCard)
@@ -9107,40 +9100,6 @@ end)()
 	end
 	for _, nb in ipairs(app.ui.navOrder or {}) do
 		hookHover(nb)
-	end
-	if app.ui.scopeSeg then
-		local function hookSidebarScopedHover(widget)
-			if not (widget and (widget.HookScript or widget.SetScript)) then return end
-			local function enterScoped()
-				if app.ui.scopeSeg and app.ui.scopeSeg.frame and app.ui.scopeSeg.frame:GetParent() == sidebar then
-					onHoverEnter()
-				end
-			end
-			local function leaveScoped()
-				if app.ui.scopeSeg and app.ui.scopeSeg.frame and app.ui.scopeSeg.frame:GetParent() == sidebar then
-					onHoverLeave()
-				end
-			end
-			if widget.HookScript then
-				widget:HookScript("OnEnter", enterScoped)
-				widget:HookScript("OnLeave", leaveScoped)
-			else
-				local prevE = widget.GetScript and widget:GetScript("OnEnter")
-				local prevL = widget.GetScript and widget:GetScript("OnLeave")
-				widget:SetScript("OnEnter", function(...)
-					if prevE then prevE(...) end
-					enterScoped()
-				end)
-				widget:SetScript("OnLeave", function(...)
-					if prevL then prevL(...) end
-					leaveScoped()
-				end)
-			end
-		end
-		hookSidebarScopedHover(app.ui.scopeSeg.frame)
-		for _, sb in pairs(app.ui.scopeSeg.buttons or {}) do
-			hookSidebarScopedHover(sb)
-		end
 	end
 	if app.ui.searchBox and app.ui.searchBox.HookScript then
 		app.ui.searchBox:HookScript("OnEditFocusLost", function()
@@ -22320,6 +22279,12 @@ do
 		if isSecretContextValue(hostRevVal) then hostRevVal = nil end
 		local craftAllVal = craftAll
 		if isSecretContextValue(craftAllVal) then craftAllVal = nil end
+		local mcModeVal = (inputs and inputs.masterChefMode ~= nil) and inputs.masterChefMode
+			or ((db.superListMasterChef ~= nil) and db.superListMasterChef or nil)
+		if isSecretContextValue(mcModeVal) or mcModeVal == "auto" then mcModeVal = nil end
+		local barterModeVal = (inputs and inputs.barteringMode ~= nil) and inputs.barteringMode
+			or ((db.superListBartering ~= nil) and db.superListBartering or nil)
+		if isSecretContextValue(barterModeVal) or barterModeVal == "auto" then barterModeVal = nil end
 
 		local inOwned = (inputs and inputs.counts) or ownedCounts()
 		local inProfMap = (inputs and inputs.profMap) or ns.GetPlayerProfessions()
@@ -22336,6 +22301,8 @@ do
 			and previous.sourceKey == sourceKeyVal
 			and previous.hostRevision == hostRevVal
 			and previous.craftableAllChars == craftAllVal
+			and previous.masterChefMode == mcModeVal
+			and previous.barteringMode == barterModeVal
 			and recipeContextEquals(inOwned, previous.ownedCounts)
 			and recipeContextEquals(inProfMap, previous.profMap)
 			and recipeContextEquals(inRepState, previous.repState)
@@ -22359,6 +22326,8 @@ do
 			sourceKey = sourceKeyVal,
 			hostRevision = hostRevVal,
 			craftableAllChars = craftAllVal,
+			masterChefMode = mcModeVal,
+			barteringMode = barterModeVal,
 			revision = (previous and previous.revision or 0) + 1,
 		}
 		app.recipeStatsContext = candidate
@@ -22382,6 +22351,10 @@ function app.buildSuperListContext(opts)
 	if unlockFilter == "mine_profs" then unlockFilter = "applies" end
 	local subCraftMode = db.subCraftMode or "smart"
 	local subCraftOverrides = db.subCraftOverrides
+	local masterChefMode = (opts.masterChefMode ~= nil) and opts.masterChefMode
+		or ((db.superListMasterChef ~= nil) and db.superListMasterChef or "auto")
+	local barteringMode = (opts.barteringMode ~= nil) and opts.barteringMode
+		or ((db.superListBartering ~= nil) and db.superListBartering or "auto")
 	local search = opts.search
 	if search == nil then
 		search = (app.ui and app.ui.searchBox and app.ui.searchBox.GetText and app.ui.searchBox:GetText()) or ""
@@ -22395,12 +22368,14 @@ function app.buildSuperListContext(opts)
 		hostManaged = true,
 		db = db, search = search, profFilter = profFilter, unlockFilter = unlockFilter,
 		knownRecipesOnly = knownRecipesOnly, craftableAllChars = craftAll, subCraftMode = subCraftMode,
-		subCraftOverrides = subCraftOverrides, counts = counts, profMap = profMap,
+		subCraftOverrides = subCraftOverrides, masterChefMode = masterChefMode, barteringMode = barteringMode,
+		counts = counts, profMap = profMap,
 		repState = repState, scanBanner = opts.scanBanner, econInfo = econInfo,
 		revision = app.recipeStatsRevision, charKey = app.charKey,
 		statsContext = app.getRecipeStatsContext({
 			counts = counts, profMap = profMap, repState = repState, econInfo = econInfo,
 			knownRecipesOnly = knownRecipesOnly, unlockFilter = unlockFilter, craftableAllChars = craftAll,
+			masterChefMode = masterChefMode, barteringMode = barteringMode,
 		}),
 	}
 end
@@ -23194,8 +23169,12 @@ function app.resetSuperListFilters()
 		MerchantMasterDB.superListSkillMax = nil
 		MerchantMasterDB.superListSources = {}
 		MerchantMasterDB.superListItemCategory = "all"
+		MerchantMasterDB.superListMasterChef = "auto"
+		MerchantMasterDB.superListBartering = "auto"
 		if type(MerchantMasterDB.recipeSources) == "table" then wipe(MerchantMasterDB.recipeSources) end
 	end
+	app.recipeStatsRevision = (app.recipeStatsRevision or 0) + 1
+	if app.syncSuperListLegacyControls then app.syncSuperListLegacyControls() end
 	return app.refresh()
 end
 
@@ -24082,7 +24061,6 @@ do
 			if hovered(app.ui.forgedModeSeg.frame) or hovered(app.ui.forgedHumanBtn)
 				or (profUI and profUI.goalSeg and hovered(profUI.goalSeg.frame))
 				or (profUI and profUI.browseGoalSeg and hovered(profUI.browseGoalSeg.frame))
-				or (app.ui.charScopeSeg and hovered(app.ui.charScopeSeg.frame))
 				or hovered(app.ui.knownAllCharsCheck) then return true end
 			local menu = ns.Theme and ns.Theme.GetDropDownMenu and ns.Theme.GetDropDownMenu()
 			if menu and menu:IsShown() then
@@ -24131,11 +24109,16 @@ do
 		showSingleCraftShoppingPreview = function(...) return app.showSingleCraftShoppingPreview(...) end,
 		sellableFilters = SELLABLE_FILTERS,
 		statusText = app.ui.statusText,
+		syncSuperListLegacyControls = function()
+			if app.syncSuperListLegacyControls then app.syncSuperListLegacyControls() end
+		end,
 		sidebar = {
 			sellBtn = app.ui.sellBtn,
 			recCraftFilterBtn = app.ui.recCraftFilterBtn,
 			recDemandFilterBtn = app.ui.recDemandFilterBtn, bisOnlyCheck = app.ui.bisOnlyCheck,
 			subCraftBtn = app.ui.subCraftBtn,
+			superListMasterChefBtn = app.ui.superListMasterChefBtn,
+			superListBarteringBtn = app.ui.superListBarteringBtn,
 		},
 	}
 end
@@ -27352,8 +27335,6 @@ end
 		ns.Window.MakeDragHandle(headerFrame, panel, app._finishPanelDrag)
 	end
 	app.ui.skinHeader = headerFrame
-	local originalScopeWidth = scopeSeg.frame:GetWidth()
-	local originalScopeHeight = scopeSeg.frame:GetHeight()
 	local basketNav = CreateFrame("Button", nil, sidebar)
 	basketNav:SetSize(196, 17)
 	basketNav:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 12, -128)
@@ -27384,12 +27365,8 @@ end
 	ns._mmHostAnim.AttachPressFeedback(basketNav, { target = basketNavLabel, hoverTex = basketHov, hoverAlpha = 0.85, hoverDur = 0.085 })
 	app.ui.skinBasketNav = basketNav
 	app.ui.basketNavCount = basketNavCount
-	local originalNavPoints, originalScopeButtons = {}, {}
+	local originalNavPoints = {}
 	for _, nb in ipairs(app.ui.navOrder) do originalNavPoints[nb] = { nb:GetPoint(1) } end
-	for _, key in ipairs({ "known", "mine", "all" }) do
-		local b = scopeSeg.buttons[key]
-		originalScopeButtons[key] = { width = b:GetWidth(), height = b:GetHeight(), point = { b:GetPoint(1) } }
-	end
 	local originalSearchPoints = {}
 	if app.ui.searchWrap then
 		for i = 1, app.ui.searchWrap:GetNumPoints() do
@@ -28120,49 +28097,13 @@ end
 		mainArea:ClearAllPoints()
 		mainArea:SetPoint("TOPLEFT", rightPane, "TOPLEFT", 12, on and -12 or -76)
 		mainArea:SetPoint("BOTTOMRIGHT", rightPane, "BOTTOMRIGHT", -12, 12)
-		scopeSeg.frame:SetParent(on and sidebar or toolbar)
-		scopeSeg.frame:ClearAllPoints()
-		scopeSeg.frame:SetPoint(on and "TOPLEFT" or "LEFT", on and sidebar or viewTitleFs, on and "TOPLEFT" or "RIGHT", on and 12 or 10, on and -8 or 0)
-		scopeSeg.frame:SetShown(not on or not compact)
-		scopeSeg.frame:SetWidth(on and 196 or originalScopeWidth)
-		scopeSeg.frame:SetHeight(on and 24 or originalScopeHeight)
-		scopeSeg.frame._mmSkinFramed = on
-		local sx = 2
-		for i, key in ipairs({ "known", "mine", "all" }) do
-			local b, saved = scopeSeg.buttons[key], originalScopeButtons[key]
-			b:ClearAllPoints()
-			b:SetWidth(on and ({ 96, 64, 30 })[i] or saved.width)
-			b:SetHeight(on and 20 or saved.height)
-			if b._label then applySafeFont(b._label, on and 11 or 12, "semibold") end
-			if on then b:SetPoint("LEFT", scopeSeg.frame, "LEFT", sx, 0); sx = sx + b:GetWidth() + 1
-			else b:SetPoint(unpack(saved.point)) end
-		end
-		if on then
-			if scopeSeg.track and scopeSeg.track.SetShown then scopeSeg.track:SetShown(false) end
-			if scopeSeg.thumbBg and scopeSeg.thumbBg.SetShown then scopeSeg.thumbBg:SetShown(false) end
-			local segTrackCol = pal.toolbarBg or pal.cardAltBg or pal.winBg
-			local segThumbCol = pal.pillThumb or pal.cardHover
-			if T.GetSkin() == "goblin" and segThumbCol and segThumbCol[1] > 0.25 and segThumbCol[2] < 0.25 then
-				segThumbCol = { 0.118, 0.498, 0.294, 0.96 }
-			end
-			material(scopeSeg.frame, "skinBackground", nil, true, segTrackCol)
-			perimeter(scopeSeg.frame, true, pal.frameBorder)
-			material(scopeSeg.thumb, "skinFill", nil, true, segThumbCol)
-		else
-			material(scopeSeg.frame, "skinBackground", nil, false)
-			perimeter(scopeSeg.frame, false)
-			material(scopeSeg.thumb, "skinFill", nil, false)
-		end
-		if scopeSeg.UpdateTheme then scopeSeg:UpdateTheme() end
-		if on then charScopeSeg.frame:Hide()
-		elseif app.syncToolbarCharScope then app.syncToolbarCharScope(true) end
 		if app.ui.searchWrap then
 			local sw = app.ui.searchWrap
 			sw:SetShown(not compact)
 			sw:ClearAllPoints()
 			if on then
-				sw:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 12, -38)
-				sw:SetPoint("TOPRIGHT", sidebar, "TOPRIGHT", -38, -38)
+				sw:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 12, -8)
+				sw:SetPoint("TOPRIGHT", sidebar, "TOPRIGHT", -38, -8)
 				sw:SetHeight(26)
 			else
 				for _, pt in ipairs(originalSearchPoints) do sw:SetPoint(unpack(pt)) end
@@ -28177,7 +28118,7 @@ end
 			cb:ClearAllPoints()
 			if on then
 				cb:SetSize(22, 24)
-				cb:SetPoint("TOPRIGHT", sidebar, "TOPRIGHT", -10, -39)
+				cb:SetPoint("TOPRIGHT", sidebar, "TOPRIGHT", -10, -9)
 			else
 				cb:SetSize(22, 22)
 				cb:SetPoint("TOPRIGHT", sidebar, "TOPRIGHT", -10, -12)
@@ -28191,7 +28132,7 @@ end
 				app.ui.sidebarSectionLayer:SetFrameLevel((sidebar:GetFrameLevel() or 1) + 2)
 			end
 		end
-		local customSectionY = { -65, -134, -273, -356, -411, -466 }
+		local customSectionY = { -38, -107, -246, -329, -384, -439 }
 		for i, sec in ipairs(app.ui.sidebarSections or {}) do
 			sec:SetShown(not compact)
 			sec:ClearAllPoints()
@@ -28292,12 +28233,12 @@ end
 				fs:SetWidth(i == 1 and (on and 44 or 72) or (on and 34 or 54))
 			end
 		end
-		local customNavY = { -78, -92, -106, -120, -147, -161, -175, -189, -203, -217, -231, -245, -259, -286, -300, -314, -328, -342, -369, -383, -397, -424, -438, -452, -479 }
+		local customNavY = { -51, -65, -79, -93, -120, -134, -148, -162, -176, -190, -204, -218, -232, -259, -273, -287, -301, -315, -342, -356, -370, -397, -411, -425, -452 }
 		for i, nb in ipairs(app.ui.navOrder or {}) do
 			local active = nb.key == app.ui._activeNavKey
 			nb:ClearAllPoints()
 			if on then
-				local cy = customNavY[i] or (-78 - (i - 1) * 14)
+				local cy = customNavY[i] or (-51 - (i - 1) * 14)
 				nb._mmActiveBaseY = cy
 				nb:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 12, cy)
 			else
@@ -28703,7 +28644,6 @@ function app.resetPageFilters(defaults)
 	db.recipeSources = {}
 	for key, value in pairs(defaults or {}) do db[key] = value end
 	app.resetSearchBox(app.ui.searchBox)
-	if app.ui.scopeSeg then app.ui.scopeSeg:SetActive("all", true) end
 	for _, key in ipairs({ "knownRecipesCheck", "bisOnlyCheck" }) do
 		if app.ui[key] then app.ui[key]:SetChecked(false) end
 	end
@@ -29192,11 +29132,7 @@ local function refreshPanelImpl()
 	local marketState = ns.MarketScan.GetState() -- read once per refresh: status capsule, Refresh button, scan banner
 
 	-- Fable Sidebar / Floating Toolbar Live Sync
-	if app.ui.scopeSeg and app.ui.scopeSeg.SetActive then
-		local sk = knownRecipesOnly and "known" or ((unlockFilter == "applies" or unlockFilter == "mine_profs" or profFilter == "mine_profs") and "mine" or "all")
-		app.ui.scopeSeg:SetActive(sk, true)
-	end
-	if app.syncToolbarCharScope then app.syncToolbarCharScope(true) end
+	if app.syncSuperListLegacyControls then app.syncSuperListLegacyControls() end
 	if app.ui.brandSubFs then
 		local pNames = {}
 		for _, pr in ipairs(ns.PROFESSIONS) do
@@ -30477,7 +30413,6 @@ function app.layoutWindow(force)
 	local forced = (force ~= false)
 	if app.refreshSkinLayout then app.refreshSkinLayout(false) end
 	if not panel:IsShown() or app.activeTab == "bags" or app._minimized then return end
-	if app.syncToolbarCharScope then app.syncToolbarCharScope() end
 	local width = mainArea:GetWidth()
 	local height = mainArea:GetHeight()
 	local T = ns.Theme
@@ -33467,6 +33402,9 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			if MerchantMasterDB.sellableFilter == nil then MerchantMasterDB.sellableFilter = "all" end
 			if MerchantMasterDB.sourceFilter == nil then MerchantMasterDB.sourceFilter = "all" end
 			if type(MerchantMasterDB.superListSources) ~= "table" then MerchantMasterDB.superListSources = {} end
+			if MerchantMasterDB.superListMasterChef == nil then MerchantMasterDB.superListMasterChef = "auto" end
+			if MerchantMasterDB.superListBartering == nil then MerchantMasterDB.superListBartering = "auto" end
+			if MerchantMasterDB.stockBookCharScope == nil then MerchantMasterDB.stockBookCharScope = "all" end
 			if MerchantMasterDB.merchantVendorOnly == true and not next(MerchantMasterDB.superListSources) then
 				MerchantMasterDB.superListSources = { merchant = true }
 			end
@@ -34016,6 +33954,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			discountChanged = (event == "ACTIVE_TALENT_GROUP_CHANGED" or prevBarter == nil or curBarter ~= prevBarter or curHonored ~= prevHonored)
 		end
 		if legacyChanged or discountChanged then
+			if app.syncSuperListLegacyControls then app.syncSuperListLegacyControls() end
 			if ns.MP and ns.MP.InvalidateSolveCache then ns.MP.InvalidateSolveCache() end
 			if app.professorProvider then
 				if type(app.professorProvider.markDirty) == "function" then

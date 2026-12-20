@@ -206,7 +206,7 @@ check(type(app.refreshSkinLayout) == "function", "live skin layout refresh must 
 local chrome = ui.winChrome.warcraftChrome
 check(chrome and chrome.frame and chrome.base and chrome.pools, "window exposes Warcraft chrome")
 local geometryNames = { "sidebar", "rightPane", "toolbar", "mainArea", "walletCard", "brandLogoTex", "brandTitleFs", "brandSubFs", "searchWrap",
-	"topCartBtn", "topDisenchantBtn", "topTaskListBtn", "topSendAuctionatorBtn", "viewTitleFs", "scopeSeg", "charScopeSeg", "trafficLights", "appearanceSwitch",
+	"topCartBtn", "topDisenchantBtn", "topTaskListBtn", "topSendAuctionatorBtn", "viewTitleFs", "trafficLights", "appearanceSwitch",
 	"dashBasketFooter", "dashBasketTotalBar", "dashBasketTotalLabel", "dashBasketTotalFs", "dashBasketHint" }
 for i = 1, 3 do
 	for _, field in ipairs({ "frame", "titleFs", "valueFs", "unitFs", "subFs", "iconTex" }) do geometryNames[#geometryNames + 1] = "kpi" .. i .. ":" .. field end
@@ -280,9 +280,7 @@ local function standardHidden()
 		check(not card.skinFill:IsShown() and not card.hdrPlate:IsShown(), "Standard restores " .. name .. " plates")
 		for _, edge in ipairs(card.skinEdges) do check(not edge:IsShown(), "Standard hides card perimeter") end
 	end
-	if ui.scopeSeg and ui.scopeSeg.frame and ui.scopeSeg.frame.skinEdges then
-		for _, edge in ipairs(ui.scopeSeg.frame.skinEdges) do check(not edge:IsShown(), "Standard hides scopeSeg perimeter") end
-	end
+	check(ui.scopeSeg == nil and ui.charScopeSeg == nil, "Standard removes scopeSeg and charScopeSeg widgets")
 	for _, ck in ipairs({ "minimize", "maximize", "close" }) do
 		local cb = ui.skinControls and ui.skinControls[ck]
 		if cb and cb.skinEdges then
@@ -403,8 +401,10 @@ for _, mode in ipairs({ "dark", "light" }) do
 		check(scPt1 == "TOPLEFT" and scRel1 == ui.sidebar and scRelPt1 == "TOPLEFT" and scX1 == 0 and scY1 == 0
 			and scPt2 == "BOTTOMRIGHT" and scRel2 == ui.sidebar and scRelPt2 == "BOTTOMRIGHT" and scX2 == 0 and scY2 == 0,
 			key .. " Option 4 anchors sidebar.skinNavScrim full height (0, 0) to (0, 0)")
-		check(ui.scopeSeg.frame.skinEdges and #ui.scopeSeg.frame.skinEdges == 4, key .. " frames scopeSeg with 4 perimeter edges")
-		for _, edge in ipairs(ui.scopeSeg.frame.skinEdges) do check(edge:IsShown(), key .. " shows scopeSeg perimeter edge") end
+		check(ui.scopeSeg == nil and ui.charScopeSeg == nil, key .. " has no scopeSeg or charScopeSeg widget")
+		local swPt, swRel, swRelPt, swX, swY = ui.searchWrap:GetPoint(1)
+		check(swPt == "TOPLEFT" and swRel == ui.sidebar and swRelPt == "TOPLEFT" and swX == 12 and swY == -8,
+			key .. " shifts searchWrap cleanly to top of sidebar (-8) with zero dead gap")
 		for _, ck in ipairs({ "minimize", "maximize", "close" }) do
 			local cb = ui.skinControls[ck]
 			check(cb and cb.skinEdges and #cb.skinEdges == 4, key .. " frames skinControls." .. ck .. " with 4 edges")
@@ -463,7 +463,7 @@ for _, mode in ipairs({ "dark", "light" }) do
 		end
 		check(not ui.skinBasketNav:IsShown(), key .. " keeps Shopping Basket removed from OVERVIEW sidebar")
 		local _, _, _, _, lastNavY = ui.navOrder[#ui.navOrder]:GetPoint(1)
-		check(lastNavY == -479, key .. " 25th sidebar nav button sits at customNavY[25] = -479, got " .. tostring(lastNavY))
+		check(lastNavY == -452, key .. " 25th sidebar nav button sits at customNavY[25] = -452, got " .. tostring(lastNavY))
 		check(lastNavY - ui.navOrder[#ui.navOrder]:GetHeight() > walletTopOffset,
 			key .. " final sidebar nav button stays clear above walletCard")
 		check(ui.dashBasketFooter:GetHeight() == 44 and not ui.dashBasketTotalBar:IsShown(), key .. " uses the compact shared basket footer")
@@ -676,7 +676,7 @@ do
 	end
 	app.setTab("dashboard")
 end
--- The custom sidebar uses the compact Craftable Now toggle for character scope.
+-- Underlying character scope toggle (setCraftableAllChars) continues to work cleanly across custom skins without scopeSeg/charScopeSeg.
 local savedKnown, savedUnlock, savedAllChars = MerchantMasterDB.knownRecipesOnly, MerchantMasterDB.unlockFilter, MerchantMasterDB.craftableAllChars
 for _, key in ipairs(customSkins) do
 	API.SetSkin(key)
@@ -685,12 +685,11 @@ for _, key in ipairs(customSkins) do
 	local ctaInk = Theme.GetActivePalette().text
 	check(cr == ctaInk[1] and cg == ctaInk[2] and cb == ctaInk[3], key .. " CTA text uses readable skin ink")
 	MerchantMasterDB.knownRecipesOnly, MerchantMasterDB.unlockFilter, MerchantMasterDB.craftableAllChars = true, "known", false
-	app.syncToolbarCharScope(true)
-	check(not app.canFitToolbarCharScope() and not ui.charScopeSeg.frame:IsShown(), key .. " uses the compact character scope toggle")
-	click(ui.scopeSeg.buttons.known)
-	check(MerchantMasterDB.craftableAllChars == true, key .. " can select all characters")
-	click(ui.scopeSeg.buttons.known)
-	check(MerchantMasterDB.craftableAllChars == false, key .. " can return to the current character")
+	check(ui.scopeSeg == nil and ui.charScopeSeg == nil, key .. " keeps scopeSeg/charScopeSeg removed")
+	app.setCraftableAllChars(true)
+	check(MerchantMasterDB.craftableAllChars == true, key .. " can select all characters via setCraftableAllChars")
+	app.setCraftableAllChars(false)
+	check(MerchantMasterDB.craftableAllChars == false, key .. " can return to the current character via setCraftableAllChars")
 end
 MerchantMasterDB.knownRecipesOnly, MerchantMasterDB.unlockFilter, MerchantMasterDB.craftableAllChars = savedKnown, savedUnlock, savedAllChars
 API.SetSkin("standard")

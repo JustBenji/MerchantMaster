@@ -23,6 +23,10 @@ local C = {
     NARROW_BAR_W = 248,
     NEWS_BTN_W = 68,
     NEWS_BTN_H = 20,
+    LEGEND_BTN_W = 22,
+    LEGEND_BTN_H = 20,
+    LEGEND_POP_W = 460,
+    LEGEND_POP_H = 424,
     SENT_PILL_W = 26,
     SENT_PILL_H = 15,
     RISK_PILL_W = 48,
@@ -388,13 +392,13 @@ function H.buyEdgeKind(r)
     local k = r.edgeKind or r.edgeType or r.edgeTone
     if type(k) == "string" and k ~= "" then
         local up = k:upper()
-        if up == "FLIP" or up == "CRAFT" or up == "CATALYST" or up == "TECH" or up == "DIP" or up == "VENDOR" then
+        if up == "FLIP" or up == "BUY_MAT" or up == "CRAFT" or up == "CATALYST" or up == "TECH" or up == "DIP" or up == "VENDOR" then
             return up
         end
     end
     local txt = H.buyEdgeText(r):upper()
     if txt:find("FLIP", 1, true) then return "FLIP"
-    elseif txt:find("MATS", 1, true) or txt:find("CRAFT", 1, true) then return "CRAFT"
+    elseif txt:find("BUY <MAT", 1, true) or txt:find("MATS", 1, true) or txt:find("CRAFT", 1, true) then return "BUY_MAT"
     elseif txt:find("RAID", 1, true) or txt:find("RESET", 1, true) or txt:find("DMF", 1, true)
         or txt:find("VEIL", 1, true) or txt:find("WKND", 1, true) then
         return "CATALYST"
@@ -413,7 +417,7 @@ function H.buyEdgeRank(r)
     end
     local k = H.buyEdgeKind(r)
     if k == "FLIP" then return 6
-    elseif k == "CRAFT" then return 5
+    elseif k == "BUY_MAT" or k == "CRAFT" then return 5
     elseif k == "CATALYST" then return 4
     elseif k == "TECH" then return 3
     elseif k == "VENDOR" then return 2
@@ -423,6 +427,22 @@ function H.buyEdgeRank(r)
 end
 
 function H.buyEdgeStyle(kind)
+    local BS = ns.BadgeSpec
+    if BS then
+        if kind == "FLIP" or kind == "DIP" or kind == "TECH" then
+            local p = BS.GetPalette("buy", false)
+            return p.bg, p.brd, p.txt
+        elseif kind == "BUY_MAT" or kind == "CRAFT" then
+            local p = BS.GetPalette("buymat", false)
+            return p.bg, p.brd, p.txt
+        elseif kind == "CATALYST" then
+            local p = BS.GetPalette("warn", false)
+            return p.bg, p.brd, p.txt
+        elseif kind == "VENDOR" then
+            local p = BS.GetPalette("vend", false)
+            return p.bg, p.brd, p.txt
+        end
+    end
     if kind == "FLIP" then
         return C.COLORS.posTagBg, C.COLORS.posTagBrd, C.COLORS.textMint
     elseif kind == "CRAFT" or kind == "BUY_MAT" then
@@ -441,12 +461,19 @@ function H.buyEdgeDisplayText(r)
     local raw = H.buyEdgeText(r)
     local k = H.buyEdgeKind(r)
     if (k == "CRAFT" or k == "BUY_MAT") and raw:sub(1, 6) == "< MATS" then
-        return "BUY <MAT" .. raw:sub(7)
+        local BS = ns.BadgeSpec
+        local pfx = (BS and BS.BADGE_TEXT and BS.BADGE_TEXT.ACT_BUY_MAT) or "BUY <MAT"
+        return pfx .. raw:sub(7)
     end
     return raw
 end
 
 function H.invActionStyle(kind)
+    local BS = ns.BadgeSpec
+    if BS then
+        local p = BS.GetPalette((kind == "Craft") and "craft" or "buy", false)
+        return p.bg, p.brd, p.txt
+    end
     if kind == "Craft" then
         return C.COLORS.craftActBg, C.COLORS.craftActBrd, C.COLORS.craftActTxt
     end
@@ -462,32 +489,63 @@ function H.invGradeStyle(grade)
     return C.COLORS.infoTagBg, C.COLORS.infoTagBrd, C.COLORS.infoBright
 end
 
--- Zero-alloc highest-priority Risk Chip selector (WICK > WAR > REP LOCK > UNOWNED > CRWD > WASH > CAP)
+-- Zero-alloc highest-priority Risk Chip selector unified on ns.BadgeSpec (M4 hierarchy)
 function H.resolveRowRiskChip(d, ia)
     if type(d) ~= "table" then return nil, nil, nil, nil end
-    if d.wickShieldActive == true or d.isDownWick == true or (ia and ia.rgWickShielded == true) then
-        return "WICK", C.COLORS.warnTagBg, C.COLORS.timeExitBrd, C.COLORS.warnLight
-    end
+    local BS = ns.BadgeSpec
+    local rKey = nil
     local ct = (ia and ia.compTier) or d.compTier
-    if ct == "WAR" then
-        return "WAR", C.COLORS.negTagBg, C.COLORS.bearDumpBrd, C.COLORS.textRoseLight
+    local rk = d.riskKey
+    local rc = d.riskCode
+    if d.craftFeeder == true or d.isCraftFeeder == true or rk == "FEEDER" or rc == "FEEDER" or rc == "CRAFT_FEEDER" then
+        rKey = "RISK_FEEDER"
+    elseif d.belowBreakEven == true or rk == "BELOW_BE" or rc == "BELOW_BE" then
+        rKey = "RISK_BELOW_BE"
+    elseif d.isDepositTrap == true or rk == "DEP_TRAP" or rc == "DEP_TRAP" then
+        rKey = "RISK_DEP_TRAP"
+    elseif d.isLevelingDump == true or d.isLvlDump == true or d.isLevelingRisk == true
+        or rk == "LVL_DUMP" or rc == "LVL_DUMP" or rc == "LEVELING_DUMP" then
+        rKey = "RISK_LVL_DUMP"
+    elseif ia and ia.recipeGate == "REP LOCK" then
+        rKey = "RISK_REP_LOCK"
+    elseif ia and (ia.recipeGate == "UNOWNED" or ia.recipeKnown == false) then
+        rKey = "RISK_UNOWNED"
+    elseif d.isBaitAsk1 == true or rk == "BAIT_1" or rc == "BAIT_1" then
+        rKey = "RISK_BAIT_1"
+    elseif d.wickShieldActive == true or (ia and ia.rgWickShielded == true) then
+        rKey = "RISK_WICK"
+    elseif d.isWickUp == true or rk == "WICK_UP" or rc == "WICK_UP" then
+        rKey = "RISK_WICK_UP"
+    elseif d.isDownWick == true or rk == "WICK_DN" or rc == "WICK_DN" then
+        rKey = "RISK_WICK_DN"
+    elseif d.isMktDrop == true or rk == "MKT_DROP" or rc == "MKT_DROP" then
+        rKey = "RISK_MKT_DROP"
+    elseif ct == "WAR" then
+        rKey = "RISK_WAR"
+    elseif ct == "CRWD" or ct == "CROWD" then
+        rKey = "RISK_CRWD"
+    elseif ia and ia.washSuspect == true then
+        rKey = "RISK_WASH"
+    elseif ia and ia.spikeCapped30d == true then
+        rKey = "RISK_CAP"
+    elseif d.isBaseAnchorPrior == true or rk == "NO_SUF" or rc == "NO_SUF" then
+        rKey = "RISK_NO_SUF"
     end
-    if ia and ia.recipeGate == "REP LOCK" then
-        return "REP LOCK", C.COLORS.warnTagBg, C.COLORS.timeExitBrd, C.COLORS.warnLight
+    if not rKey then return nil, nil, nil, nil end
+    if BS then
+        local desc = BS.GetRisk(rKey)
+        if desc then
+            local pal = BS.GetPalette(desc.tone, false)
+            return desc.text, pal.bg, pal.brd, pal.txt
+        end
     end
-    if ia and (ia.recipeGate == "UNOWNED" or ia.recipeKnown == false) then
-        return "UNOWNED", C.COLORS.warnTagBg, C.COLORS.timeExitBrd, C.COLORS.warnLight
-    end
-    if ct == "CRWD" or ct == "CROWD" then
-        return "CRWD", C.COLORS.warnTagBg, C.COLORS.timeExitBrd, C.COLORS.warnLight
-    end
-    if ia and ia.washSuspect == true then
-        return "WASH", C.COLORS.warnTagBg, C.COLORS.timeExitBrd, C.COLORS.warnLight
-    end
-    if ia and ia.spikeCapped30d == true then
+    if rKey == "RISK_WICK" then return "WICK", C.COLORS.warnTagBg, C.COLORS.timeExitBrd, C.COLORS.warnLight
+    elseif rKey == "RISK_WAR" or rKey == "RISK_FEEDER" or rKey == "RISK_BELOW_BE" or rKey == "RISK_DEP_TRAP" or rKey == "RISK_LVL_DUMP" then
+        return (rKey == "RISK_WAR" and "WAR") or "RISK", C.COLORS.negTagBg, C.COLORS.bearDumpBrd, C.COLORS.textRoseLight
+    elseif rKey == "RISK_CAP" then
         return "CAP", C.COLORS.infoTagBg, C.COLORS.infoTagBrd, C.COLORS.infoBright
     end
-    return nil, nil, nil, nil
+    return rKey, C.COLORS.warnTagBg, C.COLORS.timeExitBrd, C.COLORS.warnLight
 end
 
 function H.sellQty(r)
@@ -1146,6 +1204,7 @@ function H.openSentimentPopover(view, anchor)
     local pop = view and view._sentPopover
     if not pop then return end
     H.hideTooltip(view)
+    H.closeLegendPopover(view)
     pop:ClearAllPoints()
     if anchor then
         pop:SetPoint("TOPRIGHT", anchor, "BOTTOMRIGHT", 0, -4)
@@ -1337,6 +1396,137 @@ function H.sentPopKeyDown(pop, key)
     elseif pop.SetPropagateKeyboardInput and not (_G.InCombatLockdown and _G.InCombatLockdown()) then
         pcall(pop.SetPropagateKeyboardInput, pop, true)
     end
+end
+
+function H.closeLegendPopover(view)
+    if not view then return end
+    if view._legendPopover then view._legendPopover:Hide() end
+    if view._legendCatcher then view._legendCatcher:Hide() end
+end
+
+function H.legendPopKeyDown(self, key)
+    if key == "ESCAPE" then
+        if self.SetPropagateKeyboardInput then pcall(self.SetPropagateKeyboardInput, self, false) end
+        H.closeLegendPopover(self._view)
+    elseif self.SetPropagateKeyboardInput then
+        pcall(self.SetPropagateKeyboardInput, self, true)
+    end
+end
+
+function H.openLegendPopover(view, anchor)
+    local pop = view and view._legendPopover
+    if not pop then return end
+    H.hideTooltip(view)
+    H.closeSentimentPopover(view)
+    pop:ClearAllPoints()
+    if anchor then
+        pop:SetPoint("TOPRIGHT", anchor, "BOTTOMRIGHT", 0, -4)
+    else
+        pop:SetPoint("CENTER", view.frame, "CENTER", 0, 0)
+    end
+    if pop.SetIgnoreParentAlpha then pop:SetIgnoreParentAlpha(true) end
+    pop:SetAlpha(1)
+    if view._legendCatcher then view._legendCatcher:Show() end
+    pop:Show()
+end
+
+function H.legendBtnClick(btn)
+    local view = btn and btn._view
+    if not view or not view._legendPopover then return end
+    if view._legendPopover:IsShown() then
+        H.closeLegendPopover(view)
+    else
+        H.openLegendPopover(view, btn)
+    end
+end
+
+function H.legendBtnEnter(btn)
+    H.showDoubleTooltip(btn, "Action, Moat & Risk Legend", "1-Screen Guide", C.COLORS.infoBright, nil, 0,
+        "Click to open the plain-English guide to CRAFT/FLIP/BUY <MAT action chips, M0-M3 Recipe Moat tags, and priority risk warnings.")
+end
+
+function H.buildLegendPopover(view)
+    local catcher = CreateFrame("Button", nil, _G.UIParent or view.frame)
+    catcher:SetAllPoints(_G.UIParent or view.frame)
+    if catcher.SetFrameStrata then catcher:SetFrameStrata("FULLSCREEN_DIALOG") end
+    if catcher.SetFrameLevel then catcher:SetFrameLevel(1) end
+    catcher._view = view
+    catcher:SetScript("OnClick", function(self) H.closeLegendPopover(self._view) end)
+    catcher:Hide()
+
+    local pop = H.createCardFrame(_G.UIParent or view.frame, C.COLORS.sentPopover, C.COLORS.sentNeuBrd, 6)
+    pop:SetSize(C.LEGEND_POP_W, C.LEGEND_POP_H)
+    if pop.SetFrameStrata then pop:SetFrameStrata("FULLSCREEN_DIALOG") end
+    if pop.SetFrameLevel then pop:SetFrameLevel(32) end
+    if pop.SetClampedToScreen then pop:SetClampedToScreen(true) end
+    if pop.SetIgnoreParentAlpha then pop:SetIgnoreParentAlpha(true) end
+    if pop.EnableMouse then pop:EnableMouse(true) end
+    if pop.EnableKeyboard then pop:EnableKeyboard(true) end
+    pop._view = view
+    pop:SetScript("OnKeyDown", H.legendPopKeyDown)
+
+    local hdrSep = H.mkSolid(pop, C.COLORS.border, "ARTWORK", 1)
+    hdrSep:SetPoint("TOPLEFT", pop, "TOPLEFT", 1, -26)
+    hdrSep:SetPoint("TOPRIGHT", pop, "TOPRIGHT", -1, -26)
+    hdrSep:SetHeight(1)
+
+    local ttlFs = H.mkFS(pop, 9, "bold", "LEFT", C.COLORS.textPrimary)
+    ttlFs:SetPoint("TOPLEFT", pop, "TOPLEFT", 10, -7)
+    ttlFs:SetText("ACTION, MOAT & RISK LEGEND")
+
+    local clsBtn = CreateFrame("Button", nil, pop)
+    clsBtn:SetSize(22, 18)
+    clsBtn:SetPoint("TOPRIGHT", pop, "TOPRIGHT", -8, -4)
+    H.zeroPush(clsBtn)
+    clsBtn._bg, clsBtn._brd = H.createPillSurface(clsBtn, C.COLORS.chipIdle, C.COLORS.sentNeuBrd, "BACKGROUND", 2)
+    clsBtn._txt = H.mkFS(clsBtn, 8, "bold", "CENTER", C.COLORS.textPrimary)
+    clsBtn._txt:SetAllPoints(clsBtn)
+    clsBtn._txt:SetText("X")
+    clsBtn._view = view
+    clsBtn:SetScript("OnClick", function(self) H.closeLegendPopover(self._view) end)
+
+    local BS = ns.BadgeSpec
+    local lines = (BS and type(BS.BuildLegendLines) == "function") and BS.BuildLegendLines() or C.EMPTY_TBL
+    pop._lineWidgets = {}
+    local yOff = 32
+    for i = 1, #lines do
+        local ln = lines[i]
+        if ln.kind == "section" then
+            if i > 1 then yOff = yOff + 4 end
+            local sfs = H.mkFS(pop, 7.5, "bold", "LEFT", C.COLORS.infoBright)
+            sfs:SetPoint("TOPLEFT", pop, "TOPLEFT", 10, -yOff)
+            sfs:SetWidth(C.LEGEND_POP_W - 20)
+            sfs:SetText(ln.text or "")
+            pop._lineWidgets[#pop._lineWidgets + 1] = sfs
+            yOff = yOff + 13
+        elseif ln.kind == "entry" then
+            local pal = BS and BS.GetPalette(ln.tone, false) or nil
+            local tagCol = (pal and pal.txt) or C.COLORS.textPrimary
+            local tfs = H.mkFS(pop, 7.5, "bold", "LEFT", tagCol)
+            tfs:SetPoint("TOPLEFT", pop, "TOPLEFT", 12, -yOff)
+            tfs:SetWidth(74)
+            tfs:SetText(ln.tag or "")
+            local dfs = H.mkFS(pop, 7.5, "regular", "LEFT", C.COLORS.textPrimary)
+            dfs:SetPoint("TOPLEFT", pop, "TOPLEFT", 88, -yOff)
+            dfs:SetWidth(C.LEGEND_POP_W - 98)
+            dfs:SetText(ln.desc or "")
+            pop._lineWidgets[#pop._lineWidgets + 1] = tfs
+            yOff = yOff + 12
+        elseif ln.kind == "note" then
+            yOff = yOff + 3
+            local nfs = H.mkFS(pop, 7, "regular", "LEFT", C.COLORS.textMuted)
+            nfs:SetPoint("TOPLEFT", pop, "TOPLEFT", 10, -yOff)
+            nfs:SetWidth(C.LEGEND_POP_W - 20)
+            if nfs.SetWordWrap then nfs:SetWordWrap(true) end
+            nfs:SetText(ln.text or "")
+            pop._lineWidgets[#pop._lineWidgets + 1] = nfs
+            yOff = yOff + 22
+        end
+    end
+    pop:SetHeight(max(C.LEGEND_POP_H, yOff + 8))
+    pop:Hide()
+    view._legendCatcher = catcher
+    view._legendPopover = pop
 end
 
 function H.buildSentimentPopover(view)
@@ -2027,7 +2217,7 @@ function H.buyRowEnter(btn)
     end
 
     local score = tonumber(row.score) or 0
-    local edgeText = H.buyEdgeText(row)
+    local edgeText = H.buyEdgeDisplayText(row)
     local _, _, edgeCol = H.buyEdgeStyle(H.buyEdgeKind(row))
     local rightTitle = format("Score %.0f/100 | %s", score, edgeText)
     local foot = "Click row to open single-item Deep Dive."
@@ -2467,12 +2657,26 @@ function H.buildTableCard(view, isSell)
     sub:SetPoint("RIGHT", hdr, "RIGHT", -10, 0)
     if sub.SetWordWrap then sub:SetWordWrap(false) end
 
-    local provenBtn, boeBtn, scopeBtn = nil, nil, nil
+    local provenBtn, boeBtn, scopeBtn, legendBtn = nil, nil, nil, nil
     if not isSell then
+        legendBtn = CreateFrame("Button", nil, hdr)
+        H.zeroPush(legendBtn)
+        legendBtn:SetSize(C.LEGEND_BTN_W, C.LEGEND_BTN_H)
+        legendBtn:SetPoint("RIGHT", hdr, "RIGHT", -8, 0)
+        legendBtn._bg, legendBtn._brd = H.createPillSurface(legendBtn, C.COLORS.chipIdle, C.COLORS.sentNeuBrd, "BACKGROUND", 2)
+        legendBtn._txt = H.mkFS(legendBtn, 8, "bold", "CENTER", C.COLORS.infoBright)
+        legendBtn._txt:SetAllPoints(legendBtn)
+        legendBtn._txt:SetText("?")
+        legendBtn._view = view
+        legendBtn:SetScript("OnClick", H.legendBtnClick)
+        legendBtn:SetScript("OnEnter", H.legendBtnEnter)
+        legendBtn:SetScript("OnLeave", H.hideTooltip)
+        view._legendBtn = legendBtn
+
         provenBtn = CreateFrame("Button", nil, hdr)
         H.zeroPush(provenBtn)
         provenBtn:SetSize(124, 20)
-        provenBtn:SetPoint("RIGHT", hdr, "RIGHT", -8, 0)
+        provenBtn:SetPoint("RIGHT", legendBtn, "LEFT", -4, 0)
         provenBtn._bg, provenBtn._brd = H.createPillSurface(provenBtn, C.COLORS.chipIdle, C.COLORS.borderStrong, "BACKGROUND", 2)
         provenBtn._txt = H.mkFS(provenBtn, 7.5, "bold", "CENTER", C.COLORS.textSecondary)
         provenBtn._txt:SetAllPoints(provenBtn)
@@ -3415,6 +3619,7 @@ function H.cleanupOnHide(view)
     if not view then return end
     H.hideTooltip(view)
     H.closeSentimentPopover(view)
+    H.closeLegendPopover(view)
     if view._buyCard and type(view._buyCard._rows) == "table" then
         local rows = view._buyCard._rows
         for i = 1, #rows do
@@ -3665,6 +3870,7 @@ function M.Create(parent, opts)
     view._buyCard = H.buildTableCard(view, false)
     view._sellCard = H.buildTableCard(view, true)
     H.buildSentimentPopover(view)
+    H.buildLegendPopover(view)
     view.buyCard = view._buyCard
     view.sellCard = view._sellCard
     view.buyColBtns = view._buyCard._colBtns
@@ -3678,6 +3884,8 @@ function M.Create(parent, opts)
     view.boeBtn = view._buyCard._boeBtn
     view.scopeBtn = view._buyCard._scopeBtn
     view.newsBtn = view._newsBtn
+    view.legendBtn = view._legendBtn
+    view.legendPopover = view._legendPopover
 
     f:SetScript("OnSizeChanged", H.onRootSizeChanged)
     f:SetScript("OnHide", H.onRootHide)

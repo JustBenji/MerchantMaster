@@ -388,6 +388,36 @@ function H.getProfMap(opts)
 	return {}
 end
 
+function H.getLiveCharProfMap(opts, profMap)
+	if type(opts) == "table" and type(opts.liveProfMap) == "table" and not H.isSecret(opts.liveProfMap) then
+		return opts.liveProfMap
+	end
+	if type(ns.GetLivePlayerProfessions) == "function" then
+		local ok, lp = pcall(ns.GetLivePlayerProfessions)
+		if ok and type(lp) == "table" and not H.isSecret(lp) and next(lp) ~= nil then
+			return lp
+		end
+	end
+	if type(profMap) == "table" and not H.isSecret(profMap) and next(profMap) ~= nil then
+		return profMap
+	end
+	return nil
+end
+
+function H.isRowThisChar(rec, liveCharProfMap, isKnown)
+	if type(rec) ~= "table" then return false end
+	if rec.anyChar == true then return true end
+	if type(liveCharProfMap) == "table" and next(liveCharProfMap) ~= nil then
+		local p = rec.prof
+		if not H.isSecret(p) and type(p) == "string" and p ~= "" then
+			local v = liveCharProfMap[p]
+			return (v ~= nil and v ~= false)
+		end
+		return false
+	end
+	return (isKnown == true)
+end
+
 function H.getSubCraftMode()
 	local db = _G.MerchantMasterDB
 	if type(db) == "table" and not H.isSecret(db) then
@@ -857,6 +887,68 @@ end
 ---------------------------------------------------------------------------------------------------
 -- 4. Pricing, Inventory & Sales Helpers
 ---------------------------------------------------------------------------------------------------
+H._craftOut = H._craftOut or {}
+H._histBuf = H._histBuf or {}
+H._normOut = H._normOut or {}
+
+function H.normalizeSellPriceC(id, rawSellC, econ)
+	if not rawSellC or rawSellC <= 0 then return rawSellC, false end
+	local buf = H._histBuf
+	local n = 0
+	if ns.Pricing and type(ns.Pricing.GetItemSnapshotHist7d) == "function" then
+		local okH, h7 = pcall(ns.Pricing.GetItemSnapshotHist7d, id, econ)
+		if okH and type(h7) == "table" and not H.isSecret(h7) and type(h7.prices) == "table" and type(h7.startDay) == "number" then
+			local refTs = (type(h7.updatedAt) == "number" and h7.updatedAt > 0) and h7.updatedAt or (time and time() or 0)
+			local refDay = (refTs > 0) and floor(refTs / 86400) or 0
+			local sd = floor(h7.startDay)
+			for d = sd, sd + 7 do
+				if refDay <= 0 or d < refDay then
+					local pv = h7.prices[d]
+					if type(pv) == "number" and pv > 0 and pv == pv and n < 16 then
+						n = n + 1
+						buf[n] = pv
+					end
+				end
+			end
+		end
+	end
+	if n >= 3 then
+		-- Insertion sort in-place (zero alloc)
+		for i = 2, n do
+			local v = buf[i]
+			local j = i - 1
+			while j >= 1 and buf[j] > v do
+				buf[j + 1] = buf[j]
+				j = j - 1
+			end
+			buf[j + 1] = v
+		end
+		local mid = floor((n + 1) * 0.5)
+		local med = (n % 2 == 1) and buf[mid] or ((buf[mid] + buf[mid + 1]) * 0.5)
+		local capC = floor(med * 1.50 + 0.5)
+		local md = ns.MarketDefense
+		if md and type(md.NormalizeSeriesInto) == "function" then
+			md.NormalizeSeriesInto(H._normOut, buf, n, false, false)
+			local uw = H._normOut.upperWick
+			if type(uw) == "number" and uw > 0 and uw < capC then
+				capC = floor(uw + 0.5)
+			end
+		end
+		if capC > 0 and rawSellC > capC then
+			return capC, true
+		end
+	elseif ns.Pricing and type(ns.Pricing.GetItemSnapshotLatest) == "function" then
+		local okS, sr = pcall(ns.Pricing.GetItemSnapshotLatest, id, econ)
+		if okS and type(sr) == "table" and not H.isSecret(sr) and type(sr.historical) == "number" and sr.historical > 0 then
+			local capC = floor(sr.historical * 1.50 + 0.5)
+			if rawSellC > capC then
+				return capC, true
+			end
+		end
+	end
+	return rawSellC, false
+end
+
 function H.evaluatePricing(id, rec, econ, profMap, subMode, activeEcon, subOverrides)
 	local recipeYield = max(1, floor(H.safeNum(rec and rec.numMade, 1) or 1))
 	local selectedEcon = H.getSelectedPriceEcon() or activeEcon
@@ -896,6 +988,11 @@ function H.evaluatePricing(id, rec, econ, profMap, subMode, activeEcon, subOverr
 				sellSource = src
 			end
 		end
+	end
+	local rawSellPriceC = sellPriceC
+	local sellPriceWickCapped = false
+	if sellPriceC and sellPriceC > 0 then
+		sellPriceC, sellPriceWickCapped = H.normalizeSellPriceC(id, sellPriceC, econ)
 	end
 	local sellPriceG = sellPriceC and H.cleanZero(sellPriceC / 10000.0) or nil
 
@@ -957,6 +1054,61 @@ function H.evaluatePricing(id, rec, econ, profMap, subMode, activeEcon, subOverr
 			end
 		end
 	end
+	-- Track D: Moat tier, leveling-byproduct classification & normalized reagent cost guard
+	local cd = ns.CraftDefense
+	local moatTier, moatMask, moatLabel = nil, 0, nil
+	local isLevelingRisk = false
+	local normCraftCostC = nil
+	local hasHighMatWick, hasLowMatWick = false, false
+	local rawCraftCostUnitC = craftCostUnitC
+	if cd then
+		if type(cd.GetItemMoatTier) == "function" then
+			local mt, mm = cd.GetItemMoatTier(id)
+			if mt ~= nil then
+				moatTier, moatMask = mt, mm or 0
+			elseif type(cd.GetRecipeMoatTier) == "function" and rec then
+				local rmt, rmm = cd.GetRecipeMoatTier(rec)
+				if rmt ~= nil then moatTier, moatMask = rmt, rmm or 0 end
+			end
+		elseif type(cd.GetRecipeMoatTier) == "function" and rec then
+			local rmt, rmm = cd.GetRecipeMoatTier(rec)
+			if rmt ~= nil then moatTier, moatMask = rmt, rmm or 0 end
+		end
+		if moatTier ~= nil then
+			moatLabel = (cd.MOAT_TIER_LABELS and cd.MOAT_TIER_LABELS[moatTier]) or ("M" .. tostring(moatTier))
+		end
+		if type(cd.ClassifyLevelingByproduct) == "function" then
+			local rawLvl, lvlReason = cd.ClassifyLevelingByproduct(id, econ)
+			isLevelingRisk = (moatTier == nil or moatTier < 3)
+				and rawLvl == true
+				and lvlReason ~= "STRUCTURAL_RAW_UPCYCLE"
+				and lvlReason ~= "STRUCTURAL_XMUTE"
+				and lvlReason ~= "HYBRID_MOAT_OVERRIDE"
+		end
+		if type(cd.GetNormalizedCraftCost) == "function" then
+			local cOut = H._craftOut
+			local ncc = cd.GetNormalizedCraftCost(id, econ, {
+				role = "mid",
+				allowSubCraft = (subMode ~= "buy"),
+				rec = rec,
+				out = cOut,
+			})
+			if type(ncc) == "number" and ncc > 0 then
+				normCraftCostC = ncc
+				hasHighMatWick = (cOut.hasHighWick == true)
+				hasLowMatWick = (cOut.hasLowWick == true)
+				if craftCostUnitC == nil then
+					craftCostUnitC = ncc
+					craftSource = craftSource or "Normalized"
+				elseif hasLowMatWick and ncc > craftCostUnitC then
+					craftCostUnitC = floor(ncc + 0.5)
+				elseif (cOut.reagentFlags or 0) % 4 >= 2 and ncc < craftCostUnitC then
+					-- Forever 50g vendor cap applied on reagent
+					craftCostUnitC = ncc
+				end
+			end
+		end
+	end
 	local craftCostG = craftCostUnitC and H.cleanZero(craftCostUnitC / 10000.0) or nil
 	local craftBatchCostG = craftCostG and H.cleanZero(craftCostG * recipeYield) or nil
 
@@ -1008,11 +1160,43 @@ function H.evaluatePricing(id, rec, econ, profMap, subMode, activeEcon, subOverr
 		end
 	end
 
+	local belowMatVerified = false
+	local belowMatReason = nil
+	if cd and type(cd.IsVerifiedBelowMatBargain) == "function" and sellPriceC and sellPriceC > 0 then
+		local bmDs7d = nil
+		if ns.Pricing and type(ns.Pricing.GetItemSnapshotVelocity) == "function" then
+			local okV, vRec = pcall(ns.Pricing.GetItemSnapshotVelocity, id, econ)
+			if okV and type(vRec) == "table" and not H.isSecret(vRec) then
+				bmDs7d = H.posNum(vRec.estDailySold)
+			end
+		end
+		local okBM, bmReason = cd.IsVerifiedBelowMatBargain(id, sellPriceC, econ, {
+			rec = rec,
+			ahCutRate = ahCutRate,
+			ds7d = bmDs7d,
+		})
+		belowMatVerified = (okBM == true)
+		belowMatReason = bmReason
+	end
+	local preferBuyBelowMat = (not isLevelingRisk) and (belowMatVerified == true)
+	local riskCode = nil
+	if isLevelingRisk then
+		riskCode = "LVL_DUMP"
+	elseif belowMatVerified then
+		riskCode = "BELOW_MAT"
+	elseif hasHighMatWick then
+		riskCode = "MAT_WICK"
+	end
+
 	return {
 		sellPriceC = sellPriceC,
+		rawSellPriceC = rawSellPriceC,
+		sellPriceWickCapped = sellPriceWickCapped,
 		sellPriceG = sellPriceG,
 		sellSource = sellSource,
 		craftCostC = craftCostUnitC,
+		rawCraftCostC = rawCraftCostUnitC,
+		normCraftCostC = normCraftCostC,
 		craftCostG = craftCostG,
 		craftBatchCostG = craftBatchCostG,
 		craftSource = craftSource,
@@ -1026,6 +1210,17 @@ function H.evaluatePricing(id, rec, econ, profMap, subMode, activeEcon, subOverr
 		netSellUnitG = netSellUnitG,
 		profitPerUnitG = profitPerUnitG,
 		marginPct = marginPct,
+		isCrafted = true,
+		moatTier = moatTier,
+		moatMask = moatMask,
+		moatLabel = moatLabel,
+		isLevelingRisk = isLevelingRisk,
+		belowMatVerified = belowMatVerified,
+		belowMatReason = belowMatReason,
+		preferBuyBelowMat = preferBuyBelowMat,
+		riskCode = riskCode,
+		hasHighMatWick = hasHighMatWick,
+		hasLowMatWick = hasLowMatWick,
 	}
 end
 
@@ -1193,7 +1388,7 @@ function H.readSalesByItemID(econ)
 	return out
 end
 
-function H.computeSuggestion(id, econ, salesRow, settings, recipeYield, entryTargetQty, profitPerUnitG, totalStock)
+function H.computeSuggestion(id, econ, salesRow, settings, recipeYield, entryTargetQty, profitPerUnitG, totalStock, moatTier)
 	local ahSold30d = max(0, H.safeNum(salesRow and salesRow.ahSold, 0) or 0)
 	local ahSoldLast7 = max(0, H.safeNum(salesRow and salesRow.ahSoldLast7, 0) or 0)
 	local ahSoldPrev7 = max(0, H.safeNum(salesRow and salesRow.ahSoldPrev7, 0) or 0)
@@ -1273,14 +1468,20 @@ function H.computeSuggestion(id, econ, salesRow, settings, recipeYield, entryTar
 					realmDailySold = estDailySold
 					realmObsHours = obsHours
 					realmIsNewItem = (vel.isNewItem == true)
-					local rawRealm = ((estDailySold * 0.15 / 24.0) * upkeepHours) / recipeYield
+					local effTier = moatTier
+					if effTier == nil and ns.CraftDefense and type(ns.CraftDefense.GetItemMoatTier) == "function" then
+						effTier = ns.CraftDefense.GetItemMoatTier(id)
+					end
+					local share = (effTier == 0 and 0.06) or (effTier == 1 and 0.10) or 0.15
+					local sharePct = floor(share * 100 + 0.5)
+					local rawRealm = ((estDailySold * share / 24.0) * upkeepHours) / recipeYield
 					suggestedTarget = H.clamp(H.ceilClean(rawRealm) * recipeYield, recipeYield, 20 * recipeYield)
 					sugDir = "realm"
 					if realmIsNewItem or (obsHours and obsHours < 24) then
-						sugReason = format("Realm velocity %.1f/day (Day 1, %dh tracked, 15%% share)",
-							estDailySold, max(1, floor((obsHours or 1) + 0.5)))
+						sugReason = format("Realm velocity %.1f/day (Day 1, %dh tracked, %d%% share)",
+							estDailySold, max(1, floor((obsHours or 1) + 0.5)), sharePct)
 					else
-						sugReason = format("Realm velocity %.1f/day (15%% share)", estDailySold)
+						sugReason = format("Realm velocity %.1f/day (%d%% share)", estDailySold, sharePct)
 					end
 				end
 			end
@@ -1399,6 +1600,7 @@ function H.snapshotCacheKey(st, econ, opts, profMap, subMode, subOverrides)
 	local queue = (dbOk and type(db.craftOrderQueue) == "table") and db.craftOrderQueue or nil
 	local qSig = H.queueSig(queue)
 	local profSig = H.tableSig(profMap)
+	local liveProfSig = H.tableSig(H.getLiveCharProfMap(opts, profMap))
 	local ovSig = H.tableSig(subOverrides)
 	local sup = (type(ns.IsLocalSnapshotSuppressed) == "function" and ns.IsLocalSnapshotSuppressed() == true) and "1" or "0"
 	local allChars = (dbOk and db.craftableAllChars == true) and "1" or "0"
@@ -1425,7 +1627,7 @@ function H.snapshotCacheKey(st, econ, opts, profMap, subMode, subOverrides)
 		.. "|" .. tostring(priceRev)
 		.. "|" .. tostring(subMode)
 		.. "|" .. ovSig
-		.. "|" .. profSig
+		.. "|" .. profSig .. ":" .. liveProfSig
 		.. "|" .. qSig
 		.. "|" .. sup
 		.. "|" .. allChars .. ":" .. tostring(recEpoch)
@@ -1439,6 +1641,7 @@ local function buildSnapshotInner(econKey, opts, precomputedCacheKey, preScanned
 	local settings = st.settings
 	local tNow = H.nowSec(opts.now)
 	local profMap = H.getProfMap(opts)
+	local liveCharProfMap = H.getLiveCharProfMap(opts, profMap)
 	local subMode = H.getSubCraftMode()
 	local activeEcon = H.detectActiveEcon()
 
@@ -1548,6 +1751,7 @@ local function buildSnapshotInner(econKey, opts, precomputedCacheKey, preScanned
 			local recipeYield = max(1, floor(H.safeNum(rec.numMade, 1) or 1))
 			local name, icon, quality = H.itemMeta(id, rec)
 			local isKnown = H.isRecipeKnown(rec, profMap)
+			local isThisChar = H.isRowThisChar(rec, liveCharProfMap, isKnown)
 			local isLongCD, cdSharedGroup, cdWindowLabel, onCooldown, cdRemSec, cdRemLbl = H.getCooldownGuard(rec)
 			if onCooldown then
 				hasActiveCD = true
@@ -1633,7 +1837,7 @@ local function buildSnapshotInner(econKey, opts, precomputedCacheKey, preScanned
 				end
 			end
 
-			local sug = H.computeSuggestion(id, econ, salesByID[id], settings, recipeYield, targetQty, pricing.profitPerUnitG, totalStock)
+			local sug = H.computeSuggestion(id, econ, salesByID[id], settings, recipeYield, targetQty, pricing.profitPerUnitG, totalStock, pricing.moatTier)
 			if sug.suggestedTarget ~= targetQty then
 				hasSuggestions = hasSuggestions + 1
 			end
@@ -1662,6 +1866,7 @@ local function buildSnapshotInner(econKey, opts, precomputedCacheKey, preScanned
 				recipeYield = recipeYield,
 				numMade = recipeYield,
 				isKnown = isKnown,
+				isThisChar = isThisChar,
 				isLongCD = isLongCD,
 				onCooldown = onCooldown,
 				cdRemainingSeconds = cdRemSec,
@@ -1717,9 +1922,13 @@ local function buildSnapshotInner(econKey, opts, precomputedCacheKey, preScanned
 				statusRank = rowStatusRank,
 
 				sellPriceC = pricing.sellPriceC,
+				rawSellPriceC = pricing.rawSellPriceC,
+				sellPriceWickCapped = pricing.sellPriceWickCapped,
 				sellPriceG = pricing.sellPriceG,
 				sellSource = pricing.sellSource,
 				craftCostC = pricing.craftCostC,
+				rawCraftCostC = pricing.rawCraftCostC,
+				normCraftCostC = pricing.normCraftCostC,
 				craftCostG = pricing.craftCostG,
 				craftBatchCostG = pricing.craftBatchCostG,
 				craftSource = pricing.craftSource,
@@ -1734,6 +1943,20 @@ local function buildSnapshotInner(econKey, opts, precomputedCacheKey, preScanned
 				profitPerUnitG = pricing.profitPerUnitG,
 				profitTotalG = profitTotalG,
 				marginPct = pricing.marginPct,
+				isCrafted = true,
+				moatTier = pricing.moatTier,
+				moatMask = pricing.moatMask,
+				moatLabel = pricing.moatLabel,
+				isLevelingRisk = pricing.isLevelingRisk,
+				belowMatVerified = pricing.belowMatVerified,
+				belowMatReason = pricing.belowMatReason,
+				preferBuyBelowMat = pricing.preferBuyBelowMat,
+				riskCode = pricing.riskCode,
+				hasHighMatWick = pricing.hasHighMatWick,
+				hasLowMatWick = pricing.hasLowMatWick,
+				skipLossReason = (status == M.STATUS.SKIP_LOSS)
+					and (pricing.isLevelingRisk and "LVL_DUMP" or (pricing.belowMatVerified and "BELOW_MAT" or "NEGATIVE_MARGIN"))
+					or nil,
 
 				ahSold30d = sug.ahSold30d,
 				ahSoldLast7 = sug.ahSoldLast7,
@@ -2546,25 +2769,56 @@ function M.SeedStarterRecipes(econKey, opts)
 		profMap = opts.profMap,
 	})
 
+	-- Enrich candidates with Moat tier & leveling-byproduct exclusion (Track D)
+	local cd = ns.CraftDefense
+	for i = 1, #candidates do
+		local c = candidates[i]
+		if c.moatTier == nil and cd then
+			if type(cd.GetItemMoatTier) == "function" and c.itemID then
+				c.moatTier = cd.GetItemMoatTier(c.itemID)
+			elseif type(cd.GetRecipeMoatTier) == "function" and c.recipe then
+				c.moatTier = cd.GetRecipeMoatTier(c.recipe)
+			end
+		end
+		if c.isLevelingRisk == nil and cd and type(cd.ClassifyLevelingByproduct) == "function" and c.itemID then
+			local rawLvl, lvlReason = cd.ClassifyLevelingByproduct(c.itemID, econ)
+			c.isLevelingRisk = (c.moatTier == nil or c.moatTier < 3)
+				and rawLvl == true
+				and lvlReason ~= "STRUCTURAL_RAW_UPCYCLE"
+				and lvlReason ~= "STRUCTURAL_XMUTE"
+				and lvlReason ~= "HYBRID_MOAT_OVERRIDE"
+		end
+	end
+
 	local picks = {}
 	local pickedSet = {}
 	local function addFromFilter(fn)
 		for i = 1, #candidates do
 			if #picks >= count then return end
 			local c = candidates[i]
-			if not pickedSet[c.itemID] and fn(c) then
+			if not pickedSet[c.itemID] and not c.isLevelingRisk and fn(c) then
 				pickedSet[c.itemID] = true
 				picks[#picks + 1] = c
 			end
 		end
 	end
 
-	-- Tier 1: known, non-long-CD, strictly profitable
+	-- Tier 1a: known, non-long-CD, strictly profitable, Moat >= 2 (durable moats first)
+	addFromFilter(function(c)
+		return c.isKnown == true and not c.isLongCD and c.profitPerUnitG ~= nil and c.profitPerUnitG > 0
+			and (c.moatTier or 0) >= 2
+	end)
+	-- Tier 1b: known, non-long-CD, strictly profitable (M0/M1 fallback)
 	addFromFilter(function(c)
 		return c.isKnown == true and not c.isLongCD and c.profitPerUnitG ~= nil and c.profitPerUnitG > 0
 	end)
-	-- Tier 2: any craftable, non-long-CD, strictly profitable (unless knownOnly)
+	-- Tier 2a: any craftable, non-long-CD, strictly profitable, Moat >= 2 (unless knownOnly)
 	if not opts.knownOnly then
+		addFromFilter(function(c)
+			return not c.isLongCD and c.profitPerUnitG ~= nil and c.profitPerUnitG > 0
+				and (c.moatTier or 0) >= 2
+		end)
+		-- Tier 2b: any craftable, non-long-CD, strictly profitable (M0/M1 fallback)
 		addFromFilter(function(c)
 			return not c.isLongCD and c.profitPerUnitG ~= nil and c.profitPerUnitG > 0
 		end)
@@ -2591,7 +2845,9 @@ function M.SeedStarterRecipes(econKey, opts)
 				local conf = H.safeNum(vel.confidence, nil)
 				local estD = H.posNum(vel.estDailySold)
 				if estD and (obsH == nil or obsH >= 1) and (conf == nil or conf > 0) then
-					local rawR = ((estD * 0.15 / 24.0) * (st.settings.upkeepHours or 8)) / y
+					local effTier = c.moatTier
+					local share = (effTier == 0 and 0.06) or (effTier == 1 and 0.10) or 0.15
+					local rawR = ((estD * share / 24.0) * (st.settings.upkeepHours or 8)) / y
 					initTarget = H.clamp(H.ceilClean(rawR) * y, y, 20 * y)
 				end
 			end
@@ -2706,8 +2962,9 @@ function M.QueueRestocks(econKey, opts)
 	end
 	local queue = db.craftOrderQueue
 	local profMap = H.getProfMap(opts)
+	local thisCharOnly = (opts.charScope == "this" or opts.thisCharOnly == true)
 
-	local snap = M.BuildSnapshot(econ, { profMap = profMap, now = opts.now })
+	local snap = M.BuildSnapshot(econ, { profMap = profMap, liveProfMap = opts.liveProfMap, now = opts.now })
 	local targetItemID = H.posInt(opts.itemID)
 
 	local addedCount, updatedCount, unchangedCount, prunedCount = 0, 0, 0, 0
@@ -2788,30 +3045,32 @@ function M.QueueRestocks(econKey, opts)
 		local activeRows = {}
 		for i = 1, #snap.rows do
 			local row = snap.rows[i]
-			if row.rawShortfall == 0 then
-				local entry = H.getItemEntry(st, row.itemID)
-				if entry and entry.forceOnce == true then
-					entry.forceOnce = false
-					clearedForceOnce = true
+			if not thisCharOnly or row.isThisChar == true then
+				if row.rawShortfall == 0 then
+					local entry = H.getItemEntry(st, row.itemID)
+					if entry and entry.forceOnce == true then
+						entry.forceOnce = false
+						clearedForceOnce = true
+					end
 				end
-			end
-			if row.status == M.STATUS.RESTOCK and row.queueQty > 0 then
-				if row.onCooldown then
-					skippedCooldown = skippedCooldown + 1
-				else
-					activeRows[#activeRows + 1] = row
+				if row.status == M.STATUS.RESTOCK and row.queueQty > 0 then
+					if row.onCooldown then
+						skippedCooldown = skippedCooldown + 1
+					else
+						activeRows[#activeRows + 1] = row
+					end
+				elseif row.status == M.STATUS.SKIP_LOSS then
+					skippedLoss = skippedLoss + 1
+				elseif row.status == M.STATUS.BELOW_MIN then
+					skippedGap = skippedGap + 1
+				elseif row.status == M.STATUS.NO_PRICE then
+					skippedNoPrice = skippedNoPrice + 1
 				end
-			elseif row.status == M.STATUS.SKIP_LOSS then
-				skippedLoss = skippedLoss + 1
-			elseif row.status == M.STATUS.BELOW_MIN then
-				skippedGap = skippedGap + 1
-			elseif row.status == M.STATUS.NO_PRICE then
-				skippedNoPrice = skippedNoPrice + 1
 			end
 		end
 
 		-- Prune stale Stock Book entries:
-		-- - unforced source == "stock_book": prune unless still in activeRows
+		-- - unforced source == "stock_book": prune unless still in activeRows (or non-thisChar active restock when scoped to This Character)
 		-- - user-forced source == "stock_book_forced" / q.forced == true: preserve while in book with rawShortfall > 0
 		for i = #queue, 1, -1 do
 			local q = queue[i]
@@ -2834,6 +3093,17 @@ function M.QueueRestocks(econKey, opts)
 						if H.queueEntryMatches(q, ar.spellID, ar.itemID, econ) then
 							keep = true
 							break
+						end
+					end
+					if not keep and thisCharOnly then
+						for j = 1, #snap.rows do
+							local sr = snap.rows[j]
+							if sr.isThisChar ~= true and H.queueEntryMatches(q, sr.spellID, sr.itemID, econ) then
+								if sr.status == M.STATUS.RESTOCK and (sr.queueQty or 0) > 0 and sr.onCooldown ~= true then
+									keep = true
+								end
+								break
+							end
 						end
 					end
 				end

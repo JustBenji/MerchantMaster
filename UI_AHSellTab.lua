@@ -198,6 +198,23 @@ local SELL_STATIC = {
 	shieldBtnStrokeD = { 0.96, 0.64, 0.18, 0.92 },
 	shieldBtnTextL = { 0.44, 0.24, 0.00, 1.0 },
 	shieldBtnTextD = { 1.00, 0.92, 0.74, 1.0 },
+	badgeCff = function(riskKey, isLight, fallbackCff)
+		local BS = ns.BadgeSpec
+		if BS then
+			local desc = BS.GetRisk(riskKey)
+			local pal = BS.GetPalette((desc and desc.tone) or "warn", isLight)
+			if pal and pal.cff then return pal.cff end
+		end
+		return fallbackCff
+	end,
+	badgeTip = function(riskKey)
+		local BS = ns.BadgeSpec
+		if BS then
+			local desc = BS.GetRisk(riskKey)
+			if desc and desc.tip and desc.tip ~= "" then return desc.tip end
+		end
+		return nil
+	end,
 }
 
 local function formatSellTitle(of, item)
@@ -2840,14 +2857,20 @@ local function buildUI()
 				_G.GameTooltip:AddLine("Lowball Shield Active (Click to Match Ask #1)", 1.0, 0.72, 0.22)
 				_G.GameTooltip:AddLine(string.format("Skipped: %du @ %s (%d%% depth)", cur.shieldSkippedQty or 1, fm(cur.shieldRawAsk1 or 0), cur.shieldAsk1DepthPct or 0), 0.92, 0.92, 0.95)
 				_G.GameTooltip:AddLine(string.format("Clean Anchor: %s | Body: %s", fm(cur.shieldAnchorPrice or 0), (cur.shieldBodyPrice or 0) > 0 and fm(cur.shieldBodyPrice) or "n/a"), 0.86, 0.88, 0.92)
+				local bt = SELL_STATIC.badgeTip("BAIT_1")
+				if bt then _G.GameTooltip:AddLine(bt, 1.00, 0.88, 0.45, true) end
 			elseif sk == "shield_spike" and cur and fm then
 				_G.GameTooltip:AddLine("Upward Spike Guard (Click to Match Ask #1)", 1.0, 0.72, 0.22)
 				_G.GameTooltip:AddLine(string.format("Raw Ask: %s vs Body: %s", fm(cur.shieldRawSpikePrice or 0), fm(cur.shieldBodyPrice or 0)), 0.92, 0.92, 0.95)
 				_G.GameTooltip:AddLine(string.format("Capped Anchor: %s (1.5x scarcity cap)", fm(cur.shieldAnchorPrice or 0)), 0.86, 0.88, 0.92)
+				local st = SELL_STATIC.badgeTip("WICK_UP")
+				if st then _G.GameTooltip:AddLine(st, 1.00, 0.88, 0.45, true) end
 			elseif sk == "shield_wall" and cur and fm then
 				_G.GameTooltip:AddLine("Deep Market Drop (Click to Use Body)", 1.0, 0.65, 0.20)
 				_G.GameTooltip:AddLine(string.format("Wall: %du (%d%% depth) @ %s", cur.shieldAsk1Qty or 0, cur.shieldAsk1DepthPct or 0, fm(cur.shieldRawAsk1 or 0)), 0.92, 0.92, 0.95)
 				_G.GameTooltip:AddLine(string.format("Normalized Body: %s", fm(cur.shieldBodyPrice or 0)), 0.86, 0.88, 0.92)
+				local wt = SELL_STATIC.badgeTip("MKT_DROP")
+				if wt then _G.GameTooltip:AddLine(wt, 1.00, 0.88, 0.45, true) end
 			elseif sk == "shield_bypass" and cur and fm then
 				_G.GameTooltip:AddLine("Shield Ignored (Click to Re-enable)", 1.0, 0.72, 0.22)
 				_G.GameTooltip:AddLine(string.format("Using raw Ask #1: %s", fm(cur.shieldRawAsk1 or 0)), 0.92, 0.92, 0.95)
@@ -5186,7 +5209,7 @@ renderPricesList = function(of, sl, cur, isLight)
 				elseif ownAltName then
 					C.setText(pr.c5, warnHex .. "Alt|r")
 				elseif isBaitRow then
-					C.setText(pr.c5, warnHex .. "Bait|r")
+					C.setText(pr.c5, SELL_STATIC.badgeCff("BAIT_1", isLight, warnHex) .. "Bait|r")
 				else
 					C.setText(pr.c5, mutedDash)
 				end
@@ -6152,16 +6175,16 @@ function AHSellTab.Render()
 		srcTxt = palHex("hexGold", isLight and "8a5a00" or "f7d57c") .. "Custom|r"
 	elseif srcKey == "shield_bait" then
 		srcTag = SELL_STATIC.srcTags.shield_bait
-		srcTxt = palHex("hexWarning", isLight and "8a4b00" or "ffb340") .. (widePill and "Bait Skip|r" or "Shield|r")
+		srcTxt = SELL_STATIC.badgeCff("BAIT_1", isLight, palHex("hexWarning", isLight and "8a4b00" or "ffb340")) .. (widePill and "Bait Skip|r" or "Shield|r")
 	elseif srcKey == "shield_spike" then
 		srcTag = SELL_STATIC.srcTags.shield_spike
-		srcTxt = palHex("hexWarning", isLight and "8a4b00" or "ffb340") .. "Spike Cap|r"
+		srcTxt = SELL_STATIC.badgeCff("WICK_UP", isLight, palHex("hexWarning", isLight and "8a4b00" or "ffb340")) .. "Spike Cap|r"
 	elseif srcKey == "shield_wall" then
 		srcTag = SELL_STATIC.srcTags.shield_wall
-		srcTxt = palHex("hexWarning", isLight and "8a4b00" or "ffb340") .. "Mkt Drop|r"
+		srcTxt = SELL_STATIC.badgeCff("MKT_DROP", isLight, palHex("hexWarning", isLight and "8a4b00" or "ffb340")) .. "Mkt Drop|r"
 	elseif srcKey == "shield_bypass" then
 		srcTag = SELL_STATIC.srcTags.shield_bypass
-		srcTxt = palHex("hexWarning", isLight and "8a4b00" or "ffb340") .. "Ask #1|r"
+		srcTxt = SELL_STATIC.badgeCff("BAIT_1", isLight, palHex("hexWarning", isLight and "8a4b00" or "ffb340")) .. "Ask #1|r"
 	elseif srcKey == "live_own" then
 		srcTag = SELL_STATIC.srcTags.live_own
 		srcTxt = palHex("hexPositive", "30d158") .. "Own Top|r"

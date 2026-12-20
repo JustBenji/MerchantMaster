@@ -6027,7 +6027,7 @@ local function readSavedVendorBuyEntry(entry, allowLimited, isKnownVendorReagent
 		return nil
 	end
 	if type(entry) == "table" and type(entry.price) == "number" and entry.price > 0 then
-		if entry.limited and not allowLimited and not isKnownVendorReagent then
+		if entry.limited and not allowLimited then
 			return nil
 		end
 		if expectedBartering ~= nil then
@@ -6049,8 +6049,14 @@ end
 
 local function readGlobalVendorBuyEntry(entry, allowLimited, isKnownVendorReagent, combinedMult, effBarter, expectedRepDisc)
 	if type(entry) == "table" then
-		if entry.limited and not allowLimited and not isKnownVendorReagent then
+		if entry.limited and not allowLimited then
 			return nil
+		end
+		if type(entry.faction) == "string" and entry.faction ~= "" and type(_G.UnitFactionGroup) == "function" then
+			local okF, myFac = pcall(_G.UnitFactionGroup, "player")
+			if okF and readable(myFac) and type(myFac) == "string" and myFac ~= "" and entry.faction ~= myFac then
+				return nil
+			end
 		end
 		if type(entry.basePrice) == "number" and entry.basePrice > 0 then
 			local mult = combinedMult
@@ -6111,6 +6117,13 @@ function ns.CaptureMerchantVendorPrices()
 		if okG and readable(guid) and type(guid) == "string" then
 			local idStr = guid:match("^Creature%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")
 			if idStr then npcID = tonumber(idStr) end
+		end
+	end
+	local playerFaction = nil
+	if type(_G.UnitFactionGroup) == "function" then
+		local okF, pf = pcall(_G.UnitFactionGroup, "player")
+		if okF and readable(pf) and (pf == "Horde" or pf == "Alliance") then
+			playerFaction = pf
 		end
 	end
 
@@ -6185,6 +6198,9 @@ function ns.CaptureMerchantVendorPrices()
 						basePrice = basePrice,
 						limited = false,
 						repEligible = finalRepEligible,
+						faction = playerFaction or (type(prevGlob) == "table" and prevGlob.faction or nil),
+						seasonal = (type(prevGlob) == "table" and prevGlob.seasonal) or nil,
+						repGated = (type(prevGlob) == "table" and prevGlob.repGated) or nil,
 						vendorName = vendorName or (type(prevGlob) == "table" and prevGlob.vendorName or nil),
 						npcID = npcID or (type(prevGlob) == "table" and prevGlob.npcID or nil),
 					}
@@ -6277,22 +6293,29 @@ function ns.GetVendorBuyPrice(itemID, staticCopper, allowLimited, barteringRankO
 	end
 
 	local isKnownVendorReagent = (staticReagent ~= nil)
+	local explicitlyLimited = false
 	local outPrice, outLive = nil, false
 	if db then
 		local charKey = currentVendorCharKey()
 		local charEntry = charKey and db.liveVendorBuy and db.liveVendorBuy[charKey] and db.liveVendorBuy[charKey][itemID]
+		if type(charEntry) == "table" and charEntry.limited == true then
+			explicitlyLimited = true
+		end
 		local charPrice = readSavedVendorBuyEntry(charEntry, allowLimited == true, isKnownVendorReagent, effBarter, expectedRepDisc)
 		if charPrice then
 			outPrice, outLive = charPrice, true
 		else
 			local globEntry = db.liveVendorBuyGlobal and db.liveVendorBuyGlobal[itemID]
+			if type(globEntry) == "table" and globEntry.limited == true then
+				explicitlyLimited = true
+			end
 			local globPrice = readGlobalVendorBuyEntry(globEntry, allowLimited == true, isKnownVendorReagent, combinedMult, effBarter, expectedRepDisc)
 			if globPrice then
 				outPrice, outLive = globPrice, true
 			end
 		end
 	end
-	if not outPrice then
+	if not outPrice and (allowLimited == true or not explicitlyLimited) then
 		local fallback = staticCopper
 		if fallback == nil then
 			fallback = staticReagent
@@ -9429,13 +9452,26 @@ do
 		demandScore = -1,
 	}
 
-	function ns.EvaluateMarketDemand(listed, dailySold, sellable)
+	function ns.EvaluateMarketDemand(listed, dailySold, sellable, itemID)
 		if sellable == false then
 			return DEMAND_BOP
 		end
 
 		listed = demandNumber(listed)
 		dailySold = demandNumber(dailySold)
+
+		local elasticOpenCraft = false
+		local craftMoatTier = nil
+		if itemID ~= nil and type(itemID) == "number" and itemID > 0
+			and ns.CraftDefense and type(ns.CraftDefense.GetItemMoatTier) == "function" then
+			local mt = ns.CraftDefense.GetItemMoatTier(itemID)
+			if mt ~= nil then
+				craftMoatTier = mt
+				if mt <= 1 then
+					elasticOpenCraft = true
+				end
+			end
+		end
 
 		local hasSales = (dailySold ~= nil and dailySold > 0)
 		local hasListed = (listed ~= nil)
@@ -9444,19 +9480,45 @@ do
 		if hasListed then
 			listedSort = listed
 			if listed == 0 then
-				listedYesNo = hasSales and "|cffffffffUNLISTED (0) *|r" or "|cffffffffUNLISTED (0)|r"
+				if elasticOpenCraft then
+					listedYesNo = "|cffffaa44UNLISTED (0)|r"
+				else
+					listedYesNo = hasSales and "|cffffffffUNLISTED (0) *|r" or "|cffffffffUNLISTED (0)|r"
+				end
 			elseif listed == 1 and hasSales and dailySold >= 0.25 then
-				listedYesNo = "|cffffb833Yes (1) *|r"
+				listedYesNo = elasticOpenCraft and "|cffffaa44Yes (1)|r" or "|cffffb833Yes (1) *|r"
 			else
 				listedYesNo = "|cff66ee66Yes (" .. tostring(listed) .. ")|r"
 			end
 		else
 			listedSort = nil
-			listedYesNo = "|cff777777—|r"
+			listedYesNo = "|cff777777--|r"
 		end
 
 		-- 1. Empty-Market Monopoly (0 listed on AH while buyers purchase daily!)
+		-- Downgraded to thin_elastic for open M0/M1 crafted items (rivals can print).
 		if hasListed and listed == 0 and hasSales then
+			if elasticOpenCraft then
+				return {
+					sellable = true,
+					isListed = false,
+					isUnlisted = true,
+					listedYesNo = listedYesNo,
+					listedSort = 0,
+					salesRatio = 999,
+					daysOfSupply = 0,
+					tierKey = "thin_elastic",
+					isHot = false,
+					isMonopoly = false,
+					isFragileElastic = true,
+					moatTier = craftMoatTier,
+					heatBadge = "|cffffaa44Thin (Open Craft)|r",
+					heatShort = "|cffffaa44Open (0)|r",
+					ratioText = "|cffffaa44UNLISTED (0)|r",
+					stateLabel = "|cffffaa44Thin Stock -- Open Craft (Rivals Can Print)|r",
+					demandScore = 4500 + dailySold,
+				}
+			end
 			return {
 				sellable = true,
 				isListed = false,
@@ -9468,17 +9530,39 @@ do
 				tierKey = "monopoly",
 				isHot = true,
 				isMonopoly = true,
+				moatTier = craftMoatTier,
 				heatBadge = "|cffffffffUNLISTED *|r",
 				heatShort = "|cffffffffUNLISTED|r",
 				ratioText = "|cffffffffUNLISTED (0)|r",
-				stateLabel = "|cffffffffUNLISTED — Empty AH (Set Market Price!)|r",
+				stateLabel = "|cffffffffUNLISTED -- Empty AH (Set Market Price!)|r",
 				demandScore = 10000 + dailySold,
 			}
 		end
 
 		-- 2. Sole-Seller Monopoly (only 1 unit listed on AH with active daily sales!)
+		-- Downgraded to thin_elastic for open M0/M1 crafted items (rivals can print).
 		if hasListed and listed == 1 and hasSales and dailySold >= 0.25 then
 			local ratio = dailySold / 1
+			if elasticOpenCraft then
+				return {
+					sellable = true,
+					isListed = true,
+					listedYesNo = listedYesNo,
+					listedSort = 1,
+					salesRatio = ratio,
+					daysOfSupply = 1 / dailySold,
+					tierKey = "thin_elastic",
+					isHot = false,
+					isMonopoly = false,
+					isFragileElastic = true,
+					moatTier = craftMoatTier,
+					heatBadge = "|cffffaa44Thin (Open Craft)|r",
+					heatShort = "|cffffaa44Open (1)|r",
+					ratioText = string.format("|cffffaa44%.2fx|r", ratio),
+					stateLabel = string.format("|cffffaa44Thin Stock -- Open Craft (%.2fx/day, Rivals Can Print)|r", ratio),
+					demandScore = 4500 + ratio,
+				}
+			end
 			return {
 				sellable = true,
 				isListed = true,
@@ -9489,10 +9573,11 @@ do
 				tierKey = "monopoly",
 				isHot = true,
 				isMonopoly = true,
+				moatTier = craftMoatTier,
 				heatBadge = "|cffffb833* Monopoly (1)|r",
 				heatShort = "|cffffb833* Sole (1)|r",
 				ratioText = string.format("|cffffb833%.2fx|r", ratio),
-				stateLabel = string.format("|cffffb833Monopoly — Only 1 Listed (%.2fx/day)|r", ratio),
+				stateLabel = string.format("|cffffb833Monopoly -- Only 1 Listed (%.2fx/day)|r", ratio),
 				demandScore = 9000 + ratio,
 			}
 		end

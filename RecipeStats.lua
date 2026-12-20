@@ -238,8 +238,65 @@ local function coverageStart(first, char, econ, store)
     return start
 end
 
+local function resolveLegacy(context)
+    local opts = tableValue(context) or defaultContext
+    local vc = ns.SuperListModel and ns.SuperListModel.VendorCrafter
+    if vc and type(vc.ResolveLegacy) == "function" then
+        return vc.ResolveLegacy(opts)
+    end
+    local livePerks = ns.MP and type(ns.MP.DetectLegacyPerks) == "function" and ns.MP.DetectLegacyPerks() or nil
+    local liveMC = 0
+    if type(livePerks) == "table" and number(livePerks.masterChef) then
+        liveMC = livePerks.masterChef
+    end
+    liveMC = math.max(0, math.min(5, math.floor(liveMC)))
+    local liveBarter = 0
+    if type(livePerks) == "table" and number(livePerks.bartering) and (livePerks.detected == true or livePerks.bartering > 0) then
+        liveBarter = livePerks.bartering
+    elseif type(ns.GetBarteringRank) == "function" then
+        local b = ns.GetBarteringRank()
+        if number(b) then liveBarter = b end
+    elseif type(livePerks) == "table" and number(livePerks.bartering) then
+        liveBarter = livePerks.bartering
+    end
+    liveBarter = math.max(0, math.min(2, math.floor(liveBarter)))
+    local mcMode = readable(opts.masterChefMode) and opts.masterChefMode or nil
+    local mcAuto = (mcMode == nil or mcMode == "auto")
+    local mc = liveMC
+    if not mcAuto then
+        local n = tonumber(mcMode)
+        if number(n) then mc = n else mcAuto = true end
+    end
+    mc = math.max(0, math.min(5, math.floor(mc)))
+    local bMode = readable(opts.barteringMode) and opts.barteringMode or nil
+    local bAuto = (bMode == nil or bMode == "auto")
+    local b = liveBarter
+    if not bAuto then
+        local n = tonumber(bMode)
+        if number(n) then b = n else bAuto = true end
+    end
+    b = math.max(0, math.min(2, math.floor(b)))
+    local honored = (opts.honoredDiscount == true)
+    return {
+        masterChef = mc, liveMasterChef = liveMC, masterChefAuto = mcAuto,
+        bartering = b, liveBartering = liveBarter, barteringAuto = bAuto,
+        honored = honored,
+        vendorMult = (1 - 0.05 * b) * (honored and 0.90 or 1.0),
+        cookingProcChance = 0.10 * mc,
+    }
+end
+Stats.ResolveLegacy = resolveLegacy
+
+local function effectiveBarterOverride(legacy)
+    if not legacy then return nil end
+    if not legacy.barteringAuto then return legacy.bartering end
+    if legacy.bartering and legacy.bartering > 0 then return legacy.bartering end
+    return nil
+end
+
 local signatureFields={"ownedCounts", "ownedCountsByID", "profMap", "repState", "trainerCosts", "favorCopper",
-    "applyAHCut", "subCraftMode", "subCraftOverrides", "outlierPrices", "priceBank", "revision", "sourceKey", "dataset", "craftableAllChars"}
+    "applyAHCut", "subCraftMode", "subCraftOverrides", "outlierPrices", "priceBank", "revision", "sourceKey", "dataset", "craftableAllChars",
+    "masterChefMode", "barteringMode"}
 local function effectiveLedgerVersion(store)
     if not store then return nil end
     if store.ahSalesVersion~=nil and (store._trackedAccountingVersion==nil or store.accountingVersion==store._trackedAccountingVersion) then
@@ -266,6 +323,10 @@ local function getState(context)
     local db=store and store.db
     local covered=coverage and coverage<=now-7*86400
     local readOnly=store and store.readOnly
+    local legacy=resolveLegacy(context)
+    local effMC=legacy.masterChef
+    local effBarter=legacy.bartering
+    local barterOv=effectiveBarterOverride(legacy)
     local state=caches[context]
     if state then
         local sig=state.signature
@@ -273,7 +334,8 @@ local function getState(context)
             and rawequal(sig.price,price) and rawequal(sig.analytics,analytics)
             and rawequal(sig.version,version) and rawequal(sig.db,db)
             and rawequal(sig.coverage,coverage) and rawequal(sig.covered,covered)
-            and rawequal(sig.readOnly,readOnly) and rawequal(sig.saleDisabled,saleDisabled)) then
+            and rawequal(sig.readOnly,readOnly) and rawequal(sig.saleDisabled,saleDisabled)
+            and rawequal(sig.effMC,effMC) and rawequal(sig.effBarter,effBarter) and rawequal(sig.barterOv,barterOv)) then
             state=nil
         else
             for i=1,#signatureFields do
@@ -288,12 +350,14 @@ local function getState(context)
         local signature={char=char,econ=econ,day=day,price=price,
             analytics=analytics,version=version,db=db,
             coverage=coverage,covered=covered,
-            readOnly=readOnly,saleDisabled=saleDisabled}
+            readOnly=readOnly,saleDisabled=saleDisabled,
+            effMC=effMC,effBarter=effBarter,barterOv=barterOv}
         for i=1,#signatureFields do
             local k=signatureFields[i]
             local v=context[k]; if readable(v) then signature[k]=v end
         end
-        state={signature=signature,rows={},favorRows={},metaRows={},favorMetaRows={},char=char,econ=econ}; caches[context]=state
+        state={signature=signature,rows={},favorRows={},metaRows={},favorMetaRows={},char=char,econ=econ,
+            legacy=legacy,effMasterChef=effMC,effBartering=effBarter,barterOverride=barterOv}; caches[context]=state
     end
     state.now=now
     return state
@@ -470,6 +534,56 @@ end
 
 local function evaluate(recipe, context, state)
     local row=ns.BuildRecipeRow(recipe,context)
+    local effMC=state.effMasterChef or 0
+    local barterOv=state.barterOverride
+    local isCooking=(recipe.prof=="cooking")
+    local baseMade=(number(recipe.numMade) and recipe.numMade>0) and recipe.numMade or 1
+    local mcMult=(isCooking and effMC>0) and (1+0.10*effMC) or 1
+    local effMade=baseMade*mcMult
+    if (mcMult>1 or barterOv~=nil) and ns.ComputeSmartCraftCost then
+        local reagents=(ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(recipe)) or recipe.reagents
+        local profMap=context.profMap or (ns.GetPlayerProfessions and ns.GetPlayerProfessions()) or nil
+        local craftCost,breakdown,craftSrc=ns.ComputeSmartCraftCost(reagents,effMade,recipe.outputItemID,{
+            parentProf=recipe.prof,
+            profMap=profMap,
+            subCraftMode=context.subCraftMode or "smart",
+            subCraftOverrides=context.subCraftOverrides,
+            craftableAllChars=context.craftableAllChars,
+            knownRecipesOnly=context.knownRecipesOnly,
+            unlockFilter=context.unlockFilter,
+            barteringRank=barterOv,
+            masterChefRank=isCooking and effMC or nil,
+        })
+        row.craftCost=craftCost
+        row.craftBreakdown=breakdown
+        row.craftSource=craftSrc
+        if ns.ResolveOutputSaleValuation then
+            local applyAHCut=(context.applyAHCut~=false)
+            local val=ns.ResolveOutputSaleValuation(
+                recipe.outputItemID,
+                row.listed,
+                row.sellable,
+                craftCost,
+                applyAHCut,
+                context.outlierPrices
+            )
+            row.unitAH=val.unitAH
+            row.ahValue=val.ahValue
+            row.ahSource=val.ahSource
+            row.isUnlisted=val.isUnlisted
+            row.isCustomPrice=val.isCustomPrice
+            row.usedVendorFloor=val.usedVendorFloor
+            row.lastKnownPrice=val.lastKnownPrice
+            row.lastKnownSource=val.lastKnownSource
+            row.vendorSell=val.vendorSell
+            row.profit=val.profit
+            row.marginPct=val.marginPct
+        end
+    end
+    row.expectedYield=effMade
+    row.masterChefMult=mcMult
+    row.masterChefRank=isCooking and effMC or 0
+    row.barteringRank=state.effBartering or 0
     indexReagents(recipe)
     local entry=byRecipe[recipe]
     row.key=entry and entry.key or (baseKey(recipe) .. ":1")
@@ -804,9 +918,10 @@ local function quickLookState(context, nowOverride)
     local slotCount = window == "24h" and 24 or 7
     local startDay = math.floor(now / 86400) - 6
     local startSlot = window == "24h" and (math.floor(now / 3600) - 23) or startDay
+    local legacy = resolveLegacy(context)
     return { context = context, now = now, window = window, slotCount = slotCount, startSlot = startSlot, startDay = startDay,
         economy = economy, quotes = {}, profMap = context.profMap or (ns.GetPlayerProfessions and ns.GetPlayerProfessions()),
-        subCraftMode = context.subCraftMode or "smart" }
+        subCraftMode = context.subCraftMode or "smart", legacy = legacy, barterOverride = effectiveBarterOverride(legacy) }
 end
 
 local function quickLookQty(value)
@@ -852,7 +967,7 @@ local function acquisitionQuote(itemID, state)
     local staticV = ns.VENDOR_REAGENTS and ns.VENDOR_REAGENTS[itemID] or nil
     local vendor
     if type(ns.GetVendorBuyPrice) == "function" then
-        vendor = nonnegative(ns.GetVendorBuyPrice(itemID, staticV, false))
+        vendor = nonnegative(ns.GetVendorBuyPrice(itemID, staticV, false, state.barterOverride))
     elseif staticV ~= nil then
         vendor = nonnegative(staticV)
     end
@@ -910,6 +1025,9 @@ local function acquisitionSpan(itemID, state, recipe, visited, depth, parentProf
 
     local values, selected = {}, {}
     local made = math.max(1, tonumber(recipe.numMade) or 1)
+    if recipe.prof == "cooking" and state.legacy and state.legacy.masterChef > 0 then
+        made = made * (1 + 0.10 * state.legacy.masterChef)
+    end
     local sameProf, playerCanCraft = ns.GetRecipeCraftEligibility(recipe, state.profMap, parentProf, nil, state.context.craftableAllChars == true)
     local craftOpt = { recipe = recipe, sameProf = sameProf, playerCanCraft = playerCanCraft }
     local overrides = state.context.subCraftOverrides
@@ -1796,6 +1914,8 @@ function Stats.BuildQuickLook(row, context, nowOverride)
 
     local costs, profits = {}, {}
     local made = math.max(1, number(row.numMade or recipe.numMade) or 1)
+    local mcMult = (recipe.prof == "cooking" and state.legacy and state.legacy.masterChef > 0) and (1 + 0.10 * state.legacy.masterChef) or 1
+    local effMade = made * mcMult
     local applyCut = resolveApplyAHCut(state.context)
     local cutRate = applyCut and resolveAHCutRate(state.economy) or 0
     for slot = 1, slotCount do
@@ -1808,7 +1928,7 @@ function Stats.BuildQuickLook(row, context, nowOverride)
         costs[slot] = total
         if not skipOutputMarket and total and output.values[slot] then
             local sale = output.values[slot]
-            local netRevenue = applyCut and math.floor(sale * made * (1 - cutRate) + 0.5) or (sale * made)
+            local netRevenue = applyCut and math.floor(sale * effMade * (1 - cutRate) + 0.5) or (sale * effMade)
             profits[slot] = netRevenue - total
         end
     end
@@ -1827,7 +1947,7 @@ function Stats.BuildQuickLook(row, context, nowOverride)
     local scrollLiveListed = canTradeScroll and (nonnegative(getCanonicalListed(scrollID, state.economy))
         or scrollLiveQty or (scrollScan and scrollScan.qty) or scrollListed.last) or nil
     local scrollCost = vendorPrice or scroll.last or (canTradeScroll and nonnegative(ability.recipeAHPrice)) or nil
-    local batchCraftCost = resolveBatchCraftCost(row, made)
+    local batchCraftCost = resolveBatchCraftCost(row, effMade)
     local liveSellPrice = nonnegative(row.unitAH) or nonnegative(row.ahPrice) or nonnegative(row.targetPrice)
     if not skipOutputMarket and liveSellPrice == nil and outputID and outputID > 0 and row.sellable ~= false then
         local outPrice, _, _, outAbsent = getCanonicalPrice(outputID, state.economy)
@@ -1838,9 +1958,9 @@ function Stats.BuildQuickLook(row, context, nowOverride)
     local profit = number(row.profit)
     local batchProfit
     if profit ~= nil then
-        batchProfit = profit * made
+        batchProfit = (mcMult > 1) and math.floor(profit * effMade + 0.5) or (profit * made)
     elseif not skipOutputMarket and liveSellPrice ~= nil and batchCraftCost ~= nil and row.sellable ~= false then
-        local netSale = applyCut and math.floor(liveSellPrice * made * (1 - cutRate) + 0.5) or (liveSellPrice * made)
+        local netSale = applyCut and math.floor(liveSellPrice * effMade * (1 - cutRate) + 0.5) or (liveSellPrice * effMade)
         batchProfit = netSale - batchCraftCost
     end
     local breakEvenProfit = batchProfit
