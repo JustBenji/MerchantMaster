@@ -176,11 +176,6 @@ local SELL_STATIC = {
 			fillL = { 0.99, 0.93, 0.80, 0.98 }, fillD = { 0.28, 0.16, 0.04, 0.94 },
 			strokeL = { 0.72, 0.44, 0.04, 0.86 }, strokeD = { 0.96, 0.64, 0.18, 0.90 },
 		},
-		shield_spike = {
-			tip = "Spike Guard capped an outlier ask against normalized market body. Click to match Ask #1 instead.",
-			fillL = { 0.99, 0.93, 0.80, 0.98 }, fillD = { 0.28, 0.16, 0.04, 0.94 },
-			strokeL = { 0.72, 0.44, 0.04, 0.86 }, strokeD = { 0.96, 0.64, 0.18, 0.90 },
-		},
 		shield_wall = {
 			tip = "Deep lowball wall detected well below normalized market body. Click to jump to Body price.",
 			fillL = { 0.99, 0.91, 0.78, 0.98 }, fillD = { 0.28, 0.13, 0.04, 0.94 },
@@ -1926,10 +1921,8 @@ AHSellTab._h = {
 		local hasPriority = (sl ~= nil and (sl.warningConfirm ~= nil or sl.pendingPost ~= nil))
 		local shState = (not hasPriority and cur ~= nil) and cur.shieldState or nil
 		local isShieldBanner = (shState == "lowball_wick" or shState == "lowball_wick_solo"
-			or shState == "upward_spike" or shState == "sandwich_clamped"
 			or shState == "deep_lowball_wall" or shState == "self_lowball"
-			or shState == "deep_spike_warn" or shState == "thin_spread_info"
-			or shState == "bid_only")
+			or shState == "thin_spread_info" or shState == "bid_only")
 		local shBypass = (cur ~= nil and cur.shieldBypassed == true)
 		local shSerial = (cur ~= nil and cur.shieldScanSerial) or 0
 		local wide = (AHSellTab._isWideTopBar ~= false)
@@ -1982,16 +1975,6 @@ AHSellTab._h = {
 					cur.shieldAsk1Qty or 1, fm(cur.shieldRawAsk1), fm(cur.shieldBodyPrice), fm(cur.shieldBodyPrice))
 				btnAction = "bypass"
 				btnLabel = "Match Ask #1"
-			elseif shState == "upward_spike" then
-				effNotice = string.format("Spike capped: %du @ %s vs %s body -> anchored to %s.",
-					cur.shieldAsk1Qty or 1, fm(cur.shieldRawSpikePrice), fm(cur.shieldBodyPrice), fm(cur.shieldAnchorPrice))
-				btnAction = "bypass"
-				btnLabel = "Match Ask #1"
-			elseif shState == "sandwich_clamped" then
-				effNotice = string.format("Bait (%s) & spike (%s) skipped -> anchored to %s.",
-					fm(cur.shieldRawAsk1), fm(cur.shieldRawSpikePrice), fm(cur.shieldAnchorPrice))
-				btnAction = "bypass"
-				btnLabel = "Match Ask #1"
 			elseif shState == "deep_lowball_wall" then
 				effNotice = string.format("Deep wall: %du (%d%% depth) @ %s vs %s body. Check loss.",
 					cur.shieldAsk1Qty or 0, cur.shieldAsk1DepthPct or 0, fm(cur.shieldRawAsk1), fm(cur.shieldBodyPrice))
@@ -2003,8 +1986,6 @@ AHSellTab._h = {
 				effNotice = string.format("Own 1u lowball skipped -> anchored to rival (%s).", fm(cur.shieldAnchorPrice))
 				btnAction = "bypass"
 				btnLabel = "Match Own"
-			elseif shState == "deep_spike_warn" then
-				effNotice = string.format("Market +200%% vs body (%s) - high relist risk.", fm(cur.shieldBodyPrice))
 			elseif shState == "thin_spread_info" then
 				effNotice = string.format("Wide spread: %s vs %s (no history).", fm(cur.shieldRawAsk1), fm(cur.shieldAsk2Price))
 			elseif shState == "bid_only" then
@@ -2813,7 +2794,7 @@ local function buildUI()
 			{ layer = "BACKGROUND", sub = 0, cornerSize = 6, noSpecular = true })
 		priceSrcPill:SetScript("OnClick", function(self)
 			local sk = self._srcKey
-			if sk ~= "custom" and sk ~= "shield_bait" and sk ~= "shield_spike"
+			if sk ~= "custom" and sk ~= "shield_bait"
 				and sk ~= "shield_wall" and sk ~= "shield_bypass" then
 				return
 			end
@@ -2827,7 +2808,7 @@ local function buildUI()
 			local okCall = false
 			if sk == "custom" and of.SetSellItemPrice then
 				okCall = pcall(of.SetSellItemPrice, sl.activeIndex, nil, nil)
-			elseif (sk == "shield_bait" or sk == "shield_spike") and of.SetSellShieldBypass then
+			elseif sk == "shield_bait" and of.SetSellShieldBypass then
 				okCall = pcall(of.SetSellShieldBypass, sl.activeIndex, true)
 			elseif sk == "shield_bypass" and of.SetSellShieldBypass then
 				okCall = pcall(of.SetSellShieldBypass, sl.activeIndex, false)
@@ -2841,7 +2822,7 @@ local function buildUI()
 		end)
 		priceSrcPill:SetScript("OnEnter", function(self)
 			local sk = self._srcKey
-			local isInteractive = (sk == "custom" or sk == "shield_bait" or sk == "shield_spike"
+			local isInteractive = (sk == "custom" or sk == "shield_bait"
 				or sk == "shield_wall" or sk == "shield_bypass")
 			if isInteractive and self.plate and self.plate.SetStroke then
 				self.plate:SetStroke(1.00, 0.84, 0.36, 0.98)
@@ -2859,12 +2840,6 @@ local function buildUI()
 				_G.GameTooltip:AddLine(string.format("Clean Anchor: %s | Body: %s", fm(cur.shieldAnchorPrice or 0), (cur.shieldBodyPrice or 0) > 0 and fm(cur.shieldBodyPrice) or "n/a"), 0.86, 0.88, 0.92)
 				local bt = SELL_STATIC.badgeTip("BAIT_1")
 				if bt then _G.GameTooltip:AddLine(bt, 1.00, 0.88, 0.45, true) end
-			elseif sk == "shield_spike" and cur and fm then
-				_G.GameTooltip:AddLine("Upward Spike Guard (Click to Match Ask #1)", 1.0, 0.72, 0.22)
-				_G.GameTooltip:AddLine(string.format("Raw Ask: %s vs Body: %s", fm(cur.shieldRawSpikePrice or 0), fm(cur.shieldBodyPrice or 0)), 0.92, 0.92, 0.95)
-				_G.GameTooltip:AddLine(string.format("Capped Anchor: %s (1.5x scarcity cap)", fm(cur.shieldAnchorPrice or 0)), 0.86, 0.88, 0.92)
-				local st = SELL_STATIC.badgeTip("WICK_UP")
-				if st then _G.GameTooltip:AddLine(st, 1.00, 0.88, 0.45, true) end
 			elseif sk == "shield_wall" and cur and fm then
 				_G.GameTooltip:AddLine("Deep Market Drop (Click to Use Body)", 1.0, 0.65, 0.20)
 				_G.GameTooltip:AddLine(string.format("Wall: %du (%d%% depth) @ %s", cur.shieldAsk1Qty or 0, cur.shieldAsk1DepthPct or 0, fm(cur.shieldRawAsk1 or 0)), 0.92, 0.92, 0.95)
@@ -2884,7 +2859,7 @@ local function buildUI()
 		end)
 		priceSrcPill:SetScript("OnLeave", function(self)
 			local sk = self._srcKey
-			local isInteractive = (sk == "custom" or sk == "shield_bait" or sk == "shield_spike"
+			local isInteractive = (sk == "custom" or sk == "shield_bait"
 				or sk == "shield_wall" or sk == "shield_bypass")
 			if isInteractive and self.plate and self.plate.SetStroke and self._baseStroke then
 				local s = self._baseStroke
@@ -5096,9 +5071,6 @@ renderPricesList = function(of, sl, cur, isLight)
 					isBaitRow = (rowIdx < cur.shieldAnchorRowIdx)
 				elseif shSt == "lowball_wick_solo" then
 					isBaitRow = true
-				elseif shSt == "sandwich_clamped" then
-					local rawSpk = tonumber(cur.shieldRawSpikePrice) or 0
-					isBaitRow = (rawSpk > 0 and rec.price < rawSpk)
 				end
 			end
 			local dirty = pr._pInit ~= true
@@ -6176,9 +6148,6 @@ function AHSellTab.Render()
 	elseif srcKey == "shield_bait" then
 		srcTag = SELL_STATIC.srcTags.shield_bait
 		srcTxt = SELL_STATIC.badgeCff("BAIT_1", isLight, palHex("hexWarning", isLight and "8a4b00" or "ffb340")) .. (widePill and "Bait Skip|r" or "Shield|r")
-	elseif srcKey == "shield_spike" then
-		srcTag = SELL_STATIC.srcTags.shield_spike
-		srcTxt = SELL_STATIC.badgeCff("WICK_UP", isLight, palHex("hexWarning", isLight and "8a4b00" or "ffb340")) .. "Spike Cap|r"
 	elseif srcKey == "shield_wall" then
 		srcTag = SELL_STATIC.srcTags.shield_wall
 		srcTxt = SELL_STATIC.badgeCff("MKT_DROP", isLight, palHex("hexWarning", isLight and "8a4b00" or "ffb340")) .. "Mkt Drop|r"

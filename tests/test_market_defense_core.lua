@@ -624,35 +624,53 @@ runTest("EvaluateSellListings: T6-T11 deep wall, solo bait, upward spike, sandwi
 		"T7 solo lowball anchors synthetically to body")
 	check(o.cleanMarketPrice == 0, "T7 solo lowball does NOT poison ahPrices")
 
-	-- T8: Solo 1u upward spike (1u @ 99g vs 5g body -> capped at 1.50x body = 7g50s)
+	-- T8: Solo 1u upward spike (1u @ 99g vs 5g body -> NEVER cap Sell anchor; still flag isThinHighOutlier for ahPrices)
 	local t8 = { { price = 990000, quantity = 1, owners = { "Troll" }, totalNumberOfOwners = 1 } }
 	o = MD.EvaluateSellListings(t8, { isComm = true, totalReportedQty = 1, bodyPrice = 50000 })
-	check(o.state == "upward_spike" and o.anchorPrice == 75000 and o.anchorIsSynthetic == true,
-		"T8 upward spike capped at 1.50x body (75000c)")
-	check(o.rawSpikePrice == 990000 and o.cleanMarketPrice == 0, "T8 preserves rawSpikePrice and cleanMarketPrice=0")
+	check(o.state == "none" and o.anchorPrice == 990000 and o.anchorIsSynthetic == false,
+		"T8 upward spike keeps live 99g Sell anchor without capping (got " .. tostring(o.state) .. "/" .. tostring(o.anchorPrice) .. ")")
+	check(o.isThinHighOutlier == true and o.rawSpikePrice == 990000 and o.cleanMarketPrice == 0,
+		"T8 flags isThinHighOutlier, preserves rawSpikePrice, and keeps cleanMarketPrice=0")
 
-	-- T8b: Upward spike cap respects safeExitCap (tighter) and costBE (floor when spike >= costBE)
-	o = MD.EvaluateSellListings(t8, { isComm = false, bodyPrice = 50000, safeExitCap = 60000 })
-	check(o.state == "upward_spike" and o.anchorPrice == 60000, "T8b safeExitCap tightens spike cap to 60000c")
-	o = MD.EvaluateSellListings(t8, { isComm = false, bodyPrice = 50000, costBE = 90000 })
-	check(o.state == "upward_spike" and o.anchorPrice == 90000, "T8c costBE raises synthetic spike cap to BE 90000c")
+	-- T8b: Iridescent Pearl screenshot regression (deep real market vs 9s 16c body -> never spike or thin outlier)
+	local tPearl = {
+		{ price = 3536, quantity = 1,  numOwnerItems = 0,  containsOwnerItem = false, totalNumberOfOwners = 1 },
+		{ price = 3539, quantity = 1,  numOwnerItems = 0,  containsOwnerItem = false, totalNumberOfOwners = 1 },
+		{ price = 3540, quantity = 9,  numOwnerItems = 0,  containsOwnerItem = false, totalNumberOfOwners = 2 },
+		{ price = 3548, quantity = 59, numOwnerItems = 32, containsOwnerItem = true,  totalNumberOfOwners = 10 },
+		{ price = 3549, quantity = 19, numOwnerItems = 5,  containsOwnerItem = true,  totalNumberOfOwners = 5 },
+	}
+	o = MD.EvaluateSellListings(tPearl, { isComm = true, totalReportedQty = 89, bodyPrice = 916 })
+	check(o.state == "none" and o.anchorPrice == 3536 and o.anchorIsSynthetic == false
+		and o.isThinHighOutlier == false and o.cleanMarketPrice == 3536,
+		"T8b Iridescent Pearl deep market stays none, anchor=3536, cleanMarketPrice=3536")
 
-	-- Deep market reset (50u @ 20g from 5 sellers vs 5g body -> deep_spike_warn, NOT capped)
+	-- T8c: 1u spike + 50u bank-storage wall (1u@99g + 50u@999g vs 5g body -> still thin outlier, never capped)
+	local tSpikeWall = {
+		{ price = 990000,  quantity = 1,  owners = { "Troll" },  totalNumberOfOwners = 1 },
+		{ price = 9990000, quantity = 50, owners = { "Banker" }, totalNumberOfOwners = 1 },
+	}
+	o = MD.EvaluateSellListings(tSpikeWall, { isComm = true, totalReportedQty = 51, bodyPrice = 50000 })
+	check(o.state == "none" and o.anchorPrice == 990000 and o.isThinHighOutlier == true and o.cleanMarketPrice == 0,
+		"T8c 1u spike ahead of 50u storage wall keeps anchor=990000, flags isThinHighOutlier, cleanMarketPrice=0")
+
+	-- Deep market reset (50u @ 20g from 5 sellers vs 5g body -> none, NOT capped, NOT thin outlier)
 	local t8Deep = { { price = 200000, quantity = 50, totalNumberOfOwners = 5 } }
 	o = MD.EvaluateSellListings(t8Deep, { isComm = true, totalReportedQty = 50, bodyPrice = 50000 })
-	check(o.state == "deep_spike_warn" and o.anchorPrice == 200000 and o.anchorIsSynthetic == false,
-		"Deep market reset warns without capping")
+	check(o.state == "none" and o.anchorPrice == 200000 and o.anchorIsSynthetic == false
+		and o.isThinHighOutlier == false and o.cleanMarketPrice == 200000,
+		"Deep market reset keeps live anchor=200000 without capping or outlier flag")
 
-	-- T9: Sandwich attack (1u @ 1g + 1u @ 99g vs 5g body -> skips 1g AND caps 99g to 7g50s)
+	-- T9: Sandwich attack (1u @ 1g + 1u @ 99g vs 5g body -> skips 1g lowball bait, keeps live 99g anchor, flags isThinHighOutlier)
 	local t9 = {
 		{ price = 10000,  quantity = 1, owners = { "Attacker" }, totalNumberOfOwners = 1 },
 		{ price = 990000, quantity = 1, owners = { "Attacker" }, totalNumberOfOwners = 1 },
 	}
 	o = MD.EvaluateSellListings(t9, { isComm = true, totalReportedQty = 2, bodyPrice = 50000 })
-	check(o.state == "sandwich_clamped" and o.anchorPrice == 75000 and o.anchorIsSynthetic == true,
-		"T9 sandwich attack clamped to 7g50s")
-	check(o.skippedTiers == 1 and o.rawSpikePrice == 990000 and o.cleanMarketPrice == 0,
-		"T9 records skippedTiers=1, rawSpikePrice=990000, cleanMarketPrice=0")
+	check(o.state == "lowball_wick" and o.anchorPrice == 990000 and o.anchorIsSynthetic == false and o.anchorRowIdx == 2,
+		"T9 sandwich skips 1g bait to live 99g anchorRowIdx=2 (got " .. tostring(o.state) .. "/" .. tostring(o.anchorPrice) .. ")")
+	check(o.skippedTiers == 1 and o.isThinHighOutlier == true and o.rawSpikePrice == 990000 and o.cleanMarketPrice == 0,
+		"T9 records skippedTiers=1, isThinHighOutlier=true, rawSpikePrice=990000, cleanMarketPrice=0")
 
 	-- T10(a): 2-listing ambiguity with body confirming Ask #1 (1u @ 1g, 1u @ 10g, body 1g20s)
 	local t10 = {

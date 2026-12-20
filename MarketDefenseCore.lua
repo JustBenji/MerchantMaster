@@ -75,8 +75,6 @@ local SHIELD_CFG = {
 	MAX_BAIT_WALK_TIERS     = 3,
 	MAX_BAIT_SELLERS        = 2,
 	SPIKE_BODY_MULT         = 2.00,
-	SPIKE_DEEP_WARN_MULT    = 3.00,
-	SPIKE_CAP_BODY_MULT     = 1.50,
 	TWO_LISTING_CLUSTER_PCT = 1.35,
 	COMM_NO_BODY_ASK2_MINQ  = 3,
 	MAX_COMP_TIERS          = 64,
@@ -963,24 +961,43 @@ local function resetShieldOut(bodyP)
 	o.totalCompSellers  = 0
 	o.bodyPrice         = bodyP
 	o.rawSpikePrice     = 0
+	o.isThinHighOutlier = false
 	o.firstBidOnlyPrice = 0
 	o.ownTopPrice       = 0
 	return o
 end
 
--- Helper: cluster quantity at/near COMP_P[startIdx] within TWO_LISTING_CLUSTER_PCT
-local function clusterQtyNear(compP, compQ, startIdx, compTierCount)
+-- Helper: cluster quantity and deduplicated seller count at/near compP[startIdx] within TWO_LISTING_CLUSTER_PCT
+local function clusterDepthNear(compP, compQ, compS, compRow, listings, startIdx, compTierCount)
 	local pBase = compP[startIdx]
 	local cap = pBase * SHIELD_CFG.TWO_LISTING_CLUSTER_PCT
-	local sum = 0
+	local sumQ = 0
+	local sumS = 0
+	local seenO1, seenO2 = nil, nil
 	for j = startIdx, compTierCount do
 		if compP[j] <= cap then
-			sum = sum + compQ[j]
+			sumQ = sumQ + compQ[j]
+			local sj = compS[j] or 0
+			local rRow = listings[compRow[j]]
+			local rOwners = (rRow and readableVal(rRow.owners) and type(rRow.owners) == "table") and rRow.owners or nil
+			if sj == 1 and rOwners and #rOwners == 1 and readableVal(rOwners[1]) and type(rOwners[1]) == "string" then
+				local oname = rOwners[1]
+				if oname ~= seenO1 and oname ~= seenO2 then
+					sumS = sumS + 1
+					if seenO1 == nil then
+						seenO1 = oname
+					elseif seenO2 == nil then
+						seenO2 = oname
+					end
+				end
+			else
+				sumS = sumS + sj
+			end
 		else
 			break
 		end
 	end
-	return sum
+	return sumQ, sumS
 end
 
 --- Evaluates sorted Sell Tab listings for lowball bait, deep crash walls, upward spikes,
@@ -1031,9 +1048,6 @@ function MD.EvaluateSellListings(listings, isCommOrOpts, totalReportedQty, bodyP
 	local ownAltSet = (optTbl and readableVal(optTbl.ownAltSet) and type(optTbl.ownAltSet) == "table") and optTbl.ownAltSet or nil
 	local isOwnAltFn = (optTbl and type(optTbl.isOwnAltFn) == "function") and optTbl.isOwnAltFn or nil
 	local isExclOwnFn = (optTbl and type(optTbl.isExclOwnFn) == "function") and optTbl.isExclOwnFn or defaultIsExclOwn
-	local safeExitCap = (optTbl and isFinite(optTbl.safeExitCap) and optTbl.safeExitCap > 0) and optTbl.safeExitCap or 0
-	local costBE = (optTbl and isFinite(optTbl.costBE) and optTbl.costBE > 0) and optTbl.costBE or 0
-	local isSharedBasis = (optTbl and optTbl.isSharedBasis == true) or false
 
 	local compP = S.compP
 	local compQ = S.compQ
@@ -1161,7 +1175,6 @@ function MD.EvaluateSellListings(listings, isCommOrOpts, totalReportedQty, bodyP
 	local anchorPrice = p1
 	local anchorRowIdx = compRow[1]
 	local anchorIsBody = false
-	local anchorIsBodyCap = false
 	local skippedTiers = 0
 	local skippedQty = 0
 	local rawSpikePrice = 0
@@ -1233,7 +1246,7 @@ function MD.EvaluateSellListings(listings, isCommOrOpts, totalReportedQty, bodyP
 							guardOk = false
 						end
 					else
-						if clusterQtyNear(compP, compQ, k + 1, compTierCount) < 2 then
+						if clusterDepthNear(compP, compQ, compS, compRow, listings, k + 1, compTierCount) < 2 then
 							guardOk = false
 							if skippedTiers == 0 and isThin and dropVsNext then
 								state = "thin_spread_info"
@@ -1284,41 +1297,29 @@ function MD.EvaluateSellListings(listings, isCommOrOpts, totalReportedQty, bodyP
 		end
 	end
 
-	-- Step 4: Upward Spike Guard (runs after Step 2/3; also defeats sandwich attacks)
+	-- Step 4: Thin High-Outlier Hygiene ONLY (never cap Sell Tab anchorPrice downward)
+	local isThinHighOutlier = false
 	if bodyP > 0 and anchorPrice > 0 and (not anchorIsBody) then
-		local aQty = compQ[anchorIdx] or 1
-		local aSellers = compS[anchorIdx] or 0
-		local isThinSpike = (aQty <= 2)
-			or (totalCompQty <= 3)
-			or ((aQty / mmax(1, totalCompQty)) < 0.25)
-			or (aSellers <= 1 and totalCompQty <= 5)
+		local cQty, cSellers = clusterDepthNear(compP, compQ, compS, compRow, listings, anchorIdx, compTierCount)
+		local isThinSpike = (cQty <= 2)
+			or (cQty <= 3 and cSellers <= 1)
+			or (cSellers == 1 and cQty <= 5)
 		if anchorPrice >= bodyP * SHIELD_CFG.SPIKE_BODY_MULT and isThinSpike then
-			local cap = roundCopper(bodyP * SHIELD_CFG.SPIKE_CAP_BODY_MULT)
-			if safeExitCap > 0 and safeExitCap < cap then
-				cap = roundCopper(safeExitCap)
-			end
-			if costBE > 0 and (not isSharedBasis) and cap < costBE and anchorPrice >= costBE then
-				cap = mmin(anchorPrice, roundCopper(costBE))
-			end
+			isThinHighOutlier = true
 			rawSpikePrice = anchorPrice
-			anchorPrice = mmin(anchorPrice, cap)
-			anchorIsBodyCap = true
-			anchorRowIdx = 0
-			state = (skippedTiers > 0) and "sandwich_clamped" or "upward_spike"
-		elseif anchorPrice >= bodyP * SHIELD_CFG.SPIKE_DEEP_WARN_MULT and (not isThinSpike) then
-			state = "deep_spike_warn"
 		end
 	end
 
 	out.state = state
 	out.anchorPrice = anchorPrice
 	out.anchorIsOwn = false
-	out.anchorIsSynthetic = anchorIsBody or anchorIsBodyCap
+	out.anchorIsSynthetic = anchorIsBody
 	out.anchorRowIdx = anchorRowIdx
 	out.skippedTiers = skippedTiers
 	out.skippedQty = skippedQty
 	out.rawSpikePrice = rawSpikePrice
-	if state == "lowball_wick_solo" or state == "upward_spike" or state == "sandwich_clamped" or state == "bid_only" then
+	out.isThinHighOutlier = isThinHighOutlier
+	if state == "lowball_wick_solo" or state == "bid_only" or isThinHighOutlier then
 		out.cleanMarketPrice = 0
 	else
 		out.cleanMarketPrice = anchorPrice

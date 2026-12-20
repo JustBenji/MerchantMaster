@@ -318,6 +318,8 @@ local function loadTestSnapshots()
 		"91019:" .. table.concat({ encB32(10000), encB32(50000), encB32(50000), encB32(2), encB32(2), "0" }, ","),
 		-- 91021: Deep active market item (body=500, rawAH=3600, vendorSell=1200, listed=8 -> P1 #1)
 		"91021:" .. table.concat({ encB32(3600), encB32(3600), encB32(500), encB32(8), encB32(4), "0" }, ","),
+		-- 91022: Iridescent Pearl screenshot regression (body ~ 916c, deep real market @ 3536c)
+		"91022:" .. table.concat({ encB32(916), encB32(916), encB32(916), encB32(89), encB32(45), "0" }, ","),
 	}, ";")
 	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("LATEST", ECON, latestBlob)
 
@@ -343,6 +345,8 @@ local function loadTestSnapshots()
 		h7Row(91017, { 97, 97, 97, 97, 97, 97, 97 }),
 		-- 91019: 5g body
 		h7Row(91019, { 50000, 50000, 50000, 50000, 50000, 50000, 10000 }),
+		-- 91022: Iridescent Pearl ~9s 16c prior body
+		h7Row(91022, { 916, 916, 916, 916, 916, 916, 3536 }),
 	}, ";")
 	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("HIST7D", ECON, hist7dBlob)
 
@@ -663,7 +667,7 @@ do
 end
 
 ---------------------------------------------------------------------------------------------------
--- T8: Solo 1-unit high outlier spike (99g vs 5g body) + no false low_price warning on 5g manual post
+-- T8: Solo 1-unit high outlier spike (99g vs 5g body) -- no Sell cap, no ahPrices poisoning
 ---------------------------------------------------------------------------------------------------
 do
 	db.ahPrices[ECON][91008] = { price = 50000, qty = 10, at = NOW_TS - 300 }
@@ -672,10 +676,13 @@ do
 		{ unitPrice = 990000, quantity = 1, numOwnerItems = 0, containsOwnerItem = false, owners = { "Troll99g" }, totalNumberOfOwners = 1 },
 	})
 	local p8, src8 = of.ComputeSellUnitPrice(it)
-	check(it.shieldState == "upward_spike" and math.abs(p8 - 75000) <= 300 and src8 == "shield_spike"
-		and stripColors(tab.sellPriceSrcFs:GetText()) == "Spike Cap",
-		"T8: 1u @ 99g spike vs 5g body capped at 1.50x (~75000) with 'Spike Cap' pill (got "
-		.. tostring(it.shieldState) .. "/" .. tostring(p8) .. ")")
+	check(it.shieldState == "none" and p8 == 990000 and src8 == "live_ah"
+		and stripColors(tab.sellPriceSrcFs:GetText()) == "Live AH",
+		"T8: 1u @ 99g spike vs 5g body stays 'none', live 990000, 'Live AH' pill (got "
+		.. tostring(it.shieldState) .. "/" .. tostring(p8) .. "/" .. tostring(src8) .. ")")
+	of.SetSellUndercutMode("1c")
+	check(of.ComputeSellUnitPrice(it) == 989999, "T8: -1c works on live 99g listing (989999)")
+	of.SetSellUndercutMode("match")
 	check(db.ahPrices[ECON][91008].price == 50000,
 		"T8: ahPrices NOT poisoned with 990000 spike (stayed 50000, got " .. tostring(db.ahPrices[ECON][91008].price) .. ")")
 	local wr8 = of.GetSellConfirmationWarning(it, { qty = 5, unitPrice = 50000 })
@@ -684,20 +691,81 @@ do
 end
 
 ---------------------------------------------------------------------------------------------------
--- T9: Sandwich attack (1u @ 1g + 1u @ 99g, body = 5g)
+-- T8-Pearl: Iridescent Pearl screenshot regression + all Rule buttons (Match / -1c / -1s / -1%)
 ---------------------------------------------------------------------------------------------------
 do
+	db.ahPrices[ECON][91022] = { price = 916, qty = 40, at = NOW_TS - 300 }
+	local _, itP = setupSellItem(1, 91022, 5, true, 750, 7, nil, "Iridescent Pearl")
+	runCommScan(91022, {
+		{ unitPrice = 3536, quantity = 1,  numOwnerItems = 0,  containsOwnerItem = false, owners = { "S1" }, totalNumberOfOwners = 1 },
+		{ unitPrice = 3539, quantity = 1,  numOwnerItems = 0,  containsOwnerItem = false, owners = { "S2" }, totalNumberOfOwners = 1 },
+		{ unitPrice = 3540, quantity = 9,  numOwnerItems = 0,  containsOwnerItem = false, owners = { "S3", "S4" }, totalNumberOfOwners = 2 },
+		{ unitPrice = 3548, quantity = 59, numOwnerItems = 32, containsOwnerItem = true,  owners = { "player", "S5" }, totalNumberOfOwners = 10 },
+		{ unitPrice = 3549, quantity = 19, numOwnerItems = 5,  containsOwnerItem = true,  owners = { "player", "S6" }, totalNumberOfOwners = 5 },
+	})
+	check(itP.shieldState == "none" and itP.shieldIsThinHighOutlier == false
+		and stripColors(tab.sellPriceSrcFs:GetText()) == "Live AH",
+		"T8-Pearl: Iridescent Pearl stays 'none' with 'Live AH' pill (got "
+		.. tostring(itP.shieldState) .. "/" .. stripColors(tab.sellPriceSrcFs:GetText()) .. ")")
+	check(db.ahPrices[ECON][91022] and db.ahPrices[ECON][91022].price == 3536,
+		"T8-Pearl: Deep real market updates ahPrices to 3536 (got "
+		.. tostring(db.ahPrices[ECON][91022] and db.ahPrices[ECON][91022].price) .. ")")
+
+	local ruleExpect = {
+		{ key = "match", price = 3536, g = "0", s = "35", c = "36" },
+		{ key = "1c",    price = 3535, g = "0", s = "35", c = "35" },
+		{ key = "1s",    price = 3436, g = "0", s = "34", c = "36" },
+		{ key = "pct",   price = 3500, g = "0", s = "35", c = "0"  },
+	}
+	for _, exp in ipairs(ruleExpect) do
+		local clicked = false
+		for _, ub in ipairs(tab.sellUcBtns or {}) do
+			if ub._ucKey == exp.key then
+				ub:Click("LeftButton")
+				clicked = true
+				break
+			end
+		end
+		check(clicked == true, "T8-Pearl: rule button found for " .. exp.key)
+		local pRule = of.ComputeSellUnitPrice(itP)
+		check(pRule == exp.price
+			and tab.sellPriceGBox:GetText() == exp.g
+			and tab.sellPriceSBox:GetText() == exp.s
+			and tab.sellPriceCBox:GetText() == exp.c,
+			string.format("T8-Pearl: rule %s -> price=%s boxes=%sg%ss%sc (got %s / %sg%ss%sc)",
+				exp.key, tostring(exp.price), exp.g, exp.s, exp.c,
+				tostring(pRule), tab.sellPriceGBox:GetText(), tab.sellPriceSBox:GetText(), tab.sellPriceCBox:GetText()))
+		if exp.key == "1c" then
+			local sref = of.ResolveSellSuggestRef(itP, nil, ECON)
+			check(sref and sref.suggestCopper == 3535,
+				"T8-Pearl: ResolveSellSuggestRef returns 3535 under -1c (got " .. tostring(sref and sref.suggestCopper) .. ")")
+		end
+	end
+	of.SetSellUndercutMode("match")
+end
+
+---------------------------------------------------------------------------------------------------
+-- T9: Sandwich attack (1u @ 1g + 1u @ 99g, body = 5g) -- skips 1g bait, keeps live 99g, protects ahPrices
+---------------------------------------------------------------------------------------------------
+do
+	db.ahPrices[ECON][91008] = { price = 50000, qty = 10, at = NOW_TS - 300 }
 	local _, it = setupSellItem(1, 91008, 5, true, 200, 0, nil, "Spiked Herb")
 	runCommScan(91008, {
 		{ unitPrice = 10000,  quantity = 1, numOwnerItems = 0, containsOwnerItem = false, owners = { "SandA" }, totalNumberOfOwners = 1 },
 		{ unitPrice = 990000, quantity = 1, numOwnerItems = 0, containsOwnerItem = false, owners = { "SandB" }, totalNumberOfOwners = 1 },
 	})
 	local p9 = of.ComputeSellUnitPrice(it)
-	check(it.shieldState == "sandwich_clamped" and math.abs(p9 - 75000) <= 300,
-		"T9: Sandwich attack (1g + 99g vs 5g body) returns sandwich_clamped and caps to ~75000 (got "
+	check(it.shieldState == "lowball_wick" and it.shieldAnchorPrice == 990000 and p9 == 990000
+		and tab.sellPricesRows[1]._bgMode == 5,
+		"T9: Sandwich attack (1g + 99g vs 5g body) skips 1g bait (bgMode==5) to live 990000 (got "
 		.. tostring(it.shieldState) .. "/" .. tostring(p9) .. ")")
+	of.SetSellUndercutMode("1c")
+	check(of.ComputeSellUnitPrice(it) == 989999, "T9: -1c works on shielded live Ask #2 (989999)")
+	of.SetSellUndercutMode("match")
+	check(db.ahPrices[ECON][91008].price == 50000,
+		"T9: ahPrices NOT poisoned by sandwich high outlier (stayed 50000, got " .. tostring(db.ahPrices[ECON][91008].price) .. ")")
 	check(it.priceThreshold ~= nil and math.abs(it.priceThreshold - 19000) <= 100,
-		"P2#3b: sandwich_clamped computes priceThreshold (~19000) from bodyPrice=50000, NOT 7000 from Row 1 bait (got " .. tostring(it.priceThreshold) .. ")")
+		"P2#3b: sandwich high outlier computes priceThreshold (~19000) from bodyPrice=50000, NOT 7000 from Row 1 bait (got " .. tostring(it.priceThreshold) .. ")")
 end
 
 ---------------------------------------------------------------------------------------------------

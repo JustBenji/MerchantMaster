@@ -14697,8 +14697,6 @@ do
 	function OrderFlow._sh.isShieldedPricingState(st)
 		return st == "lowball_wick"
 			or st == "lowball_wick_solo"
-			or st == "upward_spike"
-			or st == "sandwich_clamped"
 			or st == "self_lowball"
 	end
 
@@ -14902,8 +14900,7 @@ do
 		if item.shieldBypassed ~= true and sh.isShieldedPricingState(shState) then
 			local shAnchor = safeNumber(item.shieldAnchorPrice)
 			if shAnchor and shAnchor > 0 then
-				local srcTag = (shState == "upward_spike" or shState == "sandwich_clamped")
-					and "shield_spike" or "shield_bait"
+				local srcTag = "shield_bait"
 				if item.shieldAnchorIsSynthetic == true then
 					return math.max(1, math.floor(shAnchor + 0.5)), srcTag, bid
 				end
@@ -14977,13 +14974,6 @@ do
 			local can = (item.itemID and ns.GetCanonicalItemPrice) and ns.GetCanonicalItemPrice(item.itemID) or nil
 			if can and safeNumber(can.price) and can.price > 0 then
 				local cp = math.floor(can.price + 0.5)
-				if ns.Pricing and type(ns.Pricing.GetNormalizedBodyPrice) == "function"
-					and (can.kind == "live" or can.kind == "snap") and (safeNumber(can.listed) or 99) <= 2 then
-					local bp = ns.Pricing.GetNormalizedBodyPrice(item.itemID)
-					if bp and bp > 0 and cp >= bp * 2.0 then
-						cp = math.max(1, math.floor(bp * 1.50 + 0.5))
-					end
-				end
 				item.marketRef = cp
 				item.marketRefSource = can.kind or "snap"
 				return cp, "market_db", bid
@@ -16791,25 +16781,6 @@ do
 			bodyPrice = ns.Pricing.GetNormalizedBodyPrice(ps.itemID, bOpts)
 		end
 
-		local safeExitCap = nil
-		if isEquipScan and ns.EquipFlipperEngine and type(ns.EquipFlipperEngine.GetCachedVariantRow) == "function" then
-			local linkForEf = (it and it.itemLink) or ps.itemLink
-			if readable(linkForEf) and type(linkForEf) == "string" and linkForEf ~= "" then
-				local okEf, efRow = pcall(ns.EquipFlipperEngine.GetCachedVariantRow, activeEconForShield, linkForEf, bOpts.itemLevel or 0)
-				if okEf and tableValue(efRow) then
-					safeExitCap = safeNumber(efRow.safeExitCap) or safeNumber(efRow.compCeilingCap)
-				end
-			end
-		end
-
-		local shieldCostBE, shieldShared = 0, isRandSufScan
-		if it then
-			local cutForShield = sh.resolveSellCutRateFast(activeEconForShield, it.channel == "vendor")
-			local _, _, _, isSh, cBE = sh.resolveCachedSellCostScalars(it, activeEconForShield, cutForShield)
-			shieldCostBE = cBE or 0
-			shieldShared = isSh == true
-		end
-
 		local shield = nil
 		if ns.MarketDefense and type(ns.MarketDefense.EvaluateSellListings) == "function" then
 			local ownAltSet = (ns.AHChrome and type(ns.AHChrome.BuildOwnAltSet) == "function") and ns.AHChrome.BuildOwnAltSet() or nil
@@ -16818,9 +16789,9 @@ do
 			sOpts.ownAltSet = ownAltSet
 			sOpts.isOwnAltFn = isOwnAltFn
 			sOpts.isExclOwnFn = isExclusivelyOwnRow
-			sOpts.safeExitCap = safeExitCap
-			sOpts.costBE = shieldCostBE
-			sOpts.isSharedBasis = shieldShared
+			sOpts.safeExitCap = nil
+			sOpts.costBE = nil
+			sOpts.isSharedBasis = nil
 			shield = ns.MarketDefense.EvaluateSellListings(listings, isCommodity, sellObservedQty, bodyPrice, sOpts)
 		end
 
@@ -16828,7 +16799,7 @@ do
 		if isCommodity then
 			if #listings > 0 then
 				local target = math.max(1, math.min(5000, math.floor(sellObservedQty * 0.2)))
-				if shield and (shield.state == "lowball_wick_solo" or shield.state == "sandwich_clamped") and bodyPrice and bodyPrice > 0 then
+				if shield and (shield.state == "lowball_wick_solo" or shield.isThinHighOutlier == true) and bodyPrice and bodyPrice > 0 then
 					priceThreshold = OrderFlow.ComputeCommodityPriceWarningThreshold(bodyPrice)
 				else
 					local startIdx = (shield and shield.anchorRowIdx and shield.anchorRowIdx >= 1) and shield.anchorRowIdx or 1
@@ -16885,6 +16856,7 @@ do
 				it.shieldCompSellers = shield.totalCompSellers
 				it.shieldBodyPrice = shield.bodyPrice
 				it.shieldRawSpikePrice = shield.rawSpikePrice
+				it.shieldIsThinHighOutlier = (shield.isThinHighOutlier == true)
 				it.shieldFirstBidOnlyPrice = shield.firstBidOnlyPrice
 				it.shieldScanSerial = (it.shieldScanSerial or 0) + 1
 				if (prevRawAsk1 ~= nil and prevRawAsk1 ~= shield.rawAsk1) or ps.reason == "refresh" then
@@ -16932,9 +16904,8 @@ do
 
 		local recMin = isCommodity and sellBuyoutMin or allBuyoutMin
 		if shield then
-			-- Anti-poisoning: write clean shielded anchor (Ask #2 / body), NEVER 1u lowball bait or 1u upward spike!
-			if shield.state == "lowball_wick_solo" or shield.state == "upward_spike"
-				or shield.state == "sandwich_clamped" or shield.state == "bid_only" then
+			-- Anti-poisoning: write clean shielded anchor (Ask #2 / body), NEVER 1u lowball bait or thin high outlier!
+			if shield.state == "lowball_wick_solo" or shield.isThinHighOutlier == true or shield.state == "bid_only" then
 				recMin = nil
 			elseif (isCommodity or OrderFlow._sh.isShieldedPricingState(shield.state)) and (shield.cleanMarketPrice or 0) > 0 then
 				if isCommodity or not isRandSufScan then
