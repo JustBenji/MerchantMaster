@@ -556,6 +556,28 @@ do
 		20725,
 	}
 
+	-- 3:1 Lesser <-> Greater Essence no-arbitrage parity pairs (mk-17 G1)
+	local ESSENCE_PAIRS = {
+		{ 10938, 10939 },
+		{ 10998, 11082 },
+		{ 11134, 11135 },
+		{ 11174, 11175 },
+		{ 16202, 16203 },
+	}
+	-- Pre-allocated scratch & cache tables for zero-alloc normalized DE mat pricing
+	local SCRATCH_DE_ARR = { 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0 }
+	local DE_NORM_OUT = {}
+	local DE_NORM_RAW = {}
+	local DE_NORM_SRC = {}
+	local deNormCacheRev = nil
+	local deNormCacheEcon = nil
+	local lastCtxEconRaw = nil
+	local lastCtxEconTag = ""
+	local lastCtxIsNeutral = false
+	local lastCtxCutRate = nil
+	local lastCtxCutRev = nil
+	local lastCtxCutFn = nil
+
 	local DE_MEMO_MAX = 1024
 	local deBreakdownMemo = {}
 	local deBreakdownCount = 0
@@ -605,6 +627,11 @@ do
 		deBreakdownMemo = {}
 		deBreakdownCount = 0
 		deBreakdownRev = nil
+		deNormCacheRev = nil
+		deNormCacheEcon = nil
+		lastCtxCutRate = nil
+		lastCtxCutRev = nil
+		lastCtxCutFn = nil
 		resetFastValMemo(nil)
 		clearASItemSpellCache()
 	end
@@ -653,6 +680,8 @@ do
 		if ns.DE_MAT_INFO[id] then
 			deBreakdownMemo = {}
 			deBreakdownCount = 0
+			deNormCacheRev = nil
+			deNormCacheEcon = nil
 			resetFastValMemo(nil)
 			return true
 		end
@@ -1526,12 +1555,33 @@ do
 				activeEcon = info.effectiveKey
 			end
 		end
-		local econTag = activeEcon and activeEcon:lower() or ""
+		local priceRev = getPriceDataRev()
+		local econTag = ""
+		local econIsNeutral = false
+		local econMatchedCache = false
+		if activeEcon ~= nil and activeEcon ~= "" then
+			if activeEcon == lastCtxEconRaw then
+				econTag = lastCtxEconTag
+				econIsNeutral = lastCtxIsNeutral
+				econMatchedCache = true
+			else
+				econTag = activeEcon:lower()
+				econIsNeutral = (econTag == "neutral" or econTag:sub(-8) == ":neutral" or econTag:sub(-8) == "-neutral" or econTag:find("blackwater", 1, true) ~= nil)
+				lastCtxEconRaw = activeEcon
+				lastCtxEconTag = econTag
+				lastCtxIsNeutral = econIsNeutral
+				lastCtxCutRate = nil
+				lastCtxCutRev = nil
+				lastCtxCutFn = nil
+			end
+		end
 		local cutRate = 0
 		if applyCut then
 			local ov = readable(ahCutOverride) and tonumber(ahCutOverride) or nil
 			if isFiniteNumber(ov) and ov >= 0 and ov < 0.99 then
 				cutRate = ov
+			elseif econMatchedCache and lastCtxCutRev == priceRev and lastCtxCutRate ~= nil and lastCtxCutFn == ns.GetDynamicAHCut then
+				cutRate = lastCtxCutRate
 			elseif type(ns.GetDynamicAHCut) == "function" then
 				local okC, c = pcall(ns.GetDynamicAHCut, explicitEcon or activeEcon)
 				local n = okC and readable(c) and tonumber(c) or nil
@@ -1540,7 +1590,12 @@ do
 				else
 					cutRate = 0.05
 				end
-			elseif econTag == "neutral" or econTag:sub(-8) == ":neutral" or econTag:sub(-8) == "-neutral" then
+				if activeEcon ~= nil and activeEcon ~= "" then
+					lastCtxCutRate = cutRate
+					lastCtxCutRev = priceRev
+					lastCtxCutFn = ns.GetDynamicAHCut
+				end
+			elseif econIsNeutral then
 				cutRate = 0.15
 			else
 				cutRate = 0.05
@@ -1548,7 +1603,7 @@ do
 		end
 		local cutMult = applyCut and (1 - cutRate) or 1
 		local cutBps = applyCut and math.floor(cutRate * 10000 + 0.5) or 0
-		return applyCut, explicitEcon, activeEcon or "", econTag, cutRate, cutMult, cutBps, getPriceDataRev()
+		return applyCut, explicitEcon, activeEcon or "", econTag, cutRate, cutMult, cutBps, priceRev
 	end
 
 	local function resolveDEMatPrice(matID, explicitEcon)
@@ -1586,17 +1641,248 @@ do
 		return nil, nil
 	end
 
-	-- Fast O(1) memoized baseline DE expected value per (econKey, cutBps, priceRev, classID, quality, ilvl) bucket.
-	-- Returns netCopper (or nil), isEstimated with zero per-item allocations on memo hit.
-	function ns.GetFastDEExpectedValue(classID, quality, ilvl, useAS, applyAHCut, econOverride, ahCutOverride)
+	local function insertionSortMedian(arr, n)
+		for i = 2, n do
+			local v = arr[i]
+			local j = i - 1
+			while j >= 1 and arr[j] > v do
+				arr[j + 1] = arr[j]
+				j = j - 1
+			end
+			arr[j + 1] = v
+		end
+		local mid = math.floor(n / 2)
+		if (n % 2) == 1 then
+			return arr[mid + 1]
+		end
+		return math.floor((arr[mid] + arr[mid + 1]) * 0.5 + 0.5)
+	end
+
+	-- Zero-alloc median extraction from Hist7d (strictly prior completed days) or Hist24
+	local function extractSeriesMedian(series, isHist7d)
+		if not readable(series) or type(series) ~= "table"
+			or not readable(series.prices) or type(series.prices) ~= "table" then
+			return nil, 0
+		end
+		local prices = series.prices
+		local cnt = 0
+		if isHist7d then
+			local startDay = isFiniteNumber(series.startDay) and math.floor(series.startDay) or nil
+			local refTs = isFiniteNumber(series.updatedAt) and series.updatedAt or 0
+			local todayDay = (refTs > 0) and math.floor(refTs / 86400) or 0
+			if startDay ~= nil and todayDay > 0 then
+				for d = startDay, startDay + 7 do
+					if d < todayDay then
+						local v = prices[d]
+						if isFiniteNumber(v) and v > 0 and cnt < 24 then
+							cnt = cnt + 1
+							SCRATCH_DE_ARR[cnt] = v
+						end
+					end
+				end
+			end
+			if cnt == 0 then
+				local maxK = nil
+				for k in pairs(prices) do
+					if isFiniteNumber(k) and (maxK == nil or k > maxK) then
+						maxK = k
+					end
+				end
+				for k, v in pairs(prices) do
+					if isFiniteNumber(v) and v > 0 and k ~= maxK and cnt < 24 then
+						cnt = cnt + 1
+						SCRATCH_DE_ARR[cnt] = v
+					end
+				end
+			end
+		else
+			local startHour = isFiniteNumber(series.startHour) and math.floor(series.startHour) or nil
+			if startHour ~= nil then
+				for h = startHour, startHour + 23 do
+					local v = prices[h]
+					if isFiniteNumber(v) and v > 0 and cnt < 24 then
+						cnt = cnt + 1
+						SCRATCH_DE_ARR[cnt] = v
+					end
+				end
+			else
+				for _, v in pairs(prices) do
+					if isFiniteNumber(v) and v > 0 and cnt < 24 then
+						cnt = cnt + 1
+						SCRATCH_DE_ARR[cnt] = v
+					end
+				end
+			end
+		end
+		if cnt < 3 then
+			return nil, cnt
+		end
+		return insertionSortMedian(SCRATCH_DE_ARR, cnt), cnt
+	end
+
+	-- Zero-alloc VWAP-10 depth guard: replaces thin bait rung (<=2u with >25% cliff) with 10-unit VWAP
+	local function computeDepthVWAP10(tiers)
+		if not readable(tiers) or type(tiers) ~= "table" or #tiers == 0 then
+			return nil, 0
+		end
+		local t1 = tiers[1]
+		if not readable(t1) or type(t1) ~= "table" then
+			return nil, 0
+		end
+		local p1 = isFiniteNumber(t1.price) and t1.price or 0
+		if p1 <= 0 then
+			return nil, 0
+		end
+		local totQty = 0
+		local nTiers = #tiers
+		for i = 1, nTiers do
+			local ti = tiers[i]
+			if readable(ti) and type(ti) == "table" and isFiniteNumber(ti.qty) and ti.qty > 0 then
+				totQty = totQty + ti.qty
+			end
+		end
+		if totQty <= 0 then
+			return nil, 0
+		end
+		local q1 = isFiniteNumber(t1.qty) and t1.qty or 0
+		local t2 = tiers[2]
+		local p2 = (readable(t2) and type(t2) == "table" and isFiniteNumber(t2.price)) and t2.price or 0
+		if q1 <= 2 and p2 > p1 * 1.25 then
+			local target = (totQty < 10) and totQty or 10
+			local rem, cost = target, 0
+			for i = 1, nTiers do
+				local ti = tiers[i]
+				if readable(ti) and type(ti) == "table" and isFiniteNumber(ti.price) and ti.price > 0
+					and isFiniteNumber(ti.qty) and ti.qty > 0 then
+					local take = (rem < ti.qty) and rem or ti.qty
+					if take > 0 then
+						cost = cost + take * ti.price
+						rem = rem - take
+						if rem <= 0 then break end
+					end
+				end
+			end
+			if rem < target then
+				return math.floor(cost / (target - rem) + 0.5), totQty
+			end
+		end
+		return p1, totQty
+	end
+
+	-- Module-cached zero-alloc normalized DE material price table per (econTag, priceRev) (mk-17 G1 + Conflict M3)
+	-- Uses min(spot/depthVWAP10, med(hist7d_prior), med(hist24), 1.15*historical) + 3:1 Essence parity.
+	-- NEVER uses snapRec.marketValue alone as an upward spike cap.
+	local function ensureNormalizedDEMatTable(explicitEcon, econTag, priceRev)
+		if deNormCacheRev == priceRev and deNormCacheEcon == econTag then
+			return DE_NORM_OUT
+		end
+		local pricing = (readable(ns.Pricing) and type(ns.Pricing) == "table") and ns.Pricing or nil
+		local querySnap = (type(ns.QueryLocalSnapshot) == "function") and ns.QueryLocalSnapshot or nil
+		local getDepthRaw = pricing and ((type(pricing.GetItemSnapshotDepthRaw) == "function" and pricing.GetItemSnapshotDepthRaw)
+			or (type(pricing.GetItemSnapshotDepth) == "function" and pricing.GetItemSnapshotDepth)) or nil
+		local getH7 = (pricing and type(pricing.GetItemSnapshotHist7d) == "function") and pricing.GetItemSnapshotHist7d or nil
+		local getH24 = (pricing and type(pricing.GetItemSnapshotHist24) == "function") and pricing.GetItemSnapshotHist24 or nil
+
+		for i = 1, #DE_MAT_ORDER do
+			local matID = DE_MAT_ORDER[i]
+			local spot, srcLabel = resolveDEMatPrice(matID, explicitEcon)
+			DE_NORM_RAW[matID] = spot
+			DE_NORM_SRC[matID] = srcLabel
+
+			local qty, hist = nil, nil
+			if querySnap then
+				local _, snapRec = querySnap(matID, explicitEcon)
+				if readable(snapRec) and type(snapRec) == "table" then
+					local rq = tonumber(snapRec.qty)
+					if isFiniteNumber(rq) then qty = rq end
+					local rh = tonumber(snapRec.historical)
+					if isFiniteNumber(rh) and rh > 0 then hist = rh end
+				end
+			end
+			if getDepthRaw then
+				local tiers = getDepthRaw(matID, explicitEcon, true)
+				local vwap, dQty = computeDepthVWAP10(tiers)
+				if vwap and vwap > 0 and (not spot or vwap < spot) then
+					spot = vwap
+				end
+				if (not qty or qty <= 0) and dQty > 0 then
+					qty = dQty
+				end
+			end
+
+			local h7 = getH7 and extractSeriesMedian(getH7(matID, explicitEcon), true) or nil
+			local h24 = getH24 and extractSeriesMedian(getH24(matID, explicitEcon), false) or nil
+
+			-- Thin-book guard: reject unanchored <=3 unit listing (e.g., thin neutral AH spoof)
+			if qty ~= nil and qty <= 3 and not h7 and not hist then
+				DE_NORM_OUT[matID] = nil
+			else
+				local p = spot
+				if h7 and h7 > 0 and (not p or h7 < p) then p = h7 end
+				if h24 and h24 > 0 and (not p or h24 < p) then p = h24 end
+				if hist and hist > 0 then
+					local histCap = (qty ~= nil and qty <= 5) and hist or math.floor(hist * 1.15 + 0.5)
+					if not p or histCap < p then p = histCap end
+				end
+				DE_NORM_OUT[matID] = (p and p > 0) and math.floor(p + 0.5) or nil
+			end
+		end
+
+		-- Enforce 3:1 Lesser <-> Greater Essence no-arbitrage parity
+		for i = 1, #ESSENCE_PAIRS do
+			local pair = ESSENCE_PAIRS[i]
+			local lid, gid = pair[1], pair[2]
+			local lp, gp = DE_NORM_OUT[lid], DE_NORM_OUT[gid]
+			if lp and gp and lp > 0 and gp > 0 then
+				local gFromL = lp * 3
+				local lFromG = math.floor(gp / 3)
+				if lFromG < 1 then lFromG = 1 end
+				DE_NORM_OUT[gid] = (gp < gFromL) and gp or gFromL
+				DE_NORM_OUT[lid] = (lp < lFromG) and lp or lFromG
+			end
+		end
+
+		deNormCacheRev = priceRev
+		deNormCacheEcon = econTag
+		return DE_NORM_OUT
+	end
+
+	local function resolveNormalizedDEMatPrice(matID, explicitEcon, econTag, priceRev)
+		if ns.DE_MAT_INFO[matID] then
+			ensureNormalizedDEMatTable(explicitEcon, econTag, priceRev)
+			return DE_NORM_OUT[matID], DE_NORM_SRC[matID], DE_NORM_RAW[matID]
+		end
+		local p, s = resolveDEMatPrice(matID, explicitEcon)
+		return p, s, p
+	end
+
+	function ns.GetNormalizedDEMatTable(econOverride)
+		local _, explicitEcon, _, econTag, _, _, _, priceRev = resolveDEContext(false, econOverride, nil)
+		return ensureNormalizedDEMatTable(explicitEcon, econTag, priceRev)
+	end
+
+	function ns.GetNormalizedDEMatPrice(matID, econOverride)
+		if not isFiniteNumber(matID) or matID <= 0 then
+			return nil, nil, nil
+		end
+		local _, explicitEcon, _, econTag, _, _, _, priceRev = resolveDEContext(false, econOverride, nil)
+		local normP, srcLabel, rawP = resolveNormalizedDEMatPrice(matID, explicitEcon, econTag, priceRev)
+		return normP, rawP, srcLabel
+	end
+
+	-- Fast O(1) memoized normalized DE expected value per (econKey, cutBps, priceRev, classID, quality, ilvl) bucket.
+	-- Uses normalized mat pricing (mk-17 G1); when requireComplete == true (default in GetFastNormalizedDEValue),
+	-- enforces zero partial-price tolerance (returns nil if any outcome mat is unpriced, mk-17 G2).
+	-- Returns netCopper (or nil), isEstimated, missingPriceCount with zero per-item allocations on memo hit.
+	function ns.GetFastDEExpectedValue(classID, quality, ilvl, useAS, applyAHCut, econOverride, ahCutOverride, requireComplete)
 		if (classID ~= ARMOR and classID ~= WEAPON)
 			or not isFiniteNumber(quality) or not isFiniteNumber(ilvl) then
-			return nil, false
+			return nil, false, 0
 		end
 		local q = math.floor(quality)
 		local lv = math.floor(ilvl)
 		if q < 2 or q > 4 or lv <= 0 then
-			return nil, false
+			return nil, false, 0
 		end
 		local applyCut, explicitEcon, _, econTag, _, cutMult, cutBps, priceRev =
 			resolveDEContext(applyAHCut, econOverride, ahCutOverride)
@@ -1625,14 +1911,16 @@ do
 		if not entry then
 			local rows, profErr, isEstimated = resolveDEBucketProfile(classID, q, lv)
 			if profErr or not rows then
-				entry = { net = nil, asNet = nil, isEst = false }
+				entry = { net = nil, asNet = nil, strictNet = nil, strictAsNet = nil, missing = 0, isEst = false }
 			else
+				ensureNormalizedDEMatTable(explicitEcon, econTag, priceRev)
 				local asMult = 1 + (ns.DE_ARCANE_SALVAGER_BONUS or 0.20)
 				local gross, asGross = 0, 0
 				local pricedCount = 0
-				for i = 1, #rows do
+				local rowCount = #rows
+				for i = 1, rowCount do
 					local row = rows[i]
-					local price = resolveDEMatPrice(row.matID, explicitEcon)
+					local price = resolveNormalizedDEMatPrice(row.matID, explicitEcon, econTag, priceRev)
 					if price then
 						pricedCount = pricedCount + 1
 						local ev = row.amountOfMats * price
@@ -1642,13 +1930,26 @@ do
 					end
 				end
 				local netCopper, asNetCopper
+				local strictNet, strictAsNet
+				local missingCnt = rowCount - pricedCount
 				if pricedCount > 0 then
 					local grossCopper = math.floor(gross + 0.5)
 					local asGrossCopper = math.floor(asGross + 0.5)
 					netCopper = applyCut and math.floor(grossCopper * cutMult + 0.5) or grossCopper
 					asNetCopper = applyCut and math.floor(asGrossCopper * cutMult + 0.5) or asGrossCopper
+					if rowCount > 0 and missingCnt == 0 then
+						strictNet = netCopper
+						strictAsNet = asNetCopper
+					end
 				end
-				entry = { net = netCopper, asNet = asNetCopper, isEst = isEstimated == true }
+				entry = {
+					net = netCopper,
+					asNet = asNetCopper,
+					strictNet = strictNet,
+					strictAsNet = strictAsNet,
+					missing = missingCnt,
+					isEst = isEstimated == true,
+				}
 			end
 			if deFastValCount >= DE_MEMO_MAX then
 				resetFastValMemo(priceRev)
@@ -1662,20 +1963,27 @@ do
 			subTbl[key] = entry
 			deFastValCount = deFastValCount + 1
 		end
-		return (useAS and entry.asNet or entry.net), entry.isEst
+		if requireComplete == true then
+			return (useAS and entry.strictAsNet or entry.strictNet), entry.isEst, entry.missing
+		end
+		return (useAS and entry.asNet or entry.net), entry.isEst, entry.missing
+	end
+
+	function ns.GetFastNormalizedDEValue(classID, quality, ilvl, useAS, applyAHCut, econOverride, ahCutOverride)
+		return ns.GetFastDEExpectedValue(classID, quality, ilvl, useAS, applyAHCut, econOverride, ahCutOverride, true)
 	end
 
 	-- Reports price coverage across all 24 enchanting materials in DE_MAT_ORDER.
 	function ns.GetDEMaterialPriceCoverage(econOverride)
-		local explicitEcon = (readable(econOverride) and type(econOverride) == "string" and econOverride ~= "")
-			and econOverride or nil
+		local _, explicitEcon, _, econTag, _, _, _, priceRev = resolveDEContext(false, econOverride, nil)
+		local normTbl = ensureNormalizedDEMatTable(explicitEcon, econTag, priceRev)
 		local total = #DE_MAT_ORDER
 		local priced = 0
 		local missing = 0
 		local missingNames = {}
 		for i = 1, total do
 			local matID = DE_MAT_ORDER[i]
-			local price = resolveDEMatPrice(matID, explicitEcon)
+			local price = normTbl[matID]
 			if price then
 				priced = priced + 1
 			else
@@ -1692,14 +2000,16 @@ do
 		}
 	end
 
-	-- Computes full DE breakdown priced via MerchantMaster tracked prices,
+	-- Computes full DE breakdown priced via normalized MerchantMaster tracked prices (mk-17 G1),
 	-- with Bayesian shrinkage blending from live observed DE casts once casts >= 3.
+	-- Optional opts.rawSpot = true requests unnormalized raw-spot pricing for comparison tooltips.
 	-- Returns breakdownTable (or nil), errOrNil.
-	function ns.GetItemDEBreakdown(itemID, itemLink, applyAHCut, hintMeta, econOverride, ahCutOverride)
+	function ns.GetItemDEBreakdown(itemID, itemLink, applyAHCut, hintMeta, econOverride, ahCutOverride, opts)
 		if not isFiniteNumber(itemID) or itemID <= 0 or itemID ~= math.floor(itemID) then
 			return nil, "invalid"
 		end
 		local safeLink = (readable(itemLink) and type(itemLink) == "string" and itemLink ~= "") and itemLink or nil
+		local useRaw = (readable(opts) and type(opts) == "table" and opts.rawSpot == true)
 		local applyCut, explicitEcon, activeEcon, econTag, cutRate, cutMult, cutBps, priceRev =
 			resolveDEContext(applyAHCut, econOverride, ahCutOverride)
 		if priceRev ~= deBreakdownRev then
@@ -1718,7 +2028,8 @@ do
 				hintSuffix = ":h" .. tostring(hi) .. ":" .. tostring(hq) .. ":" .. tostring(hc) .. ":" .. tostring(hs) .. ":" .. hl
 			end
 		end
-		local cacheKey = tostring(safeLink or itemID) .. ":" .. tostring(cutBps) .. ":" .. econTag .. ":" .. tostring(priceRev) .. hintSuffix
+		local modeSuffix = useRaw and ":raw" or ""
+		local cacheKey = tostring(safeLink or itemID) .. ":" .. tostring(cutBps) .. ":" .. econTag .. ":" .. tostring(priceRev) .. hintSuffix .. modeSuffix
 		local hit = deBreakdownMemo[cacheKey]
 		if hit then
 			local staleHint = false
@@ -1829,7 +2140,13 @@ do
 				hasSalvagerBonus = true
 			end
 			local asAmt = ns.GetDEOutcomeSalvagerAmount(row, asMult)
-			local price, srcLabel = resolveDEMatPrice(matID, explicitEcon)
+			local price, srcLabel, rawPrice
+			if useRaw then
+				price, srcLabel = resolveDEMatPrice(matID, explicitEcon)
+				rawPrice = price
+			else
+				price, srcLabel, rawPrice = resolveNormalizedDEMatPrice(matID, explicitEcon, econTag, priceRev)
+			end
 			local hasPrice = (price ~= nil)
 			local matName, matQuality, matColor, matKind = ns.GetDEMaterialMeta(matID)
 			local evGross, evNet, evNetRounded, minVal, maxVal
@@ -1870,6 +2187,7 @@ do
 				asAmountOfMats = asAmt,
 				baselineAmountOfMats = row.baselineAmountOfMats,
 				unitPrice = price,
+				rawUnitPrice = rawPrice,
 				priceSource = srcLabel or "Market",
 				evGross = evGross,
 				evNet = evNet,
@@ -1948,6 +2266,7 @@ do
 			isEstimated = isEstimated == true,
 			estimateReason = estimateReason,
 			primarySummary = primarySummary,
+			isNormalized = (not useRaw),
 			outcomes = pricedOutcomes,
 		}
 		setBreakdownMemo(cacheKey, {
@@ -1957,6 +2276,10 @@ do
 		return bd, nil
 	end
 	ns._defaultGetItemDEBreakdown = ns.GetItemDEBreakdown
+
+	function ns.GetItemDEBreakdownNormalized(itemID, itemLink, applyAHCut, hintMeta, econOverride, ahCutOverride)
+		return ns.GetItemDEBreakdown(itemID, itemLink, applyAHCut, hintMeta, econOverride, ahCutOverride, nil)
+	end
 
 	-- Backward-compatible scalar EV helper: returns netCopper (or nil), grossCopper (or nil), errOrNil.
 	function ns.GetItemDEValue(itemID, itemLink, applyAHCut, hintMeta, econOverride, ahCutOverride)

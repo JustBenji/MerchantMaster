@@ -154,6 +154,14 @@ ns.ITEM_VENDOR_SELL = {}
 ns.ITEM_BOP = {}
 MP.ITEM_INFO = {}
 
+-- WoW: Forever hard NPC vendor caps (Mister Graphed: flat 50g, repEligible=false, barterEligible=false)
+ns.FOREVER_VENDOR_CAP_C = {
+  [13468]  = 500000, -- Black Lotus
+  [12363]  = 500000, -- Arcane Crystal
+  [248819] = 500000, -- Fel Crystal
+  [248822] = 500000, -- Death Lotus
+}
+
 function ns.ResolveItemClassID(itemID)
   if type(itemID) ~= "number" or (issecretvalue and issecretvalue(itemID)) then return nil end
   if itemID <= 0 or itemID ~= itemID or itemID >= math.huge then return nil end
@@ -2101,8 +2109,8 @@ do (function()
 	I(17060, "Plans: Dark Iron Destroyer", 55000, 220000, nil, true, true, 9)
 	I(17062, "Recipe: Mithril Head Trout", 550, 2200, nil, nil, true, 9)
 	I(17193, "Sulfuron Hammer", 122311, 611555, nil, nil, true, 2)
-	I(17194, "Holiday Spices", 0, 2, nil, nil, true, 15)
-	I(17196, "Holiday Spirits", 12, 50, nil, nil, true, 0)
+	I(17194, "Holiday Spices", 0, 2, 2, nil, true, 15)
+	I(17196, "Holiday Spirits", 12, 50, 50, nil, true, 0)
 	I(17197, "Gingerbread Cookie", 10, 40, nil, nil, true, 0)
 	I(17198, "Egg Nog", 9, 36, nil, nil, true, 0)
 	I(17200, "Recipe: Gingerbread Cookie", 6, 25, nil, nil, true, 9)
@@ -4640,6 +4648,19 @@ do (function()
 	I(279987, "Arcane Forge", 0, 40000, nil, nil, true, 0)
 	I(279989, "Anarchist's Workbench", 0, 40000, nil, nil, true, 0)
 end)() end
+
+-- Additional unlimited NPC vendor goods (DB2 1.60.1.71037 unit copper prices) tracked for
+-- cold-start vendor-cap hygiene without altering ALL_CATALOG_IDS (mk-16 / mk-20).
+ns.VENDOR_REAGENTS[6529]  = 50   -- Shiny Bauble
+ns.VENDOR_REAGENTS[17020] = 1000 -- Arcane Powder
+ns.VENDOR_REAGENTS[17028] = 700  -- Holy Candle
+ns.VENDOR_REAGENTS[17029] = 1000 -- Sacred Candle
+ns.VENDOR_REAGENTS[17030] = 2000 -- Ankh
+ns.VENDOR_REAGENTS[17031] = 1000 -- Rune of Teleportation
+ns.VENDOR_REAGENTS[17032] = 2000 -- Rune of Portals
+ns.VENDOR_REAGENTS[17033] = 2000 -- Symbol of Divinity
+ns.VENDOR_REAGENTS[17038] = 2000 -- Ironwood Seed
+ns.VENDOR_REAGENTS[21177] = 150  -- Symbol of Kings (30s / 20)
 
 -- Preserve legacy first-registered itemID for shared item names
 ns.ITEM_IDS_BY_NAME["Alarm-O-Bot"] = 18645

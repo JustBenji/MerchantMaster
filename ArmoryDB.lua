@@ -576,14 +576,99 @@ local function computeSampleMedian(samples)
 	if not samples then return 0 end
 	local n = #samples
 	if n == 0 then return 0 end
-	if n == 1 then return samples[1] end
-	if n == 2 then return math.floor((samples[1] + samples[2]) / 2) end
-	table.sort(samples)
-	if n % 2 == 1 then
-		return samples[math.floor(n / 2) + 1]
+	local md = ns.MarketDefense
+	if md and type(md.NormalizeSeriesInto) == "function" then
+		local norm = md.NormalizeSeriesInto(nil, samples, n, true, true)
+		if norm and norm > 0 then
+			return norm
+		end
 	end
-	local hi = n / 2
-	return math.floor((samples[hi] + samples[hi + 1]) / 2)
+	if n == 1 then return math.floor(samples[1] + 0.5) end
+	table.sort(samples)
+	if n == 2 then
+		local p1, p2 = samples[1], samples[2]
+		if p1 <= 0 then return math.floor(p2 + 0.5) end
+		local r = p2 / p1
+		if r <= 1.50 then
+			return math.floor(math.sqrt(p1 * p2) + 0.5)
+		elseif r <= 2.50 then
+			return math.floor(math.exp(0.75 * math.log(p1) + 0.25 * math.log(p2)) + 0.5)
+		end
+		return math.floor(p1 + 0.5)
+	end
+	if n == 3 then
+		return math.floor(samples[2] + 0.5)
+	end
+	if n == 4 then
+		local p2, p3 = samples[2], samples[3]
+		if p2 > 0 and p3 > p2 * 2.50 then
+			return math.floor(p2 + 0.5)
+		end
+		return math.floor(math.sqrt(math.max(1, p2) * math.max(1, p3)) + 0.5)
+	end
+	-- Fallback for n >= 5 when MarketDefenseCore is not loaded (mirrors NormalizeSeriesInto)
+	local logVals = {}
+	local lnCount = 0
+	for i = 1, n do
+		local v = samples[i]
+		if v and v > 0 then
+			lnCount = lnCount + 1
+			logVals[lnCount] = math.log(v)
+		end
+	end
+	if lnCount == 0 then return 0 end
+	local function qLog(arr, m, p)
+		if m <= 1 then return arr[1] end
+		local idx = 1 + (m - 1) * p
+		local lo = math.floor(idx)
+		local hi = math.ceil(idx)
+		if lo == hi then return arr[lo] end
+		return arr[lo] + (arr[hi] - arr[lo]) * (idx - lo)
+	end
+	local sigmaFl = math.log(1.25)
+	local q1 = qLog(logVals, lnCount, 0.25)
+	local med = qLog(logVals, lnCount, 0.50)
+	local q3 = qLog(logVals, lnCount, 0.75)
+	local iqr = q3 - q1
+	local iqrEff = math.max(iqr, sigmaFl)
+	local devs = {}
+	local sumAbs = 0
+	for i = 1, lnCount do
+		local d = math.abs(logVals[i] - med)
+		devs[i] = d
+		sumAbs = sumAbs + d
+	end
+	table.sort(devs)
+	local sigmaMad = 1.4826 * qLog(devs, lnCount, 0.50)
+	if sigmaMad < 1e-9 then
+		sigmaMad = 1.2533 * (sumAbs / lnCount)
+	end
+	if sigmaMad < sigmaFl then
+		sigmaMad = sigmaFl
+	end
+	local uFence = math.min(q3 + 1.5 * iqrEff, med + 3.5 * sigmaMad)
+	local lFence = math.max(q1 - 1.5 * iqrEff, med - 3.5 * sigmaMad)
+	if iqr > math.log(3.5) then
+		local biCap = q1 + math.log(3.0)
+		if biCap < uFence then uFence = biCap end
+	end
+	if lFence > uFence then lFence = uFence end
+	local sumW = 0
+	for i = 1, lnCount do
+		local x = logVals[i]
+		if x > uFence then
+			sumW = sumW + uFence
+		elseif x < lFence then
+			sumW = sumW + lFence
+		else
+			sumW = sumW + x
+		end
+	end
+	local bodyMid = math.floor(math.exp(med) + 0.5)
+	local winGeo = math.floor(math.exp(sumW / lnCount) + 0.5)
+	local subN = lnCount - math.max(1, math.floor(lnCount * 0.20))
+	local asymMed = math.floor(math.exp(qLog(logVals, subN, 0.50)) + 0.5)
+	return math.max(1, math.min(bodyMid, math.min(winGeo, asymMed)))
 end
 
 local function computeMergedDayFields(oldMinC, oldMedC, oldSecC, oldCnt, oldFlg, minC, medC, secondC, count, flags, unverifiedBrowse)
@@ -593,16 +678,34 @@ local function computeMergedDayFields(oldMinC, oldMedC, oldSecC, oldCnt, oldFlg,
 	local newComplete = (math.floor(flags / 2) % 2 == 1)
 
 	local mMin
-	if unverifiedBrowse and oldComplete and minC < oldMinC * 0.25 then
+	local mCnt
+	local healedLowball = false
+	if unverifiedBrowse and oldHasDepth and (oldSecC or 0) > 0 and minC < oldMinC * 0.25 then
+		-- Reject unverified Browse <0.25x ONLY when prior entry had verified depth; never graft count onto oldMinC.
 		mMin = oldMinC
+		mCnt = oldCnt or 0
+	elseif newComplete and (not oldHasDepth) and oldMinC > 0 and oldMinC < minC * 0.25 and (oldCnt or 0) <= (count + 1) then
+		-- Intraday downward-lowball self-healing on next complete scan.
+		mMin = minC
+		mCnt = count
+		healedLowball = true
 	else
 		mMin = (minC < oldMinC) and minC or oldMinC
+		mCnt = newComplete and count or math.max(oldCnt or 0, count)
 	end
-	local mCnt = newComplete and count or math.max(oldCnt or 0, count)
+
 	local mMed = oldMedC
 	local mSec = oldSecC
 	local mergedHasDepth
-	if newHasDepth and not (unverifiedBrowse and oldComplete) then
+	local depthSpike = false
+	if newHasDepth and medC > 0 then
+		if oldHasDepth and (oldMedC or 0) > 0 and medC > oldMedC * 3 then
+			depthSpike = true
+		elseif (not oldHasDepth) and (not healedLowball) and oldMinC > 0 and medC > oldMinC * 3 and count <= 2 then
+			depthSpike = true
+		end
+	end
+	if newHasDepth and (not depthSpike) and not (unverifiedBrowse and oldHasDepth and (oldSecC or 0) > 0) then
 		mMed = medC
 		mSec = secondC
 		mergedHasDepth = true
@@ -1531,7 +1634,7 @@ function ArmoryDB.IngestBrowseBatch(batchRows, econKey)
 								if type(hRaw) == "string" then
 									local dList = unpackVariantHistory(hRaw)
 									local last = dList and dList[#dList]
-									if last and last.day == directDay and (math.floor((last.flags or 0) / 2) % 2 == 1) then
+									if last and last.day == directDay and ((last.flags or 0) % 2 == 1) and (last.secondC or 0) > 0 then
 										finalCopper = oldC
 									end
 								end

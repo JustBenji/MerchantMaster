@@ -6249,7 +6249,7 @@ do
 			and efDBMod.GetLadderEpoch(efEcon) == ladderEpochAfterDepth,
 			"EF-P1: Identical ITEM_SEARCH_RESULTS_UPDATED does not bump pricesEpoch/histEpoch/ladderEpoch")
 
-		-- Cheaper listing updates armoryMinPrices AND bumps pricesEpoch AND updates medC/secondC (even-length median: floor((95000+105000)/2)=100000)
+		-- Cheaper listing updates armoryMinPrices AND bumps pricesEpoch AND updates medC/secondC (log-geometric midpoint: round(sqrt(95000*105000))=99875)
 		mockSearchBuyouts = { 85000, 95000, 105000, 140000 }
 		listenerFrame._scripts.OnEvent(listenerFrame, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 10025, itemLevel = 0, itemSuffix = 0 })
 		check(efDBMod.GetPricesEpoch(efEcon) > epochAfterDepth,
@@ -6258,8 +6258,8 @@ do
 			"EF-P1: Cheaper ITEM_SEARCH_RESULTS_UPDATED updates armoryMinPrices to 85000")
 		local liveAfterCheap = efDBMod.GetVariantLiveStats("10025", efEcon)
 		check(liveAfterCheap and liveAfterCheap.minC == 85000 and liveAfterCheap.secondC == 95000
-			and liveAfterCheap.medC == 100000 and liveAfterCheap.hasDepth == true,
-			"EF-P1: Even-length median floor((95000+105000)/2)=100000 and secondC=95000 reflected in GetVariantLiveStats")
+			and liveAfterCheap.medC == 99875 and liveAfterCheap.hasDepth == true,
+			"EF-P1: Even-length log-geometric median round(sqrt(95000*105000))=99875 and secondC=95000 reflected in GetVariantLiveStats")
 
 		-- Subsequent complete browse scan on SAME DAY must preserve earlier medC/secondC/hasDepth while updating count
 		efDBMod.BeginScanSession(efEcon)
@@ -6269,9 +6269,9 @@ do
 		efDBMod.FinishBrowseScan(efEcon, false)
 		local afterReBrowse = efDBMod.GetVariantHistory("10025", efEcon)
 		check(afterReBrowse and afterReBrowse.latest.minC == 85000 and afterReBrowse.latest.count == 7
-			and afterReBrowse.latest.medC == 100000 and afterReBrowse.latest.secondC == 95000
+			and afterReBrowse.latest.medC == 99875 and afterReBrowse.latest.secondC == 95000
 			and afterReBrowse.latest.flags == 3 and afterReBrowse.latest.hasDepth == true,
-			"EF-P1: Same-day complete browse preserves earlier depth (medC=100000, secondC=95000, bit 0) while updating count=7")
+			"EF-P1: Same-day complete browse preserves earlier depth (medC=99875, secondC=95000, bit 0) while updating count=7")
 
 		-- SINGLE_ITEM_DEPTH_CAP = 64 & stride thinning beyond 32 samples
 		mockSearchBuyouts = {}
@@ -6398,9 +6398,9 @@ do
 		listenerFrame._scripts.OnEvent(listenerFrame, "AUCTION_HOUSE_CLOSED")
 		local rdLinked = efDBMod.GetVariantHistory("10025", repDepthEcon)
 		check(rdLinked and rdLinked.latest.minC == 10000 and rdLinked.latest.secondC == 20000
-			and rdLinked.latest.medC == 25000 and rdLinked.latest.count == 4
+			and rdLinked.latest.medC == 24495 and rdLinked.latest.count == 4
 			and rdLinked.latest.flags == 3 and rdLinked.latest.hasDepth == true,
-			"EF-P1: Replicate drain via IngestReplicateRow records min=10000, second=20000, even med=25000, count=4, flags=3")
+			"EF-P1: Replicate drain via IngestReplicateRow records min=10000, second=20000, log-geo med=24495, count=4, flags=3")
 		local rdDirect = efDBMod.GetVariantHistory("18407", repDepthEcon)
 		check(rdDirect and rdDirect.latest.minC == 15000 and rdDirect.latest.secondC == 35000
 			and rdDirect.latest.medC == 35000 and rdDirect.latest.count == 3
@@ -7091,6 +7091,104 @@ do
 			local sdAAgain = ns.BoECatalog.GetStaticDemand(idA, -1001234)
 			check(sdAAgain == sdA, "R2-P0-1: unknown sentinel suffix caches cleanly under staticCacheIlv")
 		end
+	end
+
+	-- Track A P0: Anti-Bait Ingestion Merge, Intraday Self-Healing, Spike Guard & Log-Body Median (4 tests)
+	do
+		local p0Econ = "Normal-Horde-P0"
+		local p0Day = math.floor(FIXED_TS / 86400)
+		local p0DB = {
+			armoryMinPrices = { [p0Econ] = {} },
+			armoryVariantHist = { [p0Econ] = {} },
+			armoryMeta = { [p0Econ] = { completeSeq = 1, lastScanAt = FIXED_TS, isPartial = false } },
+			armoryWishlist = {},
+		}
+		_G.MerchantMasterDB = p0DB
+		ArmoryDB.Init(p0DB)
+
+		-- P0-1: Upward 99g unverified Browse bait NEVER locks armoryVariantHist or armoryMinPrices,
+		-- AND when verified depth DOES reject <0.25x Browse, count=63 is NEVER grafted onto oldMinC!
+		ArmoryDB.BeginScanSession(p0Econ)
+		ArmoryDB.IngestBrowseBatch({
+			{ itemID = 10025, itemKey = { itemID = 10025, itemLevel = 0, itemSuffix = 0 }, minPrice = 999955, totalQuantity = 1 },
+		}, p0Econ)
+		ArmoryDB.FinishBrowseScan(p0Econ, false)
+		ArmoryDB.BeginScanSession(p0Econ)
+		ArmoryDB.IngestBrowseBatch({
+			{ itemID = 10025, itemKey = { itemID = 10025, itemLevel = 0, itemSuffix = 0 }, minPrice = 300, totalQuantity = 3 },
+		}, p0Econ)
+		ArmoryDB.FinishBrowseScan(p0Econ, false)
+		local hUp = ArmoryDB.GetVariantHistory("10025", p0Econ)
+		local pUp = ArmoryDB.GetPrice("10025", p0Econ)
+		check(hUp and hUp.latest and hUp.latest.minC == 300 and hUp.latest.count == 3 and pUp == 300,
+			"P0-1a: Unverified 99g Browse bait overwritten by normal 3s Browse (minC=" .. tostring(hUp and hUp.latest and hUp.latest.minC) .. ")")
+
+		-- Direct IngestBrowseBatch (not session) must also NOT lock on Browse-only prior (oldHasDepth == false)
+		p0DB.armoryMinPrices[p0Econ]["18407"] = "999955:2:" .. tostring(p0Day)
+		p0DB.armoryVariantHist[p0Econ]["18407"] = string.format("v1:%d,999955,0,0,1,2", p0Day)
+		p0DB.armoryMeta[p0Econ].completeSeq = 2
+		ArmoryDB.Init(p0DB)
+		ArmoryDB.IngestBrowseBatch({
+			{ itemID = 18407, itemKey = { itemID = 18407, itemLevel = 0, itemSuffix = 0 }, minPrice = 1698, totalQuantity = 63 },
+		}, p0Econ)
+		local pDirect = ArmoryDB.GetPrice("18407", p0Econ)
+		local hDirect = ArmoryDB.GetVariantHistory("18407", p0Econ)
+		check(pDirect == 1698 and hDirect and hDirect.latest and hDirect.latest.minC == 1698 and hDirect.latest.count == 63,
+			"P0-1b: Direct IngestBrowseBatch does not lock Browse-only 99g prior (pDirect=" .. tostring(pDirect) .. ")")
+
+		-- Verified depth day (flags=3, secondC=55000) rejects <0.25x Browse AND preserves old count=4 (NEVER grafts 63!)
+		p0DB.armoryMinPrices[p0Econ]["14136"] = "50000:2:" .. tostring(p0Day)
+		p0DB.armoryVariantHist[p0Econ]["14136"] = string.format("v1:%d,50000,60000,55000,4,3", p0Day)
+		ArmoryDB.Init(p0DB)
+		ArmoryDB.BeginScanSession(p0Econ)
+		ArmoryDB.IngestBrowseBatch({
+			{ itemID = 14136, itemKey = { itemID = 14136, itemLevel = 0, itemSuffix = 0 }, minPrice = 1000, totalQuantity = 63 },
+		}, p0Econ)
+		ArmoryDB.FinishBrowseScan(p0Econ, false)
+		local hVer = ArmoryDB.GetVariantHistory("14136", p0Econ)
+		check(hVer and hVer.latest and hVer.latest.minC == 50000 and hVer.latest.count == 4 and hVer.latest.hasDepth == true,
+			"P0-1c: Verified depth rejects <0.25x Browse without grafting count=63 (cnt=" .. tostring(hVer and hVer.latest and hVer.latest.count) .. ")")
+
+		-- P0-2: Downward 2s Browse lowball self-heals immediately on next complete Browse scan
+		p0DB.armoryVariantHist[p0Econ]["12998"] = string.format("v1:%d,200,0,0,1,2", p0Day)
+		ArmoryDB.Init(p0DB)
+		ArmoryDB.BeginScanSession(p0Econ)
+		ArmoryDB.IngestBrowseBatch({
+			{ itemID = 12998, itemKey = { itemID = 12998, itemLevel = 0, itemSuffix = 0 }, minPrice = 40000, totalQuantity = 2 },
+		}, p0Econ)
+		ArmoryDB.FinishBrowseScan(p0Econ, false)
+		local hHeal = ArmoryDB.GetVariantHistory("12998", p0Econ)
+		check(hHeal and hHeal.latest and hHeal.latest.minC == 40000 and hHeal.latest.count == 2,
+			"P0-2: Downward 2s Browse lowball self-heals to 40000 on next complete scan (got minC=" .. tostring(hHeal and hHeal.latest and hHeal.latest.minC) .. ")")
+
+		-- P0-3: Off-hours {99g, 99g} depth click does NOT overwrite clean 3s Browse day
+		local spikeBuyouts = { 990000, 990000 }
+		_G.C_AuctionHouse = {
+			GetNumItemSearchResults = function() return #spikeBuyouts end,
+			GetItemSearchResultInfo = function(_, idx)
+				return { buyoutAmount = spikeBuyouts[idx], quantity = 1 }
+			end,
+		}
+		p0DB.armoryVariantHist[p0Econ]["10025"] = string.format("v1:%d,300,0,0,3,2", p0Day)
+		ArmoryDB.Init(p0DB)
+		ns.DetectActiveEconomy = function() return p0Econ end
+		if type(ArmoryDB.IngestItemSearchResults) == "function" then
+			ArmoryDB.IngestItemSearchResults({ itemID = 10025, itemLevel = 0, itemSuffix = 0 }, p0Econ)
+		else
+			ArmoryDB.BeginScanSession(p0Econ)
+			ArmoryDB.IngestReplicateRow("|Hitem:10025|h[Shadoweave Mask]|h", 990000, nil, p0Econ, 2)
+			ArmoryDB.IngestReplicateRow("|Hitem:10025|h[Shadoweave Mask]|h", 990000, nil, p0Econ, 2)
+			ArmoryDB.FinishBrowseScan(p0Econ, true)
+		end
+		local hSpike = ArmoryDB.GetVariantHistory("10025", p0Econ)
+		check(hSpike and hSpike.latest and hSpike.latest.minC == 300 and hSpike.latest.medC == 0 and hSpike.latest.hasDepth == false,
+			"P0-3: Off-hours {99g, 99g} 2-listing depth spike does NOT overwrite clean 3s Browse day (medC=" .. tostring(hSpike and hSpike.latest and hSpike.latest.medC) .. ")")
+
+		-- P0-4: Log-body sample median via MarketDefense strips {3s09c, 99g99s55c} -> 309 AND {2s, 4g50s, 4g60s, 4g80s} -> ~4g55s
+		local m1 = ns.MarketDefense.NormalizeSeriesInto(nil, { 309, 999955 }, 2, true, true)
+		local m2 = ns.MarketDefense.NormalizeSeriesInto(nil, { 200, 45000, 46000, 48000 }, 4, true, true)
+		check(m1 == 309, "P0-4a: Log-body collapses {3s09c, 99g99s55c} to 309c (got " .. tostring(m1) .. ")")
+		check(m2 >= 45000 and m2 <= 46500, "P0-4b: Log-body strips 2s lowball in {2s, 4g50s, 4g60s, 4g80s} (got " .. tostring(m2) .. ")")
 	end
 	_G.C_AuctionHouse = prevCAH
 	ns.DetectActiveEconomy = prevDet

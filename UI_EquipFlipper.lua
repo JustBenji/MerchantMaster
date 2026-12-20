@@ -206,7 +206,7 @@ C.DEFAULT_FILTERS = {
 	hideDepositTraps = true,
 	hideCraftedGlut = true,
 	maxStock = 3,            -- 0 = Unlimited
-	maxDmr = 0.20,           -- 0.20 strict default | 0.35 relaxed | 0 all
+	maxDmr = 0.35,           -- 0.35 default (matches engine dmrTrapThreshold) | 0.20 strict | 0 all
 	durationHours = 8,       -- 8 | 2
 	listFilter = "all",      -- "all" | "good" | "bad" | "any"
 	sweepMode = false,
@@ -248,27 +248,27 @@ C.OVERVIEW_COLS = {
 -- Sub-view 2: Flip Opportunities (11 columns: 820px + 59px gaps = 879px <= 893px; min 692 + 59 = 751px <= 776px)
 C.OPP_COLS = {
 	{ key = "name",            label = "Item",     width = 184, minWidth = 136, grow = 1.6,  align = "LEFT",   defaultAsc = true,  icon = true,
-	  hint = "Quality-colored Base of Suffix. Max 1 status tag ([+]/[!] or [UC]). Right-click: menu; Alt+Click: Deep Analysis; Shift-click: link." },
+	  hint = "Quality-colored Base of Suffix. Max 1 tag ([UC], [Bait], [FEEDER], [LVL], [<MAT], [Low!], [Wick], [+]/[!] ). Right-click: menu; Alt+Click: Deep; Shift-click: link." },
 	{ key = "effLv",           label = "Lv",       width = 30,  minWidth = 26,  grow = 0,    align = "RIGHT",  defaultAsc = false,
 	  hint = "Effective required level (twink caps 19/29/39/49 shown in tooltip)." },
 	{ key = "catLabel",        label = "Cat",      width = 52,  minWidth = 44,  grow = 0,    align = "LEFT",   defaultAsc = true,
 	  hint = "Equipment category (Cloth, Lthr, Mail, Plte, Jwl, 1H, 2H, Shld, Rng)." },
 	{ key = "liveCount",       label = "Qty",      width = 40,  minWidth = 34,  grow = 0,    align = "RIGHT",  defaultAsc = false,
-	  hint = "Active AH count (green <=3, warn 7+, 2x in Sweep, 1? muted when browse-only unverified)." },
+	  hint = "Active AH count (green <=3, amber N? on unverified Browse, warn when rivals+subs >=8, Nx in Sweep)." },
 	{ key = "buyCopper",       label = "Buy",      width = 80,  minWidth = 70,  grow = 0.35, align = "RIGHT",  defaultAsc = true,  currencySection = C.CURRENCY_SECTION,
 	  hint = "Lowest live AH buyout price (or Total Buyout Cost across qualifying units in Sweep View)." },
 	{ key = "safeExitCap",     label = "Exit Cap", width = 88,  minWidth = 76,  grow = 0.4,  align = "RIGHT",  defaultAsc = false, currencySection = C.CURRENCY_SECTION,
-	  hint = "M5 dual-gate exit price: T1-T4 badge + safeExitCap (^ = uncapped fair clear, ~ = suffix-blind prior)." },
+	  hint = "Safe exit price: T1-T4 badge + safeExitCap (amber ! = uncapped fair clear, ~ = base-anchor prior)." },
 	{ key = "sellOddsPct",     label = "Odds",     width = 48,  minWidth = 42,  grow = 0,    align = "RIGHT",  defaultAsc = false,
-	  hint = "Calibrated 48h sell-through odds (>=54% green, 50-53% blue, <50% warn)." },
+	  hint = "Competing-risks sell odds (>=35% green, 22-34% blue, 12-21% warn, <12% red)." },
 	{ key = "confGrade",       label = "Conf",     width = 40,  minWidth = 34,  grow = 0,    align = "CENTER", defaultAsc = true,
-	  hint = "Confidence grade pill: A (T1/personal or n>=10), B (T2/n>=4), C (T3/clean peer), D (T4/thin)." },
+	  hint = "Confidence grade: A (T1 realized), B (T2 clean capped), C (T3 peer / thin T2), D (T4 / bait / dump)." },
 	{ key = "dmr",             label = "DMR",      width = 46,  minWidth = 40,  grow = 0,    align = "RIGHT",  defaultAsc = true,
 	  hint = "Deposit-to-Margin Ratio (<=15% green, 16-20% blue, 21-35% warn, >35% or ? danger)." },
 	{ key = "netProfit",       label = "Net",      width = 86,  minWidth = 74,  grow = 0.4,  align = "RIGHT",  defaultAsc = false, currencySection = C.CURRENCY_SECTION,
-	  hint = "Estimated net profit after AH cut and expected deposit burn (or Sweep Net in Sweep View)." },
+	  hint = "Estimated net profit after AH cut and expected deposit burn (~ prefix = unverified/low-trust; Sweep Net in Sweep View)." },
 	{ key = "actions",         label = "Act",      width = 126, minWidth = 116, grow = 0,    align = "CENTER", noSort = true, isAction = true,
-	  hint = "[Buy]/[Swp] AH verify, [Q] pin to session Queue, [T] start Market Test, [...] actions menu." },
+	  hint = "[Buy]/[Chk]/[Swp] AH verify, [Q] pin to session Queue, [T] start Market Test, [...] actions menu." },
 }
 
 C.VALID_OPP_SORT_COLS = {}
@@ -353,6 +353,7 @@ S._paletteEpoch = 1
 S._renderPal = nil
 S._ttClsParts = {}
 S._ttRoleParts = {}
+S._kpiRois = {}
 S._verifyQueue = {}
 S._verifyQueueByKey = {}
 S._verifyQueueStatus = {}
@@ -587,7 +588,8 @@ function H.applyUiOppFilters(rows)
 			local cg = r.confGrade or "D"
 			local odds = H.safeNum(r.sellOddsPct, 0) or 0
 			local d = r.dmr
-			if (cg ~= "A" and cg ~= "B") or odds < 50 or r.depositUnknown == true or d == nil or d > 0.20 + 1e-6 then
+			if (cg ~= "A" and cg ~= "B") or odds < 22 or r.isBaitTrap == true or r.isLowballVerify == true
+				or r.depositUnknown == true or d == nil or d > 0.20 + 1e-6 then
 				ok = false
 			end
 		elseif ok and presetF == "high_profit" then
@@ -1485,46 +1487,124 @@ function H.showOpportunityTooltip(owner, row)
 	gt:AddLine(format("Lv %d%s | %s | %d active | %s",
 		lv, twinkTag, tostring(row.slotKey or row.catLabel or "-"), row.liveCount or 1, depthTag), 0.72, 0.76, 0.84)
 
-	-- Block 2: Pricing (M5 Dual-Gate)
+	-- Block 2: Plain-English 5-Line "Why this price?" Waterfall (0 per-hover table allocs)
 	gt:AddLine(" ", 1, 1, 1)
 	local fairVal = row.fairClearPrice or row.rawAvgSellCopper or row.targetEvalPrice or 0
 	local capVal = row.safeExitCap or row.targetEvalPrice or 0
+	local wf = row.wickFlags or 0
+	local hasWickUpper = (floor(wf / 8) % 2 == 1)
+	local hasWickLower = (floor(wf / 16) % 2 == 1)
+	local hasWickAsk2 = (wf % 2 == 1)
+	local hasWickAsk1 = (floor(wf / 2) % 2 == 1)
+	local hasWickBrowse = (floor(wf / 4) % 2 == 1)
+	local hasRgLow = (floor(wf / 32) % 2 == 1)
+	local hasRgHigh = (floor(wf / 64) % 2 == 1)
+
+	-- Line 1: Market Body
+	local bodyLine
+	if tier == 1 then
+		bodyLine = format("1. Body: %s (%d personal sold; T1 realized)", H.formatMoney(fairVal), row.personalSoldCount or 0)
+	elseif tier == 2 then
+		local wickNote = ""
+		if hasWickUpper and hasWickLower then
+			wickNote = "; high & low wicks ignored"
+		elseif hasWickUpper then
+			wickNote = "; high wick ignored"
+		elseif hasWickLower then
+			wickNote = "; lowball wick ignored"
+		end
+		bodyLine = format("1. Body: %s (%dd ask body%s)", H.formatMoney(row.histMed or fairVal), row.histDays or 0, wickNote)
+	elseif tier == 3 then
+		bodyLine = format("1. Peer Est: %s (Base %s x %.2fx '%s', n=%d)",
+			H.formatMoney(fairVal), H.formatMoney(row.baseAnchorCopper or 0),
+			row.peerMult or 1.0, tostring(row.canonicalSuffixName or "-"), row.peerCount or 0)
+	else
+		bodyLine = format("1. Prior: %s (T4 no-signal manual test)", H.formatMoney(fairVal))
+	end
+	gt:AddLine(bodyLine, 0.92, 0.94, 0.98, true)
+
+	-- Line 2: Live Wall Check
+	local wallLine
+	local liveCnt = row.liveCount or 1
+	local liveSec = row.liveSecondC or 0
+	if hasWickAsk2 then
+		wallLine = format("2. Live Wall: Ask #2 %s ignored as high wick (%s)", H.formatMoney(liveSec), depthTag)
+	elseif (row.hasDepth == true or row.hasLadder == true) and liveSec > 0 then
+		wallLine = format("2. Live Wall: Ask #1 %s vs Ask #2 %s -> cap %s (Exact)",
+			H.formatMoney(row.buyCopper or 0), H.formatMoney(liveSec), H.formatMoney(row.wallCap or floor(liveSec * 0.97)))
+	elseif (row.hasDepth ~= true and row.hasLadder ~= true) and liveCnt >= 3 then
+		wallLine = format("2. Live Wall: %d listed (Browse only - click Chk to verify Ask #2; capped 1.25x)", liveCnt)
+	else
+		wallLine = format("2. Live Wall: %d listed (%s)", liveCnt, depthTag)
+	end
+	gt:AddLine(wallLine, 0.84, 0.88, 0.94, true)
+
+	-- Line 3: Safe Exit Cap (shows Fair Clear -> Safe Exit Cap transparently)
 	local subNm = H.safeStr(row.compCeilingSubName) or H.safeStr(row.compSubstituteName)
-	local capInfo = ""
+	local capSrc = row.compCeilingSource or "Comp"
+	local isBounded = (row.compCeilingCopper ~= nil and row.compCeilingCopper > 0) or (row.isCompCapped == true) or (tier == 1)
 	if row.isCompCapped and subNm then
-		local subAsk = row.compCeilingAsk and (" @ " .. H.formatMoney(row.compCeilingAsk)) or ""
-		capInfo = format(" (95%% of %s%s)", subNm, subAsk)
-	end
-	gt:AddLine(format("Fair Clear: %s  |  Safe Exit Cap: %s%s",
-		H.formatMoney(fairVal), H.formatMoney(capVal), capInfo), 1, 0.84, 0.25, true)
-	local pLines = row.priceTooltipLines
-	if type(pLines) ~= "table" and eng and type(eng.GetPriceTooltipLines) == "function" then
-		pLines = eng.GetPriceTooltipLines(row)
-	end
-	local srcDetail = (type(pLines) == "table" and type(pLines[1]) == "string" and pLines[1] ~= "")
-		and pLines[1] or (row.priceTierLabel or C.TIER_FULL_LABEL[tier] or "Test the Market")
-	gt:AddLine(format("Source: [%s] T%d %s", srcCode, tier, srcDetail), 0.92, 0.94, 0.98, true)
-	if row.isBaseAnchorPrior or row.singleSellerAsk or row.wallClamped then
-		local cls = S._ttClsParts
-		for i = #cls, 1, -1 do cls[i] = nil end
-		if row.isBaseAnchorPrior then cls[#cls + 1] = "Base-anchor prior" end
-		if row.singleSellerAsk then cls[#cls + 1] = "1-seller ask" end
-		if row.wallClamped then cls[#cls + 1] = "Wall-clamped" end
-		gt:AddLine("Warn: " .. tconcat(cls, " | "), 1.0, 0.72, 0.30, true)
+		local subAsk = (row.compCeilingAsk and (capSrc == "L1a" or capSrc == "L1b")) and (" @ " .. H.formatMoney(row.compCeilingAsk)) or ""
+		gt:AddLine(format("3. Fair Clear: %s -> Safe Exit Cap: %s (%s: %s%s)", H.formatMoney(fairVal), H.formatMoney(capVal), capSrc, subNm, subAsk), 1, 0.84, 0.25, true)
+	elseif isBounded and (row.compCeilingCopper or 0) > 0 then
+		gt:AddLine(format("3. Fair Clear: %s | Safe Exit Cap: %s (under %s %s)", H.formatMoney(fairVal), H.formatMoney(capVal), capSrc, H.formatMoney(row.compCeilingCopper)), 1, 0.84, 0.25, true)
+	elseif tier == 1 then
+		gt:AddLine(format("3. Fair Clear: %s | Safe Exit Cap: %s (T1 personal)", H.formatMoney(fairVal), H.formatMoney(capVal)), 0.35, 0.90, 0.50, true)
+	else
+		gt:AddLine(format("3. Fair Clear: %s | Safe Exit Cap: %s (Uncapped - no substitute ceiling)", H.formatMoney(fairVal), H.formatMoney(capVal)), 1.0, 0.72, 0.30, true)
 	end
 
-	-- Block 3: Odds & Risk
-	gt:AddLine(" ", 1, 1, 1)
+	-- Line 4: Competition & Competing-Risks Fill Odds
 	local oddsVal = H.safeNum(row.sellOddsPct, nil)
 	local oddsStr = (oddsVal ~= nil) and format("%.0f%%", oddsVal) or "-"
 	local confStr = tostring(row.confGrade or "D")
 	local ttsStr = (row.personalMedianTtsHours ~= nil) and format("%.0fh", row.personalMedianTtsHours) or "-"
-	gt:AddLine(format("Sell Odds: %s (Conf %s) | Exp Relists: %.1f (%.1f failed) | TTS: %s",
-		oddsStr, confStr, row.expRelists or 1.0, row.expFailedRelists or max(0, (row.expRelists or 1.0) - 1.0), ttsStr), 0.45, 0.85, 1.0, true)
-	local durRec = (row.needsShortDuration == true or (row.dmr or 0) > 0.20) and "2h (DMR > 20%)" or "8h (use 2h if DMR > 20%)"
-	gt:AddLine("List: " .. durRec .. " | Stop-Loss: 48h or 25% gross dep", 0.78, 0.82, 0.88, true)
+	local durHrs = row.durationHours or S.filters.durationHours or C.DEFAULT_DURATION_HOURS
+	local exactRiv = max(0, (row.competitiveCount or liveCnt) - 1)
+	local subRiv = row.compSubCount or 0
+	local ucRisk = row.undercutRiskPct or 0
+	gt:AddLine(format("4. Rivals: %d exact + %d slot subs | Sell Odds: %s (%dh, Conf %s) | UC risk: %d%% | Relists: %.1f | TTS: %s",
+		exactRiv, subRiv, oddsStr, durHrs, confStr, ucRisk, row.expRelists or 1.0, ttsStr), 0.45, 0.85, 1.0, true)
 
-	-- Block 4: Net Math
+	-- Line 5: Trust / Wick / Craft / Floor Alerts (zero allocs, reuse S._ttClsParts)
+	local cls = S._ttClsParts
+	for i = #cls, 1, -1 do cls[i] = nil end
+	if row.isBaitTrap == true then
+		cls[#cls + 1] = "[BAIT TRAP: " .. tostring(row.baitReason or "WICK") .. "]"
+	end
+	if hasWickUpper or hasWickAsk2 then cls[#cls + 1] = "[UPWARD WICK DROPPED]" end
+	if row.isLowballVerify == true or hasWickAsk1 or hasWickBrowse then
+		cls[#cls + 1] = "[LOWBALL - VERIFY DEPTH]"
+	end
+	if row.singleSellerAsk == true then cls[#cls + 1] = "[1-SELLER ASK]" end
+	if tier == 2 and (row.personalSoldCount or 0) == 0 then cls[#cls + 1] = "[ASK-ONLY: 0 SALES]" end
+	if (liveCnt + subRiv) >= 8 then cls[#cls + 1] = format("[CROWDED SUBS: %d]", liveCnt + subRiv) end
+	if hasRgLow or hasRgHigh then cls[#cls + 1] = "[REAGENT WICK NORMALIZED]" end
+	if #cls > 0 then
+		gt:AddLine("5. Alerts: " .. tconcat(cls, " "), row.isBaitTrap and 1.0 or 1.0, row.isBaitTrap and 0.40 or 0.72, row.isBaitTrap and 0.40 or 0.30, true)
+	end
+	if row.hasRecipe == true then
+		local mt = row.craftMoatTier or 0
+		local cCode = tostring(row.craftRiskCode or (row.isCraftedGlut and "CRAFT_FEEDER" or "CRAFT_OK"))
+		local matStr = row.baseCraftCost and H.formatMoney(row.baseCraftCost) or "?"
+		gt:AddLine(format("Craft: Moat M%d | Mats: %s | %s", mt, matStr, cCode),
+			row.isBelowMatSteal and 0.35 or (row.isCraftedGlut and 1.0 or 0.78),
+			row.isBelowMatSteal and 0.88 or (row.isCraftedGlut and 0.45 or 0.82),
+			row.isBelowMatSteal and 0.90 or (row.isCraftedGlut and 0.45 or 0.88), true)
+	end
+	if (row.hardFloorCopper or 0) > 0 then
+		gt:AddLine(format("Hard Floor: %s (%s, %d%% recovery | Max Loss: %s)",
+			H.formatMoney(row.hardFloorCopper), tostring(row.hardFloorSource or "vendor"),
+			row.hardFloorRecoveryPct or 0, H.formatMoney(row.maxLossCopper or 0)), 0.72, 0.86, 0.78, true)
+	end
+	if row.suggest2hHint == true and type(row.hint2hText) == "string" then
+		gt:AddLine(row.hint2hText .. " | Stop-Loss: 48h or 25% gross dep", 0.45, 0.88, 1.0, true)
+	else
+		local durRec = (row.needsShortDuration == true or (row.dmr or 0) > 0.20) and "2h (DMR > 20%)" or "8h (use 2h if DMR > 20%)"
+		gt:AddLine("List: " .. durRec .. " | Stop-Loss: 48h or 25% gross dep", 0.78, 0.82, 0.88, true)
+	end
+
+	-- Block 4: Net Math (clamp ROI display at >999%)
 	gt:AddLine(" ", 1, 1, 1)
 	local cutPct = floor((row.ahCutRate or 0.05) * 100 + 0.5)
 	local cutCopper = floor(capVal * (row.ahCutRate or 0.05) + 0.5)
@@ -1537,16 +1617,21 @@ function H.showOpportunityTooltip(owner, row)
 		local dmrPctStr = (row.dmr ~= nil) and format("%.0f%%", row.dmr * 100) or "-"
 		gt:AddLine(format("Buy: %s | Cut (%d%%): -%s | Burn: -%s | DMR: %s",
 			H.formatMoney(row.buyCopper), cutPct, H.formatMoney(cutCopper), H.formatMoney(row.expDepositBurn or 0), dmrPctStr), 0.92, 0.94, 0.98, true)
+		local roiV = row.roiPct or 0
+		local roiDisp = (roiV > 999) and ">999%" or format("%+.0f%%", roiV)
 		gt:AddDoubleLine(
 			"Net Profit (ROI %)",
-			format("%s (%+.0f%%)", H.formatMoney(row.netProfit, true), row.roiPct or 0),
+			format("%s (%s)", H.formatMoney(row.netProfit, true), roiDisp),
 			0.75, 0.78, 0.84, profR, profG, profB
 		)
 	end
 	local flags = S._ttRoleParts
 	for i = #flags, 1, -1 do flags[i] = nil end
 	if row.isCompCapped then flags[#flags + 1] = "[CompCap]" end
-	if row.isCraftedGlut then flags[#flags + 1] = "[Glut]" end
+	if row.isBaitTrap then flags[#flags + 1] = "[Bait]" end
+	if row.isLowballVerify then flags[#flags + 1] = "[Low!]" end
+	if row.isBelowMatSteal then flags[#flags + 1] = "[<MAT]" end
+	if row.isCraftedGlut then flags[#flags + 1] = (row.craftRiskCode == "LEVELING_DUMP" or row.craftRiskCode == "DUD_ROLL_DUMP") and "[LVL]" or "[FEEDER]" end
 	if row.isDepositTrap then flags[#flags + 1] = "[Trap]" end
 	if row.listStatus == "good" then flags[#flags + 1] = "[GoodList]" end
 	if row.listStatus == "bad" then flags[#flags + 1] = "[BadList]" end
@@ -1756,7 +1841,7 @@ function H.bindOverviewRow(r, data, tbl)
 	if c.medSellOddsPct and c.medSellOddsPct.fs then
 		if data.medSellOddsPct ~= nil then
 			local mo = H.safeNum(data.medSellOddsPct, 0) or 0
-			local oHex = (mo >= 54) and okHex or ((mo >= 50) and blueHex or warnHex)
+			local oHex = (mo >= 35) and okHex or ((mo >= 22) and blueHex or ((mo >= 12) and warnHex or badHex))
 			c.medSellOddsPct.fs:SetText(format("|cff%s%.0f%%|r", oHex, mo))
 		else
 			c.medSellOddsPct.fs:SetText(dash)
@@ -2004,13 +2089,27 @@ function H.bindOppRow(r, data, tbl)
 		end
 		if c.name.fs then
 			local qHex = H.qualityHex(data.quality, pal)
+			local wf = data.wickFlags or 0
+			local hasUpperWick = (wf % 2 == 1) or (floor(wf / 8) % 2 == 1)
 			local prefix = ""
 			if data.isUndercut == true then
 				prefix = ""
+			elseif data.isBaitTrap == true then
+				prefix = "|cff" .. badHex .. "[Bait]|r "
+			elseif data.isCraftedGlut == true and (data.craftRiskCode == "LEVELING_DUMP" or data.craftRiskCode == "DUD_ROLL_DUMP") then
+				prefix = "|cff" .. badHex .. "[LVL]|r "
+			elseif data.isCraftedGlut == true then
+				prefix = "|cff" .. badHex .. "[FEEDER]|r "
+			elseif data.isLowballVerify == true then
+				prefix = "|cff" .. warnHex .. "[Low!]|r "
+			elseif hasUpperWick then
+				prefix = "|cff" .. warnHex .. "[Wick]|r "
 			elseif data.listStatus == "good" then
 				prefix = "|cff" .. okHex .. "[+]|r "
 			elseif data.listStatus == "bad" then
 				prefix = "|cff" .. badHex .. "[!]|r "
+			elseif data.isBelowMatSteal == true then
+				prefix = "|cff" .. blueHex .. "[<MAT]|r "
 			end
 			c.name.fs:SetText(prefix .. "|cff" .. qHex .. tostring(data.name or "-") .. "|r")
 		end
@@ -2021,8 +2120,9 @@ function H.bindOppRow(r, data, tbl)
 	if c.catLabel and c.catLabel.fs then
 		c.catLabel.fs:SetText(tostring(data.catLabel or "-"))
 	end
+	local hasDepth = (data.hasDepth == true or data.hasLadder == true)
+	local cnt = floor(H.safeNum(data.liveCount, 1) or 1)
 	if c.liveCount and c.liveCount.fs then
-		local hasDepth = (data.hasDepth == true or data.hasLadder == true)
 		if sweepOn then
 			if data.sweepExact == true then
 				local sq = floor(H.safeNum(data.sweepQty, 0) or 0)
@@ -2032,10 +2132,10 @@ function H.bindOppRow(r, data, tbl)
 				c.liveCount.fs:SetText("|cff" .. mutedHex .. "1?|r")
 			end
 		elseif not hasDepth then
-			c.liveCount.fs:SetText("|cff" .. mutedHex .. "1?|r")
+			c.liveCount.fs:SetText(format("|cff%s%d?|r", warnHex, cnt))
 		else
-			local cnt = floor(H.safeNum(data.liveCount, 1) or 1)
-			local qHex = (cnt <= 3) and okHex or ((cnt >= 7) and warnHex or blueHex)
+			local totalComp = cnt + (data.compSubCount or 0)
+			local qHex = (cnt >= 7 or totalComp >= 8) and warnHex or ((cnt <= 3) and okHex or blueHex)
 			c.liveCount.fs:SetText(format("|cff%s%d|r", qHex, cnt))
 		end
 	end
@@ -2043,9 +2143,13 @@ function H.bindOppRow(r, data, tbl)
 		local buyVal = sweepOn and (data.totalBuyCopper or data.buyCopper) or data.buyCopper
 		c.buyCopper.fs:SetText(H.formatMoney(buyVal))
 	end
+	local tier = data.priceTier or 4
+	local isBounded = (data.compCeilingCopper ~= nil and data.compCeilingCopper > 0) or (data.isCompCapped == true) or (tier == 1)
 	if c.safeExitCap and c.safeExitCap.fs then
-		local tier = data.priceTier or 4
 		local tHex = H.tierHex(tier, pal)
+		if tier == 2 and (data.confGrade == "C" or data.confGrade == "D" or data.singleSellerAsk == true or (data.wickFlags or 0) > 0) then
+			tHex = warnHex
+		end
 		local badge = format("|cff%sT%d|r ", tHex, tier)
 		local tgtVal = sweepOn and data.totalSellCopper or nil
 		if tgtVal == nil then tgtVal = data.safeExitCap end
@@ -2056,8 +2160,8 @@ function H.bindOppRow(r, data, tbl)
 			if not sweepOn then
 				if data.isBaseAnchorPrior then
 					suf = "|cff" .. mutedHex .. "~|r"
-				elseif not data.isCompCapped and data.fairClearPrice and data.fairClearPrice > 0 and tgtVal >= data.fairClearPrice then
-					suf = "|cff" .. mutedHex .. "^|r"
+				elseif not isBounded then
+					suf = "|cff" .. warnHex .. "!|r"
 				end
 			end
 			c.safeExitCap.fs:SetText(badge .. H.formatMoney(tgtVal) .. suf)
@@ -2068,7 +2172,7 @@ function H.bindOppRow(r, data, tbl)
 	if c.sellOddsPct and c.sellOddsPct.fs then
 		local ov = H.safeNum(data.sellOddsPct, nil)
 		if ov ~= nil then
-			local oHex = (ov >= 54) and okHex or ((ov >= 50) and blueHex or warnHex)
+			local oHex = (ov >= 35) and okHex or ((ov >= 22) and blueHex or ((ov >= 12) and warnHex or badHex))
 			c.sellOddsPct.fs:SetText(format("|cff%s%.0f%%|r", oHex, ov))
 		else
 			c.sellOddsPct.fs:SetText(dash)
@@ -2093,18 +2197,28 @@ function H.bindOppRow(r, data, tbl)
 			end
 		end
 	end
+	local isLowTrust = (data.isLowballVerify == true) or (data.isBaitTrap == true)
+		or (data.confGrade == "C") or (data.confGrade == "D")
+		or (not isBounded) or ((not hasDepth) and cnt >= 3)
 	if c.netProfit and c.netProfit.fs then
 		local netVal = sweepOn and (data.sweepNetProfit ~= nil and data.sweepNetProfit or data.netProfit) or data.netProfit
 		if data.depositUnknown or netVal == nil then
 			c.netProfit.fs:SetText("|cff" .. badHex .. "?|r")
 		else
-			c.netProfit.fs:SetText(H.formatMoney(netVal, true))
+			local netPfx = isLowTrust and ("|cff" .. warnHex .. "~|r") or ""
+			c.netProfit.fs:SetText(netPfx .. H.formatMoney(netVal, true))
 		end
 	end
 	if c.actions then
 		if c.actions.buyBtn then
 			local isSwpBtn = sweepOn and ((H.safeNum(data.sweepQty, 0) or 0) >= 2)
-			H.setBtnText(c.actions.buyBtn, isSwpBtn and "Swp" or "Buy")
+			local btnLbl = isSwpBtn and "Swp" or (isLowTrust and "Chk" or "Buy")
+			local wantVar = (isSwpBtn or not isLowTrust) and "primary" or "secondary"
+			H.setBtnText(c.actions.buyBtn, btnLbl)
+			if c.actions.buyBtn._lastVariant ~= wantVar then
+				c.actions.buyBtn._lastVariant = wantVar
+				H.setBtnVariant(c.actions.buyBtn, wantVar)
+			end
 		end
 		if c.actions.queueBtn then
 			local qKey = data.variantKey or tostring(data.itemID or "")
@@ -2763,8 +2877,8 @@ end
 
 function H.updateTestPopoverPreview(pop)
 	if not pop then return end
-	local hrs = C.DEFAULT_DURATION_HOURS
 	local row = pop._row
+	local hrs = (row and row.needsShortDuration == true) and 2 or (S.filters.durationHours or C.DEFAULT_DURATION_HOURS)
 	local maxRel = max(0, floor(H.safeNum(pop.relBox and pop.relBox:GetText(), row and row.maxRelists or 5) or 0))
 	local depPer = (row and H.safeNum(row.depPerRelist, nil)) or 100
 	if row and row.vendorSell ~= nil and type(ns.GetForeverAuctionDeposit) == "function" then
@@ -2774,9 +2888,10 @@ function H.updateTestPopoverPreview(pop)
 		end
 	end
 	pop._depPerRelist = depPer
+	pop._durationHours = hrs
 	if pop.previewFs then
-		pop.previewFs:SetText(format("Deposit/relist: %s  |  Budget: %s",
-			H.formatMoney(depPer), H.formatMoney(depPer * maxRel)))
+		pop.previewFs:SetText(format("Deposit/relist (%dh): %s  |  Budget: %s",
+			hrs, H.formatMoney(depPer), H.formatMoney(depPer * maxRel)))
 	end
 end
 
@@ -2786,7 +2901,7 @@ function H.openTestPopover(row)
 	local pop = B.ensureTestPopover()
 	if not pop then return false end
 	pop._row = row
-	local targetDef = row.avgSellCopper or row.testTargetCopper or floor((row.buyCopper or 10000) * 1.5)
+	local targetDef = row.safeExitCap or row.avgSellCopper or row.testTargetCopper or floor((row.buyCopper or 10000) * 1.5)
 	local maxRelDef = H.safeNum(row.maxRelists, 5) or 5
 
 	pop.itemFs:SetText(tostring(row.name or "BoE Item"))
@@ -2819,11 +2934,12 @@ function H.confirmTestPopover(pop)
 		return
 	end
 	local maxRel = max(0, floor(H.safeNum(pop.relBox:GetText(), pop._row.maxRelists or 5) or 0))
+	local hrs = pop._durationHours or ((pop._row and pop._row.needsShortDuration == true) and 2 or (S.filters.durationHours or C.DEFAULT_DURATION_HOURS))
 	local testRec = EFUI.StartTestFromRow(pop._row, {
 		buyCopper = buyCopper,
 		targetCopper = targetCopper,
 		maxRelists = maxRel,
-		durationHours = C.DEFAULT_DURATION_HOURS,
+		durationHours = hrs,
 		depPerRelist = pop._depPerRelist,
 	})
 	if testRec then
@@ -3531,18 +3647,18 @@ function B.buildSubViewPanes(body, v)
 	v.sweepViewBtn:SetPoint("LEFT", v.listFilterBtn, "RIGHT", 3, 0)
 	H.attachTooltip(v.sweepViewBtn, "Sweep View", "Toggle multi-unit Sweep View (Tot Buy, Tot Sell, Sweep Net, Swp action) for depth-verified ladders.", "ANCHOR_BOTTOM")
 
-	v.maxDmrBtn = H.makeBtn(oppBar, "DMR <=20%", 70, 22, "primary", function()
-		local cur = H.safeNum(S.filters.maxDmr, 0.20) or 0.20
-		local nextVal = 0.20
-		if abs(cur - 0.20) < 0.005 then
-			nextVal = 0.35
-		elseif abs(cur - 0.35) < 0.005 then
+	v.maxDmrBtn = H.makeBtn(oppBar, "DMR <=35%", 70, 22, "primary", function()
+		local cur = H.safeNum(S.filters.maxDmr, 0.35) or 0.35
+		local nextVal = 0.35
+		if abs(cur - 0.35) < 0.005 then
+			nextVal = 0.20
+		elseif abs(cur - 0.20) < 0.005 then
 			nextVal = 0
 		end
 		EFUI.SetFilterOption("maxDmr", nextVal)
 	end, { pill = true, fontSize = 10 })
 	v.maxDmrBtn:SetPoint("LEFT", v.sweepViewBtn, "RIGHT", 3, 0)
-	H.attachTooltip(v.maxDmrBtn, "Max DMR Gate (3-State)", "Cycles Deposit-to-Margin Ratio gate: <=20% (Strict default) -> <=35% (Relaxed) -> All.", "ANCHOR_BOTTOM")
+	H.attachTooltip(v.maxDmrBtn, "Max DMR Gate (3-State)", "Cycles Deposit-to-Margin Ratio gate: <=35% (Default, shows amber 20-35% caution + 2h tip) -> <=20% (Strict) -> All.", "ANCHOR_BOTTOM")
 
 	v.oppResetBtn = H.makeBtn(oppBar, "Reset", 48, 22, "secondary", function()
 		EFUI.ResetFilters()
@@ -3610,11 +3726,11 @@ function B.buildSubViewPanes(body, v)
 	if v.minRoiBox.SetNumeric then v.minRoiBox:SetNumeric(true) end
 	v.minRoiBox:SetPoint("LEFT", v.minRoiLbl, "RIGHT", 3, 0)
 
-	v.hideGlutBtn = H.makeBtn(oppBar, "Hide Glut: ON", 80, 22, "primary", function()
+	v.hideGlutBtn = H.makeBtn(oppBar, "No Feeder: ON", 84, 22, "primary", function()
 		EFUI.SetFilterOption("hideCraftedGlut", not S.filters.hideCraftedGlut)
 	end, { pill = true, fontSize = 10 })
 	v.hideGlutBtn:SetPoint("LEFT", v.minRoiBox, "RIGHT", 6, 0)
-	H.attachTooltip(v.hideGlutBtn, "Hide Crafted Gluts", "Hide craftable items with heavy supply or cheap craft traps (keeps true steals and rare 1/N rolls).", "ANCHOR_BOTTOM")
+	H.attachTooltip(v.hideGlutBtn, "Hide Crafted Feeders & Dumps", "Hide elastic craft feeders, supply floods, leveling dumps, and dud rolls (keeps verified [<MAT] bargains and rare 1/N rolls).", "ANCHOR_BOTTOM")
 
 	v.maxStockLbl = H.makeFS(oppBar, 10, "regular", "LEFT")
 	v.maxStockLbl:SetWidth(34)
@@ -3647,7 +3763,7 @@ function B.buildSubViewPanes(body, v)
 			EFUI.SetFilterOption("presetFilter", pr.key)
 		end, { pill = true, fontSize = 10 })
 		pbtn:SetPoint("LEFT", prevPreset, "RIGHT", (i == 1) and 8 or 3, 0)
-		local tipTxt = (pr.key == "safe") and "Conf A/B + Odds >= 50% + DMR <= 20%."
+		local tipTxt = (pr.key == "safe") and "Conf A/B + Odds >= 22% + DMR <= 20% (no bait/lowball)."
 			or ((pr.key == "high_profit") and "Net Profit >= 5g." or "Show all rows passing active filters.")
 		H.attachTooltip(pbtn, "Preset: " .. pr.label, tipTxt, "ANCHOR_BOTTOM")
 		v.presetBtns[pr.key] = pbtn
@@ -3659,7 +3775,7 @@ function B.buildSubViewPanes(body, v)
 		EFUI.SetFilterOption("durationHours", nxt)
 	end, { pill = true, fontSize = 10 })
 	v.durationBtn:SetPoint("LEFT", prevPreset, "RIGHT", 4, 0)
-	H.attachTooltip(v.durationBtn, "Listing Duration", "Target listing duration cue (8h default, 2h recommended when DMR > 20%).", "ANCHOR_BOTTOM")
+	H.attachTooltip(v.durationBtn, "Listing Duration", "Active listing duration (8h default, 2h cuts deposit burn and undercut churn). Toggling rebuilds deposit, odds & net profit.", "ANCHOR_BOTTOM")
 
 	v.oppCountFs = H.makeFS(oppBar, 10, "regular", "RIGHT")
 	v.oppCountFs:SetPoint("BOTTOMRIGHT", oppBar, "BOTTOMRIGHT", -6, 6)
@@ -3916,7 +4032,7 @@ function H.syncFilterControls()
 		H.styleSegButton(v.hideTrapsBtn, S.filters.hideDepositTraps, pal)
 	end
 	if v.hideGlutBtn then
-		H.setBtnText(v.hideGlutBtn, S.filters.hideCraftedGlut and "Hide Glut: ON" or "Hide Glut: OFF")
+		H.setBtnText(v.hideGlutBtn, S.filters.hideCraftedGlut and "No Feeder: ON" or "No Feeder: OFF")
 		H.styleSegButton(v.hideGlutBtn, S.filters.hideCraftedGlut, pal)
 	end
 
@@ -3956,7 +4072,7 @@ function H.syncFilterControls()
 		H.styleSegButton(v.slotBtn, sf ~= "all", pal)
 	end
 	if v.maxDmrBtn then
-		local md = H.safeNum(S.filters.maxDmr, 0.20) or 0.20
+		local md = H.safeNum(S.filters.maxDmr, 0.35) or 0.35
 		local lbl = "DMR: All"
 		if md > 0 then
 			lbl = format("DMR <=%.0f%%", md * 100)
@@ -4101,24 +4217,57 @@ function H.updateKPIs()
 	if not (v and v.kpiCards) then return end
 	local ds = S.dataset
 	local eng = H.getEngine()
+	local pal = S._renderPal or H.getPalette()
 	local econ = (ds and ds.econKey) or H.resolveEconKey()
 	local activeTests = (eng and type(eng.GetTests) == "function") and eng.GetTests(econ, "active") or {}
 	local allTests = (eng and type(eng.GetTests) == "function") and eng.GetTests(econ, "all") or {}
+	local sweepOn = (S.filters.sweepMode == true)
 
-	local bestProfit = nil
-	local bestRoi = nil
+	local bestVerProfit, bestVerRoi = nil, nil
+	local bestAllProfit, bestAllRoi = nil, nil
+	local verPot, specPot = 0, 0
+	local verReady, specReady = 0, 0
+	local kRois = S._kpiRois
+	local nRoi = 0
 	if ds and type(ds.rows) == "table" then
 		for i = 1, #ds.rows do
 			local r = ds.rows[i]
 			if r and r.isReadyFlip then
-				local effNet = (r.sweepExact == true and (r.sweepQty or 0) >= 2 and r.sweepNetProfit ~= nil) and r.sweepNetProfit or r.netProfit
-				local effRoi = (r.sweepExact == true and (r.sweepQty or 0) >= 2 and r.sweepRoiPct ~= nil) and r.sweepRoiPct or r.roiPct
-				if effNet ~= nil and (bestProfit == nil or effNet > bestProfit) then
-					bestProfit = effNet
-					bestRoi = effRoi
+				local useSweep = sweepOn and (r.sweepExact == true and (r.sweepQty or 0) >= 2 and r.sweepNetProfit ~= nil)
+				local effNet = useSweep and r.sweepNetProfit or r.netProfit
+				local effRoi = useSweep and r.sweepRoiPct or r.roiPct
+				local isBounded = (r.compCeilingCopper ~= nil and r.compCeilingCopper > 0) or (r.isCompCapped == true) or (r.priceTier == 1)
+				local isVerified = ((r.confGrade == "A" or r.confGrade == "B") and isBounded and r.isLowballVerify ~= true and r.isBaitTrap ~= true)
+				if effNet ~= nil then
+					if isVerified then
+						verReady = verReady + 1
+						verPot = verPot + effNet
+						if bestVerProfit == nil or effNet > bestVerProfit then
+							bestVerProfit = effNet
+							bestVerRoi = effRoi
+						end
+					else
+						specReady = specReady + 1
+						specPot = specPot + effNet
+					end
+					if bestAllProfit == nil or effNet > bestAllProfit then
+						bestAllProfit = effNet
+						bestAllRoi = effRoi
+					end
+				end
+				if effRoi ~= nil then
+					nRoi = nRoi + 1
+					kRois[nRoi] = effRoi
 				end
 			end
 		end
+	end
+	for j = nRoi + 1, #kRois do kRois[j] = nil end
+	local medRoi = nil
+	if nRoi > 0 then
+		tsort(kRois)
+		local mid = floor(nRoi / 2)
+		medRoi = (nRoi % 2 == 1) and kRois[mid + 1] or ((kRois[mid] + kRois[mid + 1]) * 0.5)
 	end
 
 	local cVars = v.kpiCards.activeVariants
@@ -4131,22 +4280,53 @@ function H.updateKPIs()
 
 	local cReady = v.kpiCards.readyFlips
 	if cReady then
-		cReady.valueFs:SetText(tostring((ds and ds.readyFlips) or 0))
-		cReady.subFs:SetText(format("Active Tests: %d (%d total)", #activeTests, #allTests))
+		local totReady = verReady + specReady
+		cReady.valueFs:SetText(tostring(totReady))
+		if verReady > 0 or specReady > 0 then
+			cReady.subFs:SetText(format("Ver: %d | Spec: %d | Tests: %d", verReady, specReady, #activeTests))
+		else
+			cReady.subFs:SetText(format("Active Tests: %d (%d total)", #activeTests, #allTests))
+		end
 	end
 
+	local bestProfit = bestVerProfit or bestAllProfit
+	local bestProfitRoi = bestVerProfit and bestVerRoi or bestAllRoi
 	local cBest = v.kpiCards.bestMargin
 	if cBest then
 		cBest.valueFs:SetText(bestProfit and H.formatMoney(bestProfit, true) or "-")
-		cBest.subFs:SetText(bestRoi and format("Top Ready ROI: %.0f%%", bestRoi) or "No ready flips")
+		if bestVerProfit ~= nil and bestProfitRoi ~= nil then
+			local roiStr = (bestProfitRoi > 999) and ">999%" or format("%.0f%%", bestProfitRoi)
+			cBest.subFs:SetText("Best Verified ROI: " .. roiStr)
+			H.setTextColor(cBest.valueFs, pal.accentGreen or pal.text)
+		elseif medRoi ~= nil then
+			local roiStr = (medRoi > 999) and ">999%" or format("%.0f%%", medRoi)
+			cBest.subFs:SetText("Med Ready ROI: " .. roiStr)
+			H.setTextColor(cBest.valueFs, pal.accentOrange or pal.gold or pal.text)
+		else
+			cBest.subFs:SetText("No ready flips")
+			H.setTextColor(cBest.valueFs, pal.textMuted or pal.text)
+		end
 	end
 
 	local cPot = v.kpiCards.goldPotential
 	if cPot then
-		local pot = (ds and ds.goldPotential) or 0
-		cPot.valueFs:SetText((pot > 0) and H.formatMoney(pot) or "-")
+		local totPot = verPot + specPot
+		cPot.valueFs:SetText((totPot > 0) and H.formatMoney(totPot) or "-")
 		local houseTag = (ds and ds.isNeutral) and "Neutral 15%" or "Faction 5%"
-		cPot.subFs:SetText(houseTag)
+		local durTag = tostring((ds and ds.durationHours) or S.filters.durationHours or C.DEFAULT_DURATION_HOURS) .. "h"
+		if verPot > 0 and specPot > 0 then
+			cPot.subFs:SetText(format("Ver %s | Spec %s (%s)", H.formatMoney(verPot), H.formatMoney(specPot), durTag))
+			H.setTextColor(cPot.valueFs, pal.accentGreen or pal.gold or pal.text)
+		elseif verPot > 0 then
+			cPot.subFs:SetText(format("Verified | %s | %s", houseTag, durTag))
+			H.setTextColor(cPot.valueFs, pal.accentGreen or pal.gold or pal.text)
+		elseif specPot > 0 then
+			cPot.subFs:SetText(format("Speculative | %s | %s", houseTag, durTag))
+			H.setTextColor(cPot.valueFs, pal.accentOrange or pal.gold or pal.text)
+		else
+			cPot.subFs:SetText(format("%s | %s", houseTag, durTag))
+			H.setTextColor(cPot.valueFs, pal.textMuted or pal.text)
+		end
 	end
 end
 
@@ -4619,7 +4799,7 @@ function H.refreshDataAndRender(opts)
 		econKey = econ,
 		econInfo = ctx.econInfo,
 		priceBank = ctx.priceBank,
-		durationHours = C.DEFAULT_DURATION_HOURS,
+		durationHours = S.filters.durationHours or C.DEFAULT_DURATION_HOURS,
 		minProfitCopper = S.filters.minProfitCopper,
 		maxBuyCopper = S.filters.maxBuyCopper,
 		minRoiPct = S.filters.minRoiPct,
@@ -4803,7 +4983,7 @@ function EFUI.ResetFilters()
 	H.savePrefs()
 	if S.view then
 		H.syncFilterControls()
-		if S.dataset then
+		if S.dataset and (S.dataset.durationHours or C.DEFAULT_DURATION_HOURS) == (S.filters.durationHours or C.DEFAULT_DURATION_HOURS) then
 			local eng = H.getEngine()
 			if eng and type(eng.ApplyViewFilters) == "function" then
 				eng.ApplyViewFilters(S.dataset, S.filters)
@@ -4910,6 +5090,8 @@ end
 function EFUI.SetFilterOption(key, value)
 	if type(key) ~= "string" then return false end
 	local screeningChanged = false
+	local durationChanged = false
+	local kpiViewChanged = false
 	if key == "maxBuyCopper" then
 		local vNum = H.safeNum(value, nil)
 		if vNum == nil or vNum < 0 then return false end
@@ -4956,26 +5138,35 @@ function EFUI.SetFilterOption(key, value)
 	elseif key == "listFilter" then
 		if value == "all" or value == "good" or value == "bad" or value == "any" or value == "neutral" then
 			S.filters.listFilter = value
+			kpiViewChanged = true
 		else
 			return false
 		end
 	elseif key == "sweepMode" then
-		S.filters.sweepMode = (value == true)
+		local nextVal = (value == true)
+		if S.filters.sweepMode ~= nextVal then
+			S.filters.sweepMode = nextVal
+			kpiViewChanged = true
+		end
 	elseif key == "bracketFilter" then
 		S.filters.bracketFilter = H.safeStr(value, "all") or "all"
 		if S.drilldown and S.drilldown.groupBy == "brackets" and S.filters.bracketFilter == "all" then
 			S.drilldown = nil
 		end
+		kpiViewChanged = true
 	elseif key == "categoryFilter" then
 		S.filters.categoryFilter = H.safeStr(value, "all") or "all"
 		if S.drilldown and S.drilldown.groupBy == "categories" and S.filters.categoryFilter == "all" then
 			S.drilldown = nil
 		end
+		kpiViewChanged = true
 	elseif key == "slotFilter" then
 		S.filters.slotFilter = H.safeStr(value, "all") or "all"
+		kpiViewChanged = true
 	elseif key == "presetFilter" then
 		if value == "all" or value == "safe" or value == "high_profit" then
 			S.filters.presetFilter = value
+			kpiViewChanged = true
 		else
 			return false
 		end
@@ -4983,9 +5174,13 @@ function EFUI.SetFilterOption(key, value)
 		local n = H.safeNum(value, nil)
 		if n == nil or n < 0 or n > 1 then return false end
 		S.filters.maxDmr = n
+		kpiViewChanged = true
 	elseif key == "durationHours" then
-		if value == 2 or value == 8 then
-			S.filters.durationHours = value
+		if value == 2 or value == 8 or value == 24 then
+			if S.filters.durationHours ~= value then
+				S.filters.durationHours = value
+				durationChanged = true
+			end
 		else
 			return false
 		end
@@ -4994,8 +5189,10 @@ function EFUI.SetFilterOption(key, value)
 		if S.drilldown and S.drilldown.groupBy == "extensions" and S.filters.extensionFilter == "all" then
 			S.drilldown = nil
 		end
+		kpiViewChanged = true
 	elseif key == "tierFilter" then
 		S.filters.tierFilter = H.safeStr(value, "all") or "all"
+		kpiViewChanged = true
 	elseif key == "testStatusFilter" then
 		if value == "all" or value == "active" or value == "sold" or value == "stopped" then
 			S.filters.testStatusFilter = value
@@ -5011,7 +5208,7 @@ function EFUI.SetFilterOption(key, value)
 	H.savePrefs()
 	if S.view then
 		H.syncFilterControls()
-		if not S.dataset then
+		if durationChanged or not S.dataset then
 			H.refreshDataAndRender()
 		else
 			if screeningChanged then
@@ -5019,6 +5216,8 @@ function EFUI.SetFilterOption(key, value)
 				if eng and type(eng.ApplyViewFilters) == "function" then
 					eng.ApplyViewFilters(S.dataset, S.filters)
 				end
+				H.updateKPIs()
+			elseif kpiViewChanged then
 				H.updateKPIs()
 			end
 			H.renderActiveSubView()
@@ -5043,6 +5242,7 @@ function EFUI.StartTestFromRow(row, overrides)
 	end
 	local ov = (type(overrides) == "table") and overrides or {}
 	local econ = H.resolveEconKey()
+	local defaultHrs = (row.needsShortDuration == true) and 2 or (S.filters.durationHours or C.DEFAULT_DURATION_HOURS)
 	local spec = {
 		variantKey = row.variantKey,
 		itemID = row.itemID,
@@ -5050,8 +5250,8 @@ function EFUI.StartTestFromRow(row, overrides)
 		suffixID = row.suffixID or 0,
 		name = row.name,
 		buyCopper = ov.buyCopper or row.buyCopper,
-		targetCopper = ov.targetCopper or row.avgSellCopper or row.testTargetCopper,
-		durationHours = ov.durationHours or C.DEFAULT_DURATION_HOURS,
+		targetCopper = ov.targetCopper or row.safeExitCap or row.avgSellCopper or row.testTargetCopper,
+		durationHours = ov.durationHours or defaultHrs,
 		depPerRelist = ov.depPerRelist or row.depPerRelist,
 		vendorSell = row.vendorSell,
 		maxRelists = (ov.maxRelists ~= nil) and ov.maxRelists or row.maxRelists,

@@ -22,6 +22,7 @@ Pricing.lua
 Calculators.lua
 DarkmoonModel.lua
 Professor_Engine.lua
+CraftSupplyDefense.lua
 UI_Theme.lua
 Sounds.lua
 UI_Window.lua

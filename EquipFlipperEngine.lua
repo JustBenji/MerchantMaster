@@ -22,11 +22,15 @@ local math_max = math.max
 local math_min = math.min
 local math_abs = math.abs
 local math_huge = math.huge
+local math_log = math.log
+local math_exp = math.exp
+local math_sqrt = math.sqrt
 local string_format = string.format
 local string_lower = string.lower
 local string_find = string.find
 local string_match = string.match
 local string_sub = string.sub
+local string_byte = string.byte
 local table_sort = table.sort
 local table_remove = table.remove
 local table_concat = table.concat
@@ -70,6 +74,43 @@ local C = {
 	STOP_LOSS_DEP_FRAC = 0.25,
 	DMR_CAUTION_THRESHOLD = 0.20,
 	DMR_SEVERE_THRESHOLD = 0.35,
+
+	-- Shared wick/bait bitmask flags (single integer key on row; 0 = default omitted)
+	WICK_UPPER_ASK2   = 1,   -- bit 0: Ask #2 is an upward spoof wick
+	WICK_LOWER_ASK1   = 2,   -- bit 1: Ask #1 is a 1-unit downward lowball below Ask #2 wall
+	WICK_BROWSE_DIP   = 4,   -- bit 2: Unverified Browse multi-listing dip (< 55% hist body)
+	WICK_HIST_UPPER   = 8,   -- bit 3: Upper wick(s) stripped from daily history
+	WICK_HIST_LOWER   = 16,  -- bit 4: Lower wick(s) stripped from daily history
+	WICK_REAGENT_LOW  = 32,  -- bit 5: Lowball reagent trimmed in normalized craft cost
+	WICK_REAGENT_HIGH = 64,  -- bit 6: Spiked reagent clamped in normalized craft cost
+	WICK_DUD_CRAFT    = 128, -- bit 7: Random-enchant crafted dud suffix
+
+	-- L3 static hard ceilings for q == 2 (uncommon) T2-T4 rows (0 uncapped q==2 rows possible)
+	HARD_BRACKET_CAP_Q2 = {
+		["1_19"]  = 25000,   -- 2g 50s
+		["20_29"] = 50000,   -- 5g
+		["30_39"] = 90000,   -- 9g
+		["40_49"] = 150000,  -- 15g
+		["50_59"] = 300000,  -- 30g
+		["60"]    = 1500000, -- 150g
+	},
+
+	-- Competing-risks undercut hazard constants (per hour; tunable, M2 spec)
+	UC_HAZARD_BASE_PER_HR    = 0.035,
+	UC_HAZARD_EXACT_PER_HR   = 0.025,
+	UC_HAZARD_SUB_LOG_PER_HR = 0.014,
+	UC_HAZARD_CRAFT_M0       = 0.12,
+	UC_HAZARD_CRAFT_M1       = 0.08,
+	UC_HAZARD_CRAFT_M2       = 0.03,
+	UC_HAZARD_CRAFT_M3       = 0.00,
+
+	-- Crafted-glut V2 moat thresholds (M5 uniform 0.80 faction / 0.70 neutral steal ratio)
+	MOAT_STEAL_RATIO         = 0.80,
+	MOAT_STEAL_RATIO_NEUTRAL = 0.70,
+	MOAT_SUPPLY_MIN          = { [0] = 10, [1] = 10, [2] = 15, [3] = 20 },
+	MOAT_FEEDER_TGT_RATIO    = { [0] = 0.82, [1] = 0.75, [2] = 0.55, [3] = 0.40 },
+	MOAT_FEEDER_BUY_RATIO    = { [0] = 0.95, [1] = 0.90, [2] = 0.65, [3] = 0.50 },
+	CRAFT_DUD_SUF_TIERS      = { D_trash = true, C_weak = true, C_dead_res = true },
 
 	DEBUG_SUFFIX_IDS = {
 		[14454] = true, -- DB2 debug sentinel "Test"
@@ -200,7 +241,7 @@ local C = {
 		categoryFilter = "all",
 		extensionFilter = "all",
 		groupBy = "brackets",       -- "brackets" | "categories" | "extensions"
-		dmrTrapThreshold = 0.20,
+		dmrTrapThreshold = 0.35,
 	},
 
 	-- Complete (bracketKey, sellPriceKind) vendor-sell fallback medians (copper)
@@ -216,15 +257,210 @@ local C = {
 	-- Calibrated demand lookup tables (zero-alloc additive integer model, base 50, clamp [0, 100])
 	T_COMP = { solo = 22, thin2_3 = 8, mod4_6 = 2, crowded7 = -5 },
 	T_Q = { [2] = 1, [3] = -5, [4] = -8 },
-	T_ATV = { lt1_5 = 4, r1_5_3 = 0, r3_6 = -1, r6_15 = -2, r15_50 = -4, r50p = -9, novend = -7 },
+	T_ATV = { lt1_5 = 4, r1_5_3 = 0, r3_6 = -2, r6_15 = -4, r15_50 = -8, r50_150 = -14, r150_500 = -18, r500p = -22, novend = -7 },
 	T_SLOT = {
 		ring = 5, neck = 5, shield = 5, holdable = 4, cloak = 2, mail = 1,
 		weapon_1h = 1, weapon_2h = 0, plate = 0, dagger = 0,
 		cloth = -1, leather = -1, ranged = -3, wand = -4, trinket = -9,
 	},
 	T_BRK = { ["1_19"] = -1, ["20_29"] = 1, ["30_39"] = 0, ["40_49"] = 1, ["50_59"] = -1, ["60"] = -3 },
-	T_SUF = { base_none = -4, S_wrath_sp = 5, A_meta_stat = 4, B_other = 6, C_dead_res = 7 },
+	T_SUF = {
+		S_meta_sp = 8,
+		A_meta_stat = 4,
+		base_none = 0,
+		B_single_niche = -4,
+		C_weak = -16,
+		D_trash = -32,
+		-- Legacy compatibility aliases for external callers
+		S_wrath_sp = 8,
+		B_other = -4,
+		C_dead_res = -32,
+	},
 	TWINK_LEVELS = { [19] = true, [29] = true, [39] = true, [49] = true },
+
+	-- Exact 51-suffix DB2 classification (Data_BoECatalog.lua:314-366; zero dead TBC patterns)
+	SUFFIX_BASE_BY_ID = {
+		[14340] = "S_meta_sp",      -- of Shadow Wrath
+		[14337] = "S_meta_sp",      -- of Frozen Wrath
+		[14336] = "S_meta_sp",      -- of Fiery Wrath
+		[14314] = "S_meta_sp",      -- of Magic
+		[14315] = "S_meta_sp",      -- of Healing
+		[14325] = "S_meta_sp",      -- of the Sorcerer
+		[14327] = "S_meta_sp",      -- of the Channeler
+		[14328] = "S_meta_sp",      -- of the Physician
+		[14473] = "S_meta_sp",      -- of the Prophet
+		[14329] = "S_meta_sp",      -- of the Hierophant
+		[14455] = "A_meta_stat",    -- of the Monkey
+		[14300] = "A_meta_stat",    -- of the Eagle
+		[14307] = "A_meta_stat",    -- of the Tiger
+		[14302] = "A_meta_stat",    -- of the Bear
+		[14299] = "A_meta_stat",    -- of the Owl
+		[14304] = "A_meta_stat",    -- of the Falcon
+		[14313] = "A_meta_stat",    -- of Power
+		[14330] = "A_meta_stat",    -- of the Bandit
+		[14331] = "A_meta_stat",    -- of the Beast
+		[14332] = "A_meta_stat",    -- of the Champion
+		[14334] = "A_meta_stat",    -- of the Knight
+		[14326] = "A_meta_stat",    -- of the Elder
+		[14335] = "A_meta_stat",    -- of Arcane Wrath
+		[14339] = "A_meta_stat",    -- of Nature's Wrath
+		[14298] = "B_single_niche", -- of Stamina
+		[14311] = "B_single_niche", -- of Stamina
+		[14296] = "B_single_niche", -- of Intellect
+		[14309] = "B_single_niche", -- of Intellect
+		[14308] = "B_single_niche", -- of Agility
+		[14312] = "B_single_niche", -- of Strength
+		[14333] = "B_single_niche", -- of the Defender
+		[14318] = "B_single_niche", -- of Concentration (effLv>=40 else C_weak)
+		[14316] = "B_single_niche", -- of Defense (effLv>=40 & tank armor else D_trash)
+		[14338] = "C_weak",         -- of Holy Wrath
+		[14297] = "C_weak",         -- of Spirit (effLv>=40 & caster else D_trash)
+		[14310] = "C_weak",         -- of Spirit (effLv>=40 & caster else D_trash)
+		[14301] = "C_weak",         -- of the Whale (effLv>=40 & cloth/leather else D_trash)
+		[14320] = "D_trash",        -- of Arcane Protection (effLv>=50 -> C_weak)
+		[14344] = "D_trash",        -- of Arcane Resistance (effLv>=50 -> C_weak)
+		[14321] = "D_trash",        -- of Fire Protection (effLv>=50 -> B_single_niche)
+		[14322] = "D_trash",        -- of Frost Protection (effLv>=50 -> B_single_niche)
+		[14323] = "D_trash",        -- of Nature Protection (effLv>=50 -> B_single_niche)
+		[14324] = "D_trash",        -- of Shadow Protection (effLv>=50 -> B_single_niche)
+		[14345] = "D_trash",        -- of Fire Resistance (effLv>=50 -> B_single_niche)
+		[14346] = "D_trash",        -- of Frost Resistance (effLv>=50 -> B_single_niche)
+		[14347] = "D_trash",        -- of Nature Resistance (effLv>=50 -> B_single_niche)
+		[14348] = "D_trash",        -- of Shadow Resistance (effLv>=50 -> B_single_niche)
+		[14305] = "D_trash",        -- of the Boar
+		[14306] = "D_trash",        -- of the Wolf
+		[14303] = "D_trash",        -- of the Gorilla
+		[14317] = "D_trash",        -- of Regeneration
+		[14319] = "D_trash",        -- of Eluding
+	},
+	SUFFIX_BASE_BY_NAME = {
+		["of shadow wrath"]      = "S_meta_sp",
+		["of frozen wrath"]      = "S_meta_sp",
+		["of fiery wrath"]       = "S_meta_sp",
+		["of magic"]             = "S_meta_sp",
+		["of healing"]           = "S_meta_sp",
+		["of the sorcerer"]      = "S_meta_sp",
+		["of the channeler"]     = "S_meta_sp",
+		["of the physician"]     = "S_meta_sp",
+		["of the prophet"]       = "S_meta_sp",
+		["of the hierophant"]    = "S_meta_sp",
+		["of the monkey"]        = "A_meta_stat",
+		["of the eagle"]         = "A_meta_stat",
+		["of the tiger"]         = "A_meta_stat",
+		["of the bear"]          = "A_meta_stat",
+		["of the owl"]           = "A_meta_stat",
+		["of the falcon"]        = "A_meta_stat",
+		["of power"]             = "A_meta_stat",
+		["of the bandit"]        = "A_meta_stat",
+		["of the beast"]         = "A_meta_stat",
+		["of the champion"]      = "A_meta_stat",
+		["of the knight"]        = "A_meta_stat",
+		["of the elder"]         = "A_meta_stat",
+		["of arcane wrath"]      = "A_meta_stat",
+		["of nature's wrath"]    = "A_meta_stat",
+		["of stamina"]           = "B_single_niche",
+		["of intellect"]         = "B_single_niche",
+		["of agility"]           = "B_single_niche",
+		["of strength"]          = "B_single_niche",
+		["of the defender"]      = "B_single_niche",
+		["of concentration"]     = "B_single_niche",
+		["of defense"]           = "B_single_niche",
+		["of holy wrath"]        = "C_weak",
+		["of spirit"]            = "C_weak",
+		["of the whale"]         = "C_weak",
+		["of arcane protection"] = "D_trash",
+		["of arcane resistance"] = "D_trash",
+		["of fire protection"]   = "D_trash",
+		["of frost protection"]  = "D_trash",
+		["of nature protection"] = "D_trash",
+		["of shadow protection"] = "D_trash",
+		["of fire resistance"]   = "D_trash",
+		["of frost resistance"]  = "D_trash",
+		["of nature resistance"] = "D_trash",
+		["of shadow resistance"] = "D_trash",
+		["of the boar"]          = "D_trash",
+		["of the wolf"]          = "D_trash",
+		["of the gorilla"]       = "D_trash",
+		["of regeneration"]      = "D_trash",
+		["of eluding"]           = "D_trash",
+	},
+	SUFFIX_KIND_BY_NAME = {
+		["of shadow wrath"]      = "sp_dmg",
+		["of frozen wrath"]      = "sp_dmg",
+		["of fiery wrath"]       = "sp_dmg",
+		["of magic"]             = "sp_dmg",
+		["of the sorcerer"]      = "sp_dmg",
+		["of the channeler"]     = "sp_dmg",
+		["of healing"]           = "heal",
+		["of the physician"]     = "heal",
+		["of the prophet"]       = "heal",
+		["of the hierophant"]    = "heal",
+		["of the monkey"]        = "phys_agi",
+		["of the tiger"]         = "phys",
+		["of the bear"]          = "phys",
+		["of the falcon"]        = "phys_agi",
+		["of power"]             = "phys",
+		["of the bandit"]        = "phys_agi",
+		["of the beast"]         = "phys",
+		["of the champion"]      = "phys",
+		["of the knight"]        = "phys",
+		["of strength"]          = "phys",
+		["of agility"]           = "phys_agi",
+		["of the owl"]           = "caster_spi",
+		["of the elder"]         = "caster_spi",
+		["of arcane wrath"]      = "wrath_niche",
+		["of nature's wrath"]    = "wrath_niche",
+		["of intellect"]         = "int_only",
+		["of defense"]           = "def",
+		["of concentration"]     = "mp5",
+		["of spirit"]            = "spi",
+		["of the whale"]         = "whale",
+		["of arcane protection"] = "res_arc",
+		["of arcane resistance"] = "res_arc",
+		["of fire protection"]   = "res_elem",
+		["of frost protection"]  = "res_elem",
+		["of nature protection"] = "res_elem",
+		["of shadow protection"] = "res_elem",
+		["of fire resistance"]   = "res_elem",
+		["of frost resistance"]  = "res_elem",
+		["of nature resistance"] = "res_elem",
+		["of shadow resistance"] = "res_elem",
+	},
+	-- Static per-effLv caster stat weights { intW, spW, healW, staW, spiW, mp5W } for zero-ArmoryData L1b
+	SUFFIX_CASTER_W = {
+		[14296] = { 1.00, 0, 0, 0, 0, 0 },       -- Intellect
+		[14309] = { 1.00, 0, 0, 0, 0, 0 },       -- Intellect
+		[14297] = { 0, 0, 0, 0, 1.00, 0 },       -- Spirit
+		[14310] = { 0, 0, 0, 0, 1.00, 0 },       -- Spirit
+		[14298] = { 0, 0, 0, 1.00, 0, 0 },       -- Stamina
+		[14311] = { 0, 0, 0, 1.00, 0, 0 },       -- Stamina
+		[14299] = { 0.67, 0, 0, 0, 0.67, 0 },    -- Owl
+		[14300] = { 0.67, 0, 0, 0.67, 0, 0 },    -- Eagle
+		[14301] = { 0, 0, 0, 0.67, 0.67, 0 },    -- Whale
+		[14303] = { 0.67, 0, 0, 0, 0, 0 },       -- Gorilla
+		[14304] = { 0.67, 0, 0, 0, 0, 0 },       -- Falcon
+		[14314] = { 0, 1.20, 0, 0, 0, 0 },       -- Magic
+		[14315] = { 0, 0.73, 2.20, 0, 0, 0 },    -- Healing
+		[14318] = { 0, 0, 0, 0, 0, 0.40 },       -- Concentration
+		[14325] = { 0.50, 0.80, 0, 0.50, 0, 0 }, -- Sorcerer
+		[14326] = { 0.50, 0, 0, 0.50, 0, 0.30 }, -- Elder
+		[14327] = { 0.50, 0.80, 0, 0, 0.50, 0 }, -- Channeler
+		[14328] = { 0.50, 0, 1.20, 0.50, 0, 0 }, -- Physician
+		[14329] = { 0.50, 0, 1.20, 0, 0, 0.30 }, -- Hierophant
+		[14473] = { 0.50, 0, 1.20, 0, 0.50, 0 }, -- Prophet
+		[14335] = { 0, 1.40, 0, 0, 0, 0 },       -- Arcane Wrath
+		[14336] = { 0, 1.40, 0, 0, 0, 0 },       -- Fiery Wrath
+		[14337] = { 0, 1.40, 0, 0, 0, 0 },       -- Frozen Wrath
+		[14338] = { 0, 1.40, 0, 0, 0, 0 },       -- Holy Wrath
+		[14339] = { 0, 1.40, 0, 0, 0, 0 },       -- Nature's Wrath
+		[14340] = { 0, 1.40, 0, 0, 0, 0 },       -- Shadow Wrath
+		[14320] = { 0, 0, 0, 0.67, 0, 0 },       -- Arcane Protection
+		[14321] = { 0, 0, 0, 0.67, 0, 0 },       -- Fire Protection
+		[14322] = { 0, 0, 0, 0.67, 0, 0 },       -- Frost Protection
+		[14323] = { 0, 0, 0, 0.67, 0, 0 },       -- Nature Protection
+		[14324] = { 0, 0, 0, 0.67, 0, 0 },       -- Shadow Protection
+	},
+	NON_CASTER_WEAPON_SUBS = { [0] = true, [1] = true, [6] = true, [13] = true },
 
 	COSMETIC_EQUIPLOCS = {
 		INVTYPE_BAG = true,
@@ -354,12 +590,39 @@ for i = 1, #C.CATEGORIES do
 	C.CATEGORY_BY_KEY[cat.key] = cat
 end
 
--- Shared zero-byte read-only defaults metatable for Pass 5 rows (keeps every row <= 54 keys / 1 64-node slab)
+-- Shared zero-byte read-only defaults metatable for Pass 5 rows (keeps every row <= 61 keys / 1 64-node slab)
 C.ROW_DEFAULTS = {
+	isLive = true,
+	itemLevel = 0,
+	suffixID = 0,
+	liveCount = 1,
+	competitiveCount = 1,
+	histDays = 0,
 	isDepositTrap = false,
 	isUndercut = false,
 	depositUnknown = false,
 	isCraftedGlut = false,
+	isBelowMatSteal = false,
+	isBaitTrap = false,
+	isLowballVerify = false,
+	isOversupplied = false,
+	isReadyFlip = false,
+	wickFlags = 0,
+	compSubCount = 0,
+	craftMoatTier = 0,
+	undercutRiskPct = 0,
+	hardFloorCopper = 0,
+	hardFloorRecoveryPct = 0,
+	maxLossCopper = 0,
+	hardFloorSource = "none",
+	hardFloorTier = "FLOOR_EXPOSED",
+	baseSalesPerDay = 0,
+	baseListed = 0,
+	demandBase = 0,
+	liqPts = 0,
+	depositBonus = 0,
+	expRelistsSource = "model",
+	vendorSellSource = "db2",
 	singleSellerAsk = false,
 	wallClamped = false,
 	suggest2hHint = false,
@@ -374,6 +637,13 @@ C.ROW_DEFAULTS = {
 	isPartialFresh = false,
 	peerColdStart = false,
 	personalSoldCount = 0,
+	personalSoldCount60 = 0,
+	personalExpireCount = 0,
+	personalCancelCount = 0,
+	personalNonRepriceCancelCount = 0,
+	personalRepriceCancelCount = 0,
+	personalCostedSales = 0,
+	personalRealizedNetProfit = 0,
 	maxDailyCount = 0,
 	extensionKey = "no_suffix",
 	extensionLabel = "No Suffix",
@@ -381,7 +651,267 @@ C.ROW_DEFAULTS = {
 	craftPoolCount = 1,
 	sweepQty = 1,
 }
-C.ROW_DEFAULT_MT = { __index = C.ROW_DEFAULTS }
+local ROW_DEFAULTS = C.ROW_DEFAULTS
+local PERSONAL_FIELD_MAP = {
+	personalSoldCount = "soldCount",
+	personalSoldCount60 = "soldCount60",
+	personalMedianGross = "medianGross",
+	personalExpireCount = "expireCount",
+	personalCancelCount = "cancelCount",
+	personalNonRepriceCancelCount = "nonRepriceCancelCount",
+	personalRepriceCancelCount = "repriceCancelCount",
+	personalCostedSales = "costedSales",
+	personalRealizedNetProfit = "realizedNetProfit",
+	personalMedianTtsHours = "medianTtsHours",
+	empScore = "empScore",
+	empScoreSource = "empScoreSource",
+	empEffSettled = "effSettled",
+}
+local H = {}
+local function rowDmr(t)
+	local raw = rawget(t, "dmr")
+	if raw ~= nil then return raw end
+	if rawget(t, "depositUnknown") == true then return nil end
+	local np = rawget(t, "netProfit")
+	local burn = rawget(t, "expDepositBurn")
+	if np ~= nil and burn ~= nil then
+		local gm = np + burn
+		if gm > 0 then return burn / gm end
+	end
+	return nil
+end
+local function rowDep2h(t)
+	local raw = rawget(t, "dep2h")
+	if raw ~= nil then return raw end
+	if rawget(t, "suggest2hHint") == true then
+		local vs = rawget(t, "vendorSell")
+		if vs ~= nil then
+			local rate = (rawget(t, "isNeutral") == true) and 25 or 5
+			local raw2 = math_floor(math_floor(vs) * rate * 2 / 200)
+			return (raw2 > C.MIN_DEPOSIT_COPPER) and raw2 or C.MIN_DEPOSIT_COPPER
+		end
+	end
+	return nil
+end
+C.ROW_DEFAULT_MT = {
+	__index = function(t, k)
+		local im = rawget(t, "_im")
+		if im then
+			local iv = im[k]
+			if iv ~= nil then return iv end
+		end
+		if k == "targetEvalPrice" then
+			return rawget(t, "safeExitCap") or rawget(t, "avgSellCopper") or rawget(t, "testTargetCopper")
+		elseif k == "liveMinC" then
+			return rawget(t, "buyCopper")
+		elseif k == "demandScore" then
+			return rawget(t, "calDemandScore")
+		elseif k == "fairClearPrice" then
+			return rawget(t, "safeExitCap") or rawget(t, "avgSellCopper")
+		elseif k == "avgSellCopper" then
+			local pt = rawget(t, "priceTier")
+			if pt ~= nil and pt <= 3 then return rawget(t, "safeExitCap") end
+			return nil
+		elseif k == "testTargetCopper" then
+			if rawget(t, "priceTier") == 4 then return rawget(t, "safeExitCap") end
+			return nil
+		elseif k == "suffixPremium" then
+			local sid = rawget(t, "suffixID")
+			if not sid or sid == 0 then return 1.0 end
+			local tgt = rawget(t, "safeExitCap") or rawget(t, "targetEvalPrice") or rawget(t, "avgSellCopper") or rawget(t, "testTargetCopper") or 0
+			local anc = rawget(t, "baseAnchorCopper") or 0
+			return (tgt > 0 and anc > 0) and (tgt / anc) or nil
+		elseif k == "extensionKey" then
+			local csn = rawget(t, "canonicalSuffixName")
+			if csn ~= nil then return csn end
+			local sid = rawget(t, "suffixID")
+			if sid and sid ~= 0 then return "suffix_" .. tostring(sid) end
+			return "no_suffix"
+		elseif k == "extensionLabel" then
+			local csn = rawget(t, "canonicalSuffixName")
+			if csn ~= nil then return csn end
+			local sid = rawget(t, "suffixID")
+			if sid and sid ~= 0 then return "Suffix #" .. tostring(sid) end
+			return "No Suffix"
+		elseif k == "wallCap" then
+			return rawget(t, "wallClamped") and rawget(t, "safeExitCap") or nil
+		elseif k == "hasLadder" then
+			return rawget(t, "liveLadder") ~= nil
+		elseif k == "isUndercut" then
+			return rawget(t, "undercutInfo") ~= nil
+		elseif k == "compCeilingAsk" then
+			local cap = rawget(t, "compCeilingCopper")
+			if not cap then return nil end
+			local src = rawget(t, "compCeilingSource")
+			if src == "L1a" or src == "L1b" then
+				return math_floor(cap / C.COMP_CEILING_MULT + 0.5)
+			end
+			return cap
+		elseif k == "hasRecipe" then
+			local cf = rawget(t, "_craft")
+			return (cf ~= nil and cf.hasRecipe == true)
+		elseif k == "baseCraftCost" then
+			local cf = rawget(t, "_craft")
+			return cf and cf.baseCraftCost or nil
+		elseif k == "craftPoolCount" then
+			local cf = rawget(t, "_craft")
+			return (cf and cf.craftPoolCount) or 1
+		elseif k == "craftMoatTier" then
+			local cf = rawget(t, "_craft")
+			return (cf and cf.craftMoatTier) or 0
+		elseif k == "craftCost" then
+			local cf = rawget(t, "_craft")
+			if cf and cf.craftCost ~= nil then return cf.craftCost end
+			local bcc = rawget(t, "baseCraftCost") or (cf and cf.baseCraftCost)
+			if bcc ~= nil then return bcc * (rawget(t, "craftPoolCount") or (cf and cf.craftPoolCount) or 1) end
+			return nil
+		elseif k == "baseSalesPerDay" then
+			local bi = rawget(t, "_baseInfo")
+			return (bi and bi.salesPerDay) or 0
+		elseif k == "baseListed" then
+			local bi = rawget(t, "_baseInfo")
+			return (bi and bi.baseListed) or 0
+		elseif k == "grossMargin" then
+			local np = rawget(t, "netProfit")
+			if np ~= nil then return np + (rawget(t, "expDepositBurn") or 0) end
+			return nil
+		elseif k == "roiPct" then
+			local np = rawget(t, "netProfit")
+			if np ~= nil then
+				local bc = rawget(t, "buyCopper") or 0
+				return (bc > 0) and (np / bc * 100.0) or -100.0
+			end
+			return nil
+		elseif k == "maxRelists" or k == "depositBudget" then
+			local tgt = rawget(t, "safeExitCap") or rawget(t, "avgSellCopper") or rawget(t, "testTargetCopper") or 0
+			local cut = (rawget(t, "isNeutral") == true) and C.DEFAULT_NEUTRAL_CUT or C.DEFAULT_FACTION_CUT
+			local mr, db = H.computeStopLossBudget(tgt, rawget(t, "buyCopper") or 0, rawget(t, "depPerRelist"), cut)
+			return (k == "maxRelists") and mr or db
+		elseif k == "dmr" then
+			return rowDmr(t)
+		elseif k == "dep2h" then
+			return rowDep2h(t)
+		elseif k == "dmr8h" then
+			local dh = rawget(t, "durationHours")
+			if dh == nil or dh == 8 then return rowDmr(t) end
+			return nil
+		elseif k == "isDmrCaution" then
+			local d = rowDmr(t)
+			return (d ~= nil and d > C.DMR_CAUTION_THRESHOLD and d <= C.DMR_SEVERE_THRESHOLD)
+		elseif k == "isDmrSevere" then
+			local d = rowDmr(t)
+			return (d ~= nil and d > C.DMR_SEVERE_THRESHOLD and rawget(t, "isDmrCaution") ~= true)
+		elseif k == "needsShortDuration" then
+			if rawget(t, "isDmrCaution") == true then return true end
+			local d8 = rawget(t, "dmr8h")
+			if d8 == nil then
+				local dh = rawget(t, "durationHours")
+				if dh == nil or dh == 8 then d8 = rowDmr(t) end
+			end
+			return (d8 ~= nil and d8 > C.DMR_CAUTION_THRESHOLD)
+		elseif k == "netProfit2h" then
+			if rawget(t, "suggest2hHint") == true then
+				local burn2 = rawget(t, "expDepositBurn2h")
+				local np = rawget(t, "netProfit")
+				if burn2 ~= nil and np ~= nil then
+					return (np + (rawget(t, "expDepositBurn") or 0)) - burn2
+				end
+			end
+			return nil
+		elseif k == "dmr2h" then
+			if rawget(t, "suggest2hHint") == true then
+				local burn2 = rawget(t, "expDepositBurn2h")
+				local np = rawget(t, "netProfit")
+				if burn2 ~= nil and np ~= nil then
+					local gm = np + (rawget(t, "expDepositBurn") or 0)
+					if gm > 0 then return burn2 / gm end
+				end
+			end
+			return nil
+		elseif k == "hint2hText" then
+			if rawget(t, "suggest2hHint") == true then
+				local d2 = rowDep2h(t)
+				local burn2 = rawget(t, "expDepositBurn2h")
+				local np = rawget(t, "netProfit")
+				if d2 ~= nil and burn2 ~= nil and np ~= nil then
+					local gm = np + (rawget(t, "expDepositBurn") or 0)
+					if gm > 0 then
+						return string_format("Tip: Switch to 2h duration (dep %s, DMR %.0f%%, Net %s)",
+							H.formatCopperShort(d2), (burn2 / gm) * 100, H.formatCopperShort(gm - burn2))
+					end
+				end
+			end
+			return nil
+		elseif k == "listStatus" then
+			local ov = rawget(t, "listOverride")
+			if ov == "good" or ov == "bad" then return ov end
+			return nil
+		elseif k == "listReason" then
+			local ov = rawget(t, "listOverride")
+			if ov ~= nil then return "manual_" .. tostring(ov) end
+			return nil
+		elseif k == "expFailedRelists" then
+			local er = rawget(t, "expRelists")
+			if er ~= nil then return math_max(0.25, er - 1.0) end
+			return nil
+		elseif k == "sweepTargetUnit" then
+			return rawget(t, "baseTarget") or rawget(t, "safeExitCap")
+		elseif k == "totalSellCopper" then
+			if rawget(t, "sweepExact") == true then
+				local sq = rawget(t, "sweepQty") or 1
+				local stU = rawget(t, "sweepTargetUnit") or rawget(t, "baseTarget") or rawget(t, "safeExitCap") or 0
+				return stU * sq
+			end
+			return rawget(t, "safeExitCap")
+		elseif k == "sweepRoiPct" then
+			local sn = rawget(t, "sweepNetProfit")
+			if sn ~= nil then
+				local tb = rawget(t, "totalBuyCopper") or rawget(t, "buyCopper") or 0
+				return (tb > 0) and (sn / tb * 100) or 0
+			end
+			return nil
+		elseif k == "hardFloorSource" then
+			local hf = rawget(t, "hardFloorCopper")
+			return (hf and hf > 0) and "vendor" or "none"
+		elseif k == "hardFloorRecoveryPct" then
+			local hf = rawget(t, "hardFloorCopper")
+			if hf and hf > 0 then
+				local bc = rawget(t, "buyCopper") or 0
+				return (bc > 0) and math_floor((hf / bc) * 100 + 0.5) or 0
+			end
+			return 0
+		elseif k == "maxLossCopper" then
+			local hf = rawget(t, "hardFloorCopper")
+			if hf and hf > 0 then
+				local bc = rawget(t, "buyCopper") or 0
+				local burn = rawget(t, "expDepositBurn") or 0
+				local ml = bc + burn - hf
+				return (ml > 0) and math_floor(ml + 0.5) or 0
+			end
+			return 0
+		elseif k == "craftRiskCode" then
+			if rawget(t, "hasRecipe") == true or rawget(t, "_craft") ~= nil then return "CRAFT_OK" end
+			return nil
+		elseif k == "liqPts" then
+			if rawget(t, "isCraftedGlut") == true then return 0 end
+			local bi = rawget(t, "_baseInfo")
+			local spd = rawget(t, "baseSalesPerDay") or (bi and bi.salesPerDay) or 0
+			local cnt = rawget(t, "liveCount") or 1
+			local vp = (spd >= 5 and 12) or (spd >= 2 and 9) or (spd >= 0.5 and 6) or (spd > 0 and 3) or 0
+			local sp = (cnt <= 3 and 8) or (cnt <= 6 and 5) or (cnt <= 9 and 2) or 0
+			return vp + sp
+		end
+		local pk = PERSONAL_FIELD_MAP[k]
+		if pk then
+			local pr = rawget(t, "_personalRec")
+			if pr then
+				local pv = pr[pk]
+				if pv ~= nil then return pv end
+			end
+		end
+		return ROW_DEFAULTS[k]
+	end,
+}
 
 -- Fast 16x16 nibble AND lookup table (zero loops when _G.bit is nil in headless Lua 5.1)
 C.NIB_BAND = {}
@@ -440,13 +970,27 @@ local S = {
 	dedupedEconRef = {},         -- [econKey] = prices table ref last deduped
 	p3Scratch = {},              -- reusable scratch table for Pass 2b/3 pricing (0 per-row pRes allocs)
 	p2cAcc = nil,                -- sliced ComputeSuffixPeerMultipliers accumulator for async builds
+	normOut = {},                -- reusable MarketDefense.NormalizeSeriesInto output struct
+	bodyTmp = {},                -- reusable numeric sort scratch for log-body fallback
+	logTmp = {},                 -- reusable log scratch
+	devTmp = {},                 -- reusable MAD deviation scratch
+	ladderRungs = {},            -- reusable ladder rung objects for EvalDepthBodyFloor
+	depthOpts = {},              -- reusable EvalDepthBodyFloor opts struct
+	subAsks = {},                -- reusable Pass 4b L1a qualifying substitute asks (cap 12)
+	subWeights = {},             -- reusable Pass 4b L1a substitute weights (1.0 same-cat / 0.5 lighter)
+	l1bAsks = {},                -- reusable Pass 4b L1b qualifying substitute asks (cap 12)
+	l1bNames = {},               -- reusable Pass 4b L1b substitute names
+	l1bCnts = {},                -- reusable Pass 4b L1b live counts
+	craftOut = {},               -- reusable CraftDefense.GetNormalizedCraftCost output struct
+	craftOpts = { role = "craft", allowSubCraft = true },
+	reagOpts = { role = "floor", allowSubCraft = true },
+	hfOpts = {},                 -- reusable CraftDefense.ComputeHardFloorMetrics opts struct
+	sibCountByItem = {},         -- reusable per-itemID sibling counter for PatchHydratedVendorSell
 }
 
 ---------------------------------------------------------------------------------------------------
 -- Secret-Value, Numeric, Time & DB Safety Helpers
 ---------------------------------------------------------------------------------------------------
-
-local H = {}
 
 function H.readable(v)
 	local isSec = _G.issecretvalue
@@ -473,6 +1017,48 @@ end
 function H.safeTbl(v)
 	if H.readable(v) and type(v) == "table" then return v end
 	return nil
+end
+
+-- Zero-alloc bare-link detector (mirrors CraftSupplyDefense.lua:isBareItemLink)
+function H.isBareItemLink(link)
+	if not H.readable(link) or type(link) ~= "string" then return true end
+	local len = #link
+	if len < 6 then return true end
+	local startPos = nil
+	if string_byte(link, 1) == 105 and string_byte(link, 2) == 116 and string_byte(link, 3) == 101
+		and string_byte(link, 4) == 109 and string_byte(link, 5) == 58 then
+		startPos = 6
+	else
+		local sPos = string_find(link, "item:", 1, true)
+		if not sPos then return true end
+		startPos = sPos + 5
+	end
+	local sawDigit = false
+	local i = startPos
+	while i <= len do
+		local b = string_byte(link, i)
+		if b >= 48 and b <= 57 then
+			sawDigit = true
+			i = i + 1
+		elseif b == 124 then
+			return true
+		elseif b == 58 then
+			i = i + 1
+			while i <= len do
+				local c = string_byte(link, i)
+				if c == 124 then
+					return true
+				elseif c ~= 58 and c ~= 48 then
+					return false
+				end
+				i = i + 1
+			end
+			return true
+		else
+			return not sawDigit
+		end
+	end
+	return true
 end
 
 function H.clamp(v, lo, hi)
@@ -650,62 +1236,165 @@ function H.getSlotKey(equipLoc, cid, sub, category)
 	return "cloth"
 end
 
-function H.getSuffixTier(suffixID, canonSuffix)
+function H.addWickBit(flags, bitVal)
+	local f = flags or 0
+	if bitVal and bitVal > 0 and (math_floor(f / bitVal) % 2 == 0) then
+		return f + bitVal
+	end
+	return f
+end
+
+function H.hasWickBit(flags, bitVal)
+	if not flags or flags <= 0 or not bitVal or bitVal <= 0 then return false end
+	return (math_floor(flags / bitVal) % 2) == 1
+end
+
+function H.getSuffixTier(suffixID, canonSuffix, category, effLv, subClassID)
 	local sid = suffixID or 0
-	if sid == 0 then return "base_none" end
-	local cached = S.suffixTierCache[sid]
-	if cached then return cached end
-	local tier = "B_other"
+	if sid == 0 and (type(canonSuffix) ~= "string" or canonSuffix == "") then
+		return "base_none"
+	end
+	local lowName = nil
 	if type(canonSuffix) == "string" and canonSuffix ~= "" then
-		local low = string_lower(canonSuffix)
-		if string_find(low, "resistance", 1, true)
-			or string_find(low, "protection", 1, true)
-			or string_find(low, "whale", 1, true)
-			or string_find(low, "boar", 1, true)
-			or string_find(low, "wolf", 1, true)
-			or string_find(low, "gorilla", 1, true) then
-			tier = "C_dead_res"
-		elseif string_find(low, "wrath", 1, true)
-			or string_find(low, "spell power", 1, true)
-			or string_find(low, "healing", 1, true)
-			or string_find(low, "sorcery", 1, true)
-			or string_find(low, "arcane", 1, true)
-			or string_find(low, "shadow", 1, true)
-			or string_find(low, "frost", 1, true)
-			or string_find(low, "frozen", 1, true)
-			or string_find(low, "fiery", 1, true)
-			or string_find(low, "nature", 1, true) then
-			tier = "S_wrath_sp"
-		elseif string_find(low, "tiger", 1, true)
-			or string_find(low, "monkey", 1, true)
-			or string_find(low, "bear", 1, true)
-			or string_find(low, "eagle", 1, true)
-			or string_find(low, "falcon", 1, true)
-			or string_find(low, "owl", 1, true)
-			or string_find(low, "champion", 1, true)
-			or string_find(low, "power", 1, true)
-			or string_find(low, "striking", 1, true)
-			or string_find(low, "marksmanship", 1, true)
-			or string_find(low, "bandit", 1, true)
-			or string_find(low, "knight", 1, true)
-			or string_find(low, "elder", 1, true)
-			or string_find(low, "invoker", 1, true) then
-			tier = "A_meta_stat"
+		lowName = string_lower(canonSuffix)
+	end
+	local tier = (lowName and C.SUFFIX_BASE_BY_NAME[lowName]) or C.SUFFIX_BASE_BY_ID[sid] or "B_single_niche"
+	local kind = lowName and C.SUFFIX_KIND_BY_NAME[lowName] or nil
+	if not kind and sid ~= 0 then
+		if sid == 14340 or sid == 14337 or sid == 14336 or sid == 14314 or sid == 14325 or sid == 14327 then
+			kind = "sp_dmg"
+		elseif sid == 14315 or sid == 14328 or sid == 14473 or sid == 14329 then
+			kind = "heal"
+		elseif sid == 14455 or sid == 14304 or sid == 14330 or sid == 14308 then
+			kind = "phys_agi"
+		elseif sid == 14307 or sid == 14302 or sid == 14313 or sid == 14331 or sid == 14332 or sid == 14334 or sid == 14312 then
+			kind = "phys"
+		elseif sid == 14299 or sid == 14326 then
+			kind = "caster_spi"
+		elseif sid == 14335 or sid == 14339 then
+			kind = "wrath_niche"
+		elseif sid == 14296 or sid == 14309 then
+			kind = "int_only"
+		elseif sid == 14316 then
+			kind = "def"
+		elseif sid == 14318 then
+			kind = "mp5"
+		elseif sid == 14297 or sid == 14310 then
+			kind = "spi"
+		elseif sid == 14301 then
+			kind = "whale"
+		elseif sid == 14320 or sid == 14344 then
+			kind = "res_arc"
+		elseif (sid >= 14321 and sid <= 14324) or (sid >= 14345 and sid <= 14348) then
+			kind = "res_elem"
 		end
 	end
-	S.suffixTierCache[sid] = tier
+
+	local lv = effLv or 0
+	local cat = category
+	-- Level-gated niche suffixes (Resistance/Protection, Concentration, Defense, Spirit, Whale)
+	if kind == "res_elem" then
+		tier = (lv >= 50) and "B_single_niche" or "D_trash"
+	elseif kind == "res_arc" then
+		tier = (lv >= 50) and "C_weak" or "D_trash"
+	elseif kind == "mp5" then
+		tier = (lv >= 40) and "B_single_niche" or "C_weak"
+	elseif kind == "def" then
+		if lv < 40 or cat == "cloth" or cat == "leather" then
+			tier = "D_trash"
+		else
+			tier = "B_single_niche"
+		end
+	elseif kind == "spi" then
+		if lv >= 40 and (cat == nil or cat == "cloth" or cat == "jewelry" or cat == "weapon_2h" or cat == "weapon_1h") then
+			tier = "C_weak"
+		else
+			tier = "D_trash"
+		end
+	elseif kind == "whale" then
+		if lv >= 40 and (cat == nil or cat == "cloth" or cat == "leather") then
+			tier = "C_weak"
+		else
+			tier = "D_trash"
+		end
+	end
+
+	-- Armor / weapon mismatch downgrades
+	if cat == "cloth" then
+		if kind == "phys" or kind == "phys_agi" or kind == "def" then
+			tier = "D_trash"
+		end
+	elseif cat == "plate" then
+		if kind == "sp_dmg" or kind == "caster_spi" or kind == "wrath_niche" or kind == "phys_agi" then
+			tier = "D_trash"
+		elseif kind == "heal" then
+			tier = "A_meta_stat"
+		elseif kind == "int_only" then
+			tier = "C_weak"
+		end
+	elseif cat == "ranged" and subClassID ~= 19 then
+		if kind == "caster_spi" or kind == "wrath_niche" or kind == "sp_dmg" or kind == "heal" then
+			tier = "D_trash"
+		end
+	elseif (cat == "weapon_1h" or cat == "weapon_2h") and subClassID ~= nil and C.NON_CASTER_WEAPON_SUBS[subClassID] then
+		if tier == "S_meta_sp" then
+			tier = "C_weak"
+		end
+	end
 	return tier
 end
 
-function H.computeSellOddsPct(calScore)
-	if calScore >= 80 then return 60 end
-	if calScore >= 70 then return 54 end
-	if calScore >= 50 then return 50 end
-	if calScore >= 30 then return 33 end
-	return 27
+function H.computeCasterStatScore(cand)
+	local lv = math_max(1, cand.effLv or 1)
+	local intS, spS, healS, staS, spiS, mp5S = 0, 0, 0, 0, 0, 0
+	local rec = cand.itemRec
+	local st = rec and rec.stats
+	if type(st) == "table" then
+		intS = intS + (st.int or 0)
+		spS = spS + (st.sp or 0) + (st.fire or 0) + (st.frost or 0) + (st.shadow or 0) + (st.arcane or 0) + (st.nature or 0) + (st.holy or 0)
+		healS = healS + (st.heal or 0)
+		staS = staS + (st.sta or 0)
+		spiS = spiS + (st.spi or 0)
+		mp5S = mp5S + (st.mp5 or 0)
+	end
+	local w = C.SUFFIX_CASTER_W[cand.suffixID or 0]
+	if w then
+		local scale = math_max(2, lv * 0.25)
+		intS = intS + w[1] * scale
+		spS = spS + w[2] * scale
+		healS = healS + w[3] * scale
+		staS = staS + w[4] * scale
+		spiS = spiS + w[5] * scale
+		mp5S = mp5S + w[6] * scale
+	end
+	local sd = cand._staticDemand
+	if sd and type(sd.schoolPowers) == "table" then
+		local sP = sd.schoolPowers
+		local maxSp = math_max(sP.sp or 0, sP.fire or 0, sP.frost or 0, sP.shadow or 0, sP.arcane or 0, sP.nature or 0)
+		if maxSp > spS then spS = maxSp end
+		if (sP.heal or 0) > healS then healS = sP.heal end
+	end
+	local hasCaster = (intS + spS + healS + mp5S) > 0
+	local score = hasCaster and (2.0 * intS + 3.0 * (spS + mp5S) + 2.0 * healS + staS + 0.75 * spiS) or 0
+	return score, intS, hasCaster
 end
 
-function H.computeCalibratedDemand(activeCount, quality, buyCopper, vendorSell, slotKey, bracketKey, suffixTier, effLv)
+function H.computeBaseOdds01(calScore)
+	local s = calScore or 50
+	if s <= 15 then return 0.04 end
+	if s <= 30 then return 0.04 + ((s - 15) / 15.0) * 0.08 end
+	if s <= 50 then return 0.12 + ((s - 30) / 20.0) * 0.16 end
+	if s <= 70 then return 0.28 + ((s - 50) / 20.0) * 0.18 end
+	if s <= 90 then return 0.46 + ((s - 70) / 20.0) * 0.15 end
+	local hi = 0.61 + ((s - 90) / 10.0) * 0.04
+	return (hi < 0.65) and hi or 0.65
+end
+
+function H.computeSellOddsPct(calScore)
+	return math_floor(H.computeBaseOdds01(calScore) * 100.0 + 0.5)
+end
+
+function H.computeCalibratedDemand(activeCount, quality, evalPrice, vendorSell, slotKey, bracketKey, suffixTier, effLv)
 	local tc = C.T_COMP
 	local cnt = activeCount or 1
 	local compPts
@@ -718,13 +1407,19 @@ function H.computeCalibratedDemand(activeCount, quality, buyCopper, vendorSell, 
 	else
 		compPts = tc.crowded7
 	end
+	-- Solo listing of a weak/trash suffix is zero market, not scarcity
+	if suffixTier == "D_trash" or suffixTier == "C_dead_res" then
+		if compPts > 0 then compPts = 0 end
+	elseif suffixTier == "C_weak" then
+		if compPts > 6 then compPts = 6 end
+	end
 	local qPts = C.T_Q[quality or 2] or 0
 	local ta = C.T_ATV
 	local atvPts
 	if not vendorSell or vendorSell <= 0 then
 		atvPts = ta.novend
 	else
-		local ratio = (buyCopper or 0) / vendorSell
+		local ratio = (evalPrice or 0) / vendorSell
 		if ratio < 1.5 then
 			atvPts = ta.lt1_5
 		elseif ratio < 3.0 then
@@ -735,8 +1430,12 @@ function H.computeCalibratedDemand(activeCount, quality, buyCopper, vendorSell, 
 			atvPts = ta.r6_15
 		elseif ratio < 50.0 then
 			atvPts = ta.r15_50
+		elseif ratio < 150.0 then
+			atvPts = ta.r50_150
+		elseif ratio < 500.0 then
+			atvPts = ta.r150_500
 		else
-			atvPts = ta.r50p
+			atvPts = ta.r500p
 		end
 	end
 	local slotPts = C.T_SLOT[slotKey] or 0
@@ -750,6 +1449,107 @@ function H.computeCalibratedDemand(activeCount, quality, buyCopper, vendorSell, 
 		score = 100
 	end
 	return score, H.computeSellOddsPct(score)
+end
+
+-- Unified competing-risks fill odds, undercut risk & expected relists (mk-6 / M2 spec, 0 allocs)
+function H.computeCompetingRisks(calScore, durHours, priceTier, pRec, singleSellerAsk, histDays, peerColdStart, isBounded, safeExitCap, buyCopper, isVerifiedLowball, baseSalesPerDay, suffixTier, liveSiblings, exactRivals, compSubCount, isCraftedGlut, craftMoatTier)
+	local baseOdds8h = H.computeBaseOdds01(calScore)
+	local pSold = (pRec and H.safeNum(pRec.soldCount)) or 0
+	local mTier
+	if priceTier == 1 then
+		mTier = (pSold >= 2) and 1.00 or 0.90
+	elseif priceTier == 2 then
+		mTier = (not singleSellerAsk and (histDays or 0) >= 3) and 0.75 or 0.45
+	elseif priceTier == 3 then
+		mTier = (peerColdStart == true) and 0.45 or 0.65
+	else
+		mTier = 0.25
+	end
+	local mUncap = isBounded and 1.00 or ((priceTier == 1) and 0.85 or 0.70)
+	local mSpread = 1.00
+	if buyCopper and buyCopper > 0 and safeExitCap and safeExitCap > buyCopper * 3.0 then
+		local r = safeExitCap / buyCopper
+		if (priceTier == 1 and pSold >= 2) or isVerifiedLowball then
+			mSpread = math_max(0.50, (3.0 / r) ^ 0.35)
+		else
+			mSpread = math_max(0.02, (3.0 / r) ^ 0.75)
+		end
+	end
+	local sufShareW = (suffixTier == "S_meta_sp" and 2.5)
+		or (suffixTier == "A_meta_stat" and 1.5)
+		or ((suffixTier == "base_none" or suffixTier == "B_single_niche") and 1.0 or 0.25)
+	local spd = baseSalesPerDay or 0
+	local estVarSpd = spd * (sufShareW / math_max(3, liveSiblings or 1))
+	local mVel = (spd <= 0 and 0.72)
+		or (estVarSpd < 0.15 and 0.82)
+		or (estVarSpd < 0.50 and 0.94)
+		or (estVarSpd < 1.50 and 1.02 or 1.08)
+	local mTts = 1.00
+	local medTts = pRec and H.safeNum(pRec.medianTtsHours) or nil
+	if medTts and medTts > 0 then
+		if medTts <= 12 then mTts = 1.10
+		elseif medTts <= 24 then mTts = 1.00
+		elseif medTts <= 72 then mTts = 0.85
+		else mTts = 0.65 end
+	end
+	local uCraft = 0.0
+	local mCraft = 1.00
+	if isCraftedGlut == true then
+		local mt = craftMoatTier or 0
+		if mt == 0 then uCraft = C.UC_HAZARD_CRAFT_M0
+		elseif mt == 1 then uCraft = C.UC_HAZARD_CRAFT_M1
+		elseif mt == 2 then uCraft = C.UC_HAZARD_CRAFT_M2
+		else uCraft = C.UC_HAZARD_CRAFT_M3 end
+		mCraft = 0.55
+	end
+
+	local pUncont8h = H.clamp(baseOdds8h * mTier * mUncap * mSpread * mVel * mTts * mCraft, 0.01, 0.75)
+	local lamH = -math_log(1.0 - pUncont8h) / 8.0
+	local hrs = (durHours == 2 or durHours == 8 or durHours == 24) and durHours or 8
+	local durTraffic = (hrs == 2 and 1.35) or (hrs == 24 and 0.85) or 1.0
+	local lamEff = lamH * durTraffic
+	local exR = math_max(0, exactRivals or 0)
+	local subC = math_max(0, compSubCount or 0)
+	local uH = C.UC_HAZARD_BASE_PER_HR
+		+ exR * C.UC_HAZARD_EXACT_PER_HR
+		+ math_log(1.0 + subC) * C.UC_HAZARD_SUB_LOG_PER_HR
+		+ uCraft
+
+	local tot = lamEff + uH
+	local oneMinusExp = (tot > 1e-9) and (1.0 - math_exp(-tot * hrs)) or 0.0
+	local pFill = H.clamp((tot > 1e-9) and ((lamEff / tot) * oneMinusExp) or 0.01, 0.01, 0.75)
+	local pUndercut = H.clamp((tot > 1e-9) and ((uH / tot) * oneMinusExp) or 0.0, 0.0, 0.95)
+
+	local pHonest = pFill
+	local relSource = "model"
+	local pRelBlend = nil
+	if type(pRec) == "table" then
+		local effSettled = H.safeNum(pRec.effSettled)
+		if effSettled == nil then
+			local nonRep = H.safeNum(pRec.nonRepriceCancelCount)
+			if nonRep == nil then nonRep = H.safeNum(pRec.cancelCount) or 0 end
+			effSettled = (H.safeNum(pRec.soldCount60) or H.safeNum(pRec.soldCount) or 0)
+				+ (H.safeNum(pRec.expireCount) or 0)
+				+ 0.25 * nonRep
+		end
+		local sold60 = H.safeNum(pRec.soldCount60) or H.safeNum(pRec.soldCount) or 0
+		if effSettled >= 1 then
+			pHonest = H.clamp((sold60 + 4.0 * pFill) / (effSettled + 4.0), 0.01, 0.75)
+			local pRel = H.safeNum(pRec.personalRelistsPerSale)
+			if effSettled >= 3 and pRel and pRel > 0 then
+				local modelRel = H.clamp(1.0 / math_max(0.01, pHonest), 1.15, 12.0)
+				local wP = effSettled / (effSettled + 3.0)
+				pRelBlend = H.clamp(wP * pRel + (1.0 - wP) * modelRel, 1.0, 12.0)
+				relSource = "personal"
+			end
+		end
+	end
+
+	local expRelists = pRelBlend or H.clamp(1.0 / math_max(0.01, pHonest), 1.15, 12.0)
+	local sellOddsPct = math_floor(pHonest * 100.0 + 0.5)
+	if sellOddsPct < 1 then sellOddsPct = 1 elseif sellOddsPct > 75 then sellOddsPct = 75 end
+	local undercutRiskPct = math_floor(pUndercut * 100.0 + 0.5)
+	return sellOddsPct, undercutRiskPct, expRelists, relSource, lamH, uH
 end
 
 function H.isPersonalEquipRow(row)
@@ -789,8 +1589,9 @@ function H.hashUndercutMap(ucMap)
 		n = n + 1
 		local h = (type(k) == "string") and #k or 0
 		if type(v) == "table" then
-			h = h + (type(v.minCompetitor) == "number" and v.minCompetitor or 0)
-			h = h + (type(v.myPrice) == "number" and v.myPrice or 0)
+			local mMin = (type(v.marketMin) == "number" and v.marketMin) or (type(v.minCompetitor) == "number" and v.minCompetitor) or 0
+			local myB = (type(v.myBuyout) == "number" and v.myBuyout) or (type(v.myPrice) == "number" and v.myPrice) or 0
+			h = h + mMin + myB
 		end
 		sum = (sum * 31 + h) % 2147483647
 	end
@@ -812,15 +1613,37 @@ function H.hashListOverrides(ovMap)
 	return tostring(n) .. ":" .. tostring(sum)
 end
 
-function H.resolveHbPrior(peers, bracket, cat)
+function H.getHbTierGroup(suffixTier)
+	if suffixTier == "S_meta_sp" or suffixTier == "A_meta_stat" then return "meta" end
+	if suffixTier == "base_none" or suffixTier == nil then return "base" end
+	if suffixTier == "B_single_niche" then return "niche" end
+	return nil -- C_weak and D_trash never read or contribute to hbPrior
+end
+
+function H.resolveHbPrior(peers, bracket, cat, quality, suffixTier)
 	if not peers then return nil end
+	local tGroup = H.getHbTierGroup(suffixTier)
+	if suffixTier ~= nil and tGroup == nil then
+		return nil
+	end
+	local qBucket = ((quality or 2) >= 3) and "rare_plus" or "green"
 	local hb1 = peers.hbL1
 	if hb1 and bracket and cat then
-		local v = hb1[bracket .. "|" .. cat]
-		if v and v > 0 then return v end
+		if tGroup then
+			local vs = hb1[bracket .. "|" .. cat .. "|" .. qBucket .. "|" .. tGroup]
+			if vs and vs > 0 then return vs end
+		end
+		local vq = hb1[bracket .. "|" .. cat .. "|" .. qBucket]
+		if vq and vq > 0 then return vq end
+		if suffixTier == nil then
+			local v = hb1[bracket .. "|" .. cat]
+			if v and v > 0 then return v end
+		end
 	end
 	local hb2 = peers.hbL2
 	if hb2 and bracket then
+		local v2q = hb2[bracket .. "|" .. qBucket]
+		if v2q and v2q > 0 then return v2q end
 		local v = hb2[bracket]
 		if v and v > 0 then return v end
 	end
@@ -946,36 +1769,206 @@ function H.medianFloat(vals, sortInPlace)
 	return (copy[hi] + copy[hi + 1]) / 2
 end
 
+-- Log-space candlestick body estimator (wraps ns.MarketDefense.NormalizeSeriesInto, 0 allocs)
+function H.computeLogBodyStats(vals, count, conservativeAsk, liveBuyC, hasLiveDepth)
+	if not vals then return nil, 0, 0, nil, nil, 0, 0 end
+	local n = count or #vals
+	if n <= 0 then return nil, 0, 0, nil, nil, 0, 0 end
+	local cons = (conservativeAsk ~= false)
+	local md = ns.MarketDefense
+	if md and type(md.NormalizeSeriesInto) == "function" then
+		local out = S.normOut
+		local norm, _, flags = md.NormalizeSeriesInto(out, vals, n, true, cons, liveBuyC, hasLiveDepth)
+		if not norm or norm <= 0 then
+			return nil, 0, 0, nil, nil, 0, flags or 0
+		end
+		local upW = out.upperWicks or 0
+		local loW = out.lowerWicks or 0
+		local cnt = out.n or n
+		local body = norm
+		-- 2-of-4 split refinement (e.g. Formidable Belt {94s95c, 2g98s, 7g98s, 8g27s} -> geometric center of lower pair)
+		if cnt == 4 and cons and md.HasFlag and md.HasFlag(flags, md.F_N4_UPPER_SPLIT)
+			and out.low and out.low > 0 and out.bodyLow and out.bodyLow > out.low * 2.5 then
+			body = math_floor(math_sqrt(out.low * out.bodyLow) + 0.5)
+			loW = 0
+		end
+		local sup = math_max(1, cnt - upW - loW)
+		return body, upW, loW, out.lowerFence, out.upperFence, sup, flags or 0
+	end
+	-- Fallback if MarketDefenseCore not loaded
+	local tmp = S.bodyTmp
+	local m = 0
+	for i = 1, n do
+		local v = vals[i]
+		if type(v) == "number" and v > 0 then
+			m = m + 1
+			tmp[m] = v
+		end
+	end
+	for j = m + 1, #tmp do tmp[j] = nil end
+	if m == 0 then return nil, 0, 0, nil, nil, 0, 0 end
+	if m == 1 then
+		local v1 = math_floor(tmp[1] + 0.5)
+		return v1, 0, 0, v1, v1, 1, 0
+	end
+	table_sort(tmp)
+	if m == 2 then
+		local p1, p2 = tmp[1], tmp[2]
+		local r = p2 / p1
+		if r <= 1.50 then
+			local b = math_floor(math_sqrt(p1 * p2) + 0.5)
+			return b, 0, 0, math_floor(p1), math_floor(p2), 2, 0
+		elseif r <= 2.50 then
+			local b = cons and math_floor(math_exp(0.75 * math_log(p1) + 0.25 * math_log(p2)) + 0.5)
+				or math_floor(math_sqrt(p1 * p2) + 0.5)
+			return b, 0, 0, math_floor(p1), math_floor(p2), 2, 0
+		end
+		local b = cons and math_floor(p1 + 0.5) or math_floor(math_sqrt(p1 * p2) + 0.5)
+		return b, 1, 0, math_floor(p1), math_floor(p1 * 2.5), 1, 8
+	elseif m == 3 then
+		local p1, p2, p3 = tmp[1], tmp[2], tmp[3]
+		local uw = (p3 > p2 * 2.5) and 1 or 0
+		local lw = (p2 > p1 * 2.5) and 1 or 0
+		return math_floor(p2 + 0.5), uw, lw, math_floor(p2 / 2.5), math_floor(p2 * 2.5), math_max(1, 3 - uw - lw), 0
+	elseif m == 4 then
+		local p1, p2, p3, p4 = tmp[1], tmp[2], tmp[3], tmp[4]
+		if p3 > p2 * 2.5 then
+			local b = (cons and p2 > p1 * 2.5) and math_floor(math_sqrt(p1 * p2) + 0.5) or math_floor(p2 + 0.5)
+			return b, 2, 0, math_floor(p1), math_floor(p2 * 2.5), 2, 64
+		end
+		local b = math_floor(math_sqrt(p2 * p3) + 0.5)
+		local uw = (p4 > b * 2.5) and 1 or 0
+		local lw = (p1 * 2.5 < b) and 1 or 0
+		return b, uw, lw, math_floor(p2 / 2.5), math_floor(p3 * 2.5), math_max(1, 4 - uw - lw), 0
+	end
+	local mid = math_floor(m / 2)
+	local b = (m % 2 == 1) and math_floor(tmp[mid + 1] + 0.5) or math_floor(math_sqrt(tmp[mid] * tmp[mid + 1]) + 0.5)
+	return b, 0, 0, math_floor(tmp[1]), math_floor(tmp[m]), m, 0
+end
+
 function H.trimmedMedianInt(vals, sortInPlace)
 	if not vals then return nil end
 	local n = #vals
 	if n == 0 then return nil end
-	if n == 1 then return math_floor(vals[1]) end
-	local copy
-	if sortInPlace then
-		copy = vals
-	else
-		copy = {}
-		for i = 1, n do
-			copy[i] = vals[i]
+	local body = H.computeLogBodyStats(vals, n, true)
+	return body
+end
+
+-- Unified Symmetric Ask#1 vs Ask#2 Live Wall Check (mk-6 Section 3.2; reuses ns.MarketDefense.EvalDepthBodyFloor)
+function H.evaluateLiveWallAndWick(buyC, liveCount, liveSecondC, liveMedC, hasDepth, bodyRef, l2Cap, liveLadder, histSupportDays)
+	local wallCap = nil
+	local ask2IsUpperWick = false
+	local isLowballVerify = false
+	local wickBits = 0
+	local effDepth = (hasDepth == true)
+	local secC = liveSecondC or 0
+	local ladBody = nil
+
+	local cnt = liveCount or 1
+	if type(liveLadder) == "table" and type(liveLadder.prices) == "table" and #liveLadder.prices >= 2 then
+		effDepth = true
+		local ladCnt = math_max(H.safeNum(liveLadder.totalCount) or 0, #liveLadder.prices)
+		if ladCnt > cnt then cnt = math_floor(ladCnt) end
+		if type(liveLadder.prices[2]) == "number" and liveLadder.prices[2] > 0 then
+			secC = math_floor(liveLadder.prices[2])
+		end
+		local md = ns.MarketDefense
+		if md and type(md.EvalDepthBodyFloor) == "function" then
+			local prices = liveLadder.prices
+			local k = #prices
+			local rungs = S.ladderRungs
+			for ri = 1, k do
+				local rg = rungs[ri]
+				if not rg then
+					rg = { price = 0, qty = 1, sellers = 1 }
+					rungs[ri] = rg
+				end
+				rg.price = prices[ri]
+				rg.qty = 1
+				rg.sellers = 1
+			end
+			local dOpts = S.depthOpts
+			dOpts.listedQty = liveCount or k
+			dOpts.refHistC = bodyRef
+			local df = md.EvalDepthBodyFloor(rungs, k, dOpts)
+			if df and df > 0 then
+				ladBody = math_floor(df)
+			end
 		end
 	end
-	table_sort(copy)
-	local lo, hi = 1, n
-	if n >= 5 then
-		local trim = math_max(1, math_floor(n * 0.10))
-		lo = trim + 1
-		hi = n - trim
+
+	if effDepth and cnt >= 2 and secC > 0 then
+		local refPos = (bodyRef ~= nil and bodyRef > 0)
+		local l2Pos = (l2Cap ~= nil and l2Cap > 0)
+		local ask2Upper = ((refPos and secC > bodyRef * 2.5) or (l2Pos and secC > l2Cap * 1.5))
+			and ((not refPos) or buyC <= bodyRef * 1.5)
+		if ask2Upper then
+			ask2IsUpperWick = true
+			wickBits = H.addWickBit(wickBits, C.WICK_UPPER_ASK2)
+			wallCap = nil
+		else
+			local capCheck = math_huge
+			if refPos then capCheck = math_min(capCheck, bodyRef * 2.5) end
+			if l2Pos then capCheck = math_min(capCheck, l2Cap * 1.15) end
+			local ladderDistinct = (type(liveLadder) ~= "table") or (type(liveLadder.prices) ~= "table")
+				or (#liveLadder.prices < 2) or (liveLadder.prices[1] < liveLadder.prices[2])
+			if buyC > 0 and buyC <= secC * 0.50 and secC <= capCheck and ladderDistinct then
+				isLowballVerify = true
+				wickBits = H.addWickBit(wickBits, C.WICK_LOWER_ASK1)
+				local anchor = (ladBody and ladBody > buyC and ladBody < secC) and ladBody or secC
+				wallCap = math_floor(anchor * C.WALL_CLAMP_MULT)
+			else
+				wallCap = math_floor(secC * C.WALL_CLAMP_MULT)
+			end
+		end
+	elseif (not effDepth) and secC == 0 and cnt >= 3 and buyC > 0 then
+		-- Unified Browse Wall Cap across T2-T4 (never lets unverified 3+ Browse inflate Ready GP)
+		wallCap = math_floor(buyC * 1.25)
+		if bodyRef and bodyRef > 0 and buyC < bodyRef * 0.55
+			and ((not l2Cap) or l2Cap <= 0 or bodyRef <= l2Cap)
+			and (histSupportDays or 0) >= 2 then
+			isLowballVerify = true
+			wickBits = H.addWickBit(wickBits, C.WICK_BROWSE_DIP)
+		end
 	end
-	local m = hi - lo + 1
-	if m <= 0 then
-		return math_floor(copy[math_floor(n / 2) + 1])
+	return wallCap, ask2IsUpperWick, isLowballVerify, wickBits, ladBody
+end
+
+-- Upward-wick bait trap evaluator (strictly separated from LOWBALL_BUY_VERIFY; T1 & Good list 100% exempt)
+function H.evaluateBaitTrap(row, histUpperWicks, histSupportDays)
+	if not row then return false, nil end
+	if row.priceTier == 1 or row.listOverride == "good" then
+		return false, nil
 	end
-	if m % 2 == 1 then
-		return math_floor(copy[lo + math_floor(m / 2)])
+	local buyC = row.buyCopper or 0
+	local safeCap = row.safeExitCap or row.targetEvalPrice or 0
+	local histMed = row.histMed or 0
+	local wickFlags = row.wickFlags or 0
+	local isLowVer = (row.isLowballVerify == true)
+	local upW = histUpperWicks or row._histUpperWicks or 0
+	local supD = histSupportDays or row._histSupportDays or 0
+
+	if row.priceTier == 2 then
+		if upW > 0 and supD < 2 and safeCap > buyC * 1.5 then
+			return true, "BAIT_OUTLIER"
+		end
+		if H.hasWickBit(wickFlags, C.WICK_UPPER_ASK2) and safeCap > math_max(buyC, histMed) * 2.0 then
+			return true, "BAIT_OUTLIER"
+		end
+		if row.hasDepth ~= true and buyC > 0 and histMed > buyC * 5.0 and (not isLowVer) then
+			return true, "LIVE_ASK_DISAGREEMENT"
+		end
+		if (row.compCeilingCopper == nil or row.compCeilingCopper <= 0)
+			and (row.quality or 2) <= 3 and buyC > 0 and safeCap > buyC * 4.0
+			and (row.singleSellerAsk == true or (row.histDays or 0) < 4) then
+			return true, "UNCAPPED_ASK_ONLY"
+		end
 	end
-	local mid = lo + (m / 2) - 1
-	return math_floor((copy[mid] + copy[mid + 1]) / 2)
+	if (row.priceTier or 4) >= 2 and row.hasDepth ~= true and (not isLowVer)
+		and (row.roiPct or 0) > 1500 and safeCap > buyC * 10.0 then
+		return true, "MAX_ROI_SANITY"
+	end
+	return false, nil
 end
 
 function H.trimmedMedianFloat(vals)
@@ -2206,13 +3199,13 @@ function H.recomputeDatasetListAndReadyKPIs(ds, gateOpts, fastOpts)
 		if row then
 			if updateOversupplied then
 				local ov = H.isRowOversupplied(row, maxStock)
-				row.isOversupplied = ov
+				row.isOversupplied = ov or nil
 				if ov then overCnt = overCnt + 1 end
 			end
 			local ready = H.rowPassesReadyGate(row, gate)
-			row.isReadyFlip = ready
+			row.isReadyFlip = ready or nil
 			if recountInvariants then
-				if row.isDepositTrap or row.depositUnknown then trapCnt = trapCnt + 1 end
+				if row.isDepositTrap or row.depositUnknown or row.isBaitTrap then trapCnt = trapCnt + 1 end
 				if row.depositUnknown then unknownCnt = unknownCnt + 1 end
 				if row.isCompCapped then compCnt = compCnt + 1 end
 				if row.listStatus == "good" then
@@ -2253,8 +3246,16 @@ function EFE.PatchRowListStatus(dataset, personalKey, econKey)
 		local row = rows[i]
 		if row and row.personalKey == pk then
 			local st, reason, ovVal = H.resolveListStatus(row._personalRec, ov, row.empScoreSource)
-			row.listStatus = st
-			row.listReason = reason
+			if getmetatable(row) == C.ROW_DEFAULT_MT and ovVal ~= nil and st == ovVal then
+				row.listStatus = nil
+			else
+				row.listStatus = st
+			end
+			if getmetatable(row) == C.ROW_DEFAULT_MT and ovVal ~= nil and reason == ("manual_" .. tostring(ovVal)) then
+				row.listReason = nil
+			else
+				row.listReason = reason
+			end
 			row.listOverride = ovVal
 			patched = patched + 1
 		end
@@ -2362,7 +3363,11 @@ function EFE.RefreshUndercutFlags(dataset, econKey)
 			if r.isUndercut ~= nextFlag or r.undercutInfo ~= ucRec then
 				changed = changed + 1
 			end
-			r.isUndercut = nextFlag
+			if getmetatable(r) == C.ROW_DEFAULT_MT then
+				r.isUndercut = nil
+			else
+				r.isUndercut = nextFlag
+			end
 			r.undercutInfo = ucRec
 		end
 	end
@@ -2399,49 +3404,70 @@ function EFE.ComputeSuffixPeerMultipliers(peerRows)
 			local bracket = H.safeStr(r.levelBracket) or H.safeStr(r.bracket) or H.safeStr(r.bracketKey)
 			local cat = H.safeStr(r.category) or H.safeStr(r.cat)
 			local anchor = H.safeNum(r.baseAnchorCopper) or H.safeNum(r.baseAnchor) or 0
-			local tier = H.safeNum(r.priceTier)
 			local peerPrice = nil
 			local isT12 = false
-			if tier and tier <= 2 then
-				local p = H.safeNum(r.fairClearPrice) or H.safeNum(r.avgSellCopper)
-				if p and p > 0 then
-					peerPrice = p
-					isT12 = true
+			local tier = H.safeNum(r.priceTier)
+			local isDirtyT2 = (tier == 2) and (
+				(r.singleSellerAsk == true)
+				or (r._histSupportDays ~= nil and r._histSupportDays < 2)
+				or ((r._histUpperWicks or 0) > 0)
+				or (r.isBaitTrap == true)
+			)
+			if not isDirtyT2 then
+				if tier and tier <= 2 then
+					local p = H.safeNum(r.fairClearPrice) or H.safeNum(r.avgSellCopper)
+					if p and p > 0 then
+						peerPrice = p
+						isT12 = true
+					end
+				elseif tier == nil then
+					local explicitAvg = H.safeNum(r.fairClearPrice) or H.safeNum(r.avgSellCopper)
+					if explicitAvg and explicitAvg > 0 then
+						peerPrice = explicitAvg
+						isT12 = true
+					end
 				end
-			elseif tier == nil then
-				local explicitAvg = H.safeNum(r.fairClearPrice) or H.safeNum(r.avgSellCopper)
-				if explicitAvg and explicitAvg > 0 then
-					peerPrice = explicitAvg
-					isT12 = true
-				end
-			end
-			if not peerPrice then
-				local cnt = H.safeNum(r.liveCount) or H.safeNum(r.activeCount) or H.safeNum(r.count) or 0
-				if cnt >= 2 then
-					local medC = H.safeNum(r.liveMedC) or H.safeNum(r.medC) or 0
-					local secC = H.safeNum(r.liveSecondC) or H.safeNum(r.secondC) or 0
-					if medC > 0 then
-						peerPrice = medC
-					elseif secC > 0 then
-						peerPrice = secC
+				if not peerPrice then
+					local cnt = H.safeNum(r.liveCount) or H.safeNum(r.activeCount) or H.safeNum(r.count) or 0
+					local isCleanDepth = (r.hasDepth == true or r.hasDepth == nil)
+						and not H.hasWickBit(r.wickFlags, C.WICK_UPPER_ASK2)
+					if cnt >= 2 and isCleanDepth then
+						local medC = H.safeNum(r.liveMedC) or H.safeNum(r.medC) or 0
+						local secC = H.safeNum(r.liveSecondC) or H.safeNum(r.secondC) or 0
+						if medC > 0 then
+							peerPrice = medC
+						elseif secC > 0 then
+							peerPrice = secC
+						end
 					end
 				end
 			end
 
-			-- Accumulate hierarchical cohort priors (hbL1, hbL2, hbGlobal) from T1/T2 + clean multi-listing peers
+			-- Accumulate quality- and suffix-tier-stratified hierarchical priors (exclude C_weak & D_trash!)
 			if peerPrice and peerPrice > 0 then
 				local minValid = math_max(100, (H.safeNum(r.vendorSell) or 0) * 1.15)
-				if peerPrice > minValid then
+				local sTier = H.safeStr(r.suffixTier) or H.getSuffixTier(H.safeNum(r.suffixID, true) or 0, sufName, cat, H.safeNum(r.effLv) or 0, H.safeNum(r.subClassID))
+				local tGroup = H.getHbTierGroup(sTier)
+				if peerPrice > minValid and tGroup ~= nil then
 					local lp = mlog(peerPrice)
+					local qBucket = ((H.safeNum(r.quality) or 2) >= 3) and "rare_plus" or "green"
 					hbGLogSum = hbGLogSum + lp
 					hbGCnt = hbGCnt + 1
 					if bracket and bracket ~= "" then
-						hb2LogSum[bracket] = (hb2LogSum[bracket] or 0) + lp
-						hb2Cnt[bracket] = (hb2Cnt[bracket] or 0) + 1
+						local bkq = bracket .. "|" .. qBucket
+						hb2LogSum[bkq] = (hb2LogSum[bkq] or 0) + lp
+						hb2Cnt[bkq] = (hb2Cnt[bkq] or 0) + 1
+						if qBucket == "green" then
+							hb2LogSum[bracket] = (hb2LogSum[bracket] or 0) + lp
+							hb2Cnt[bracket] = (hb2Cnt[bracket] or 0) + 1
+						end
 						if cat and cat ~= "" then
-							local hk = bracket .. "|" .. cat
-							hb1LogSum[hk] = (hb1LogSum[hk] or 0) + lp
-							hb1Cnt[hk] = (hb1Cnt[hk] or 0) + 1
+							local hkTier = bracket .. "|" .. cat .. "|" .. qBucket .. "|" .. tGroup
+							hb1LogSum[hkTier] = (hb1LogSum[hkTier] or 0) + lp
+							hb1Cnt[hkTier] = (hb1Cnt[hkTier] or 0) + 1
+							local hkQ = bracket .. "|" .. cat .. "|" .. qBucket
+							hb1LogSum[hkQ] = (hb1LogSum[hkQ] or 0) + lp
+							hb1Cnt[hkQ] = (hb1Cnt[hkQ] or 0) + 1
 						end
 					end
 				end
@@ -2593,12 +3619,17 @@ function H.buildTierTooltipLines(info)
 			"Tier 2: Variant Ask History (ask-only)",
 			string_format("Math: %s x %.2f haircut = %s", rawDesc, askHaircut, H.formatCopperShort(preClamp)),
 		}
-		if info.wallClamped and info.wallCap and liveSecondC > 0 then
-			lines[#lines + 1] = string_format("Live Wall Clamp: 97%% of 2nd ask %s -> %s (%d listed)",
-				H.formatCopperShort(liveSecondC), H.formatCopperShort(info.wallCap), info.liveCount or 0)
+		if info.wallClamped and info.wallCap then
+			if (info.liveSecondC or 0) > 0 and (info.liveCount or 0) >= 2 then
+				lines[#lines + 1] = string_format("Live Wall Clamp: 97%% of 2nd ask %s -> %s (%d listed)",
+					H.formatCopperShort(info.liveSecondC), H.formatCopperShort(info.wallCap), info.liveCount or 0)
+			else
+				lines[#lines + 1] = string_format("Browse Wall Cap: 125%% of min ask %s -> %s (%d listed)",
+					H.formatCopperShort(info.buyCopper or 0), H.formatCopperShort(info.wallCap), info.liveCount or 0)
+			end
 		end
 		if singleSeller then
-			lines[#lines + 1] = "Caution: Single-Seller Ask (max daily count = 1, 0.75x haircut)"
+			lines[#lines + 1] = "Caution: Single-Seller Ask (0.75x haircut)"
 		end
 	elseif tier == 3 then
 		local baseAnchor = info.baseAnchorCopper or info.baseAnchor or 0
@@ -2635,12 +3666,23 @@ function H.buildTierTooltipLines(info)
 		}
 	end
 	if info.isCompCapped == true and info.compCeilingCopper then
-		lines[#lines + 1] = string_format(
-			"Safe Exit Cap: 95%% of %s (%s) -> %s",
-			info.compCeilingSubName or "Comp",
-			H.formatCopperShort(info.compCeilingAsk or 0),
-			H.formatCopperShort(info.compCeilingCopper)
-		)
+		local srcTag = info.compCeilingSource or "L1a"
+		if srcTag == "L1a" or srcTag == "L1b" then
+			lines[#lines + 1] = string_format(
+				"Safe Exit Cap (%s): 95%% of %s (%s) -> %s",
+				srcTag,
+				info.compCeilingSubName or "Comp",
+				H.formatCopperShort(info.compCeilingAsk or 0),
+				H.formatCopperShort(info.compCeilingCopper)
+			)
+		else
+			lines[#lines + 1] = string_format(
+				"Safe Exit Cap (%s): %s -> %s",
+				srcTag,
+				info.compCeilingSubName or "Market Bracket Cap",
+				H.formatCopperShort(info.compCeilingCopper)
+			)
+		end
 	end
 	return lines
 end
@@ -2695,17 +3737,38 @@ function EFE.ResolveAverageSellPrice(variantCtx, peerTables, personalRec, bracke
 	local liveMedC = math_max(0, math_floor(H.safeNum(vc.liveMedC) or H.safeNum(vc.medC) or 0))
 	local liveSecondC = math_max(0, math_floor(H.safeNum(vc.liveSecondC) or H.safeNum(vc.secondC) or 0))
 	local liveCount = math_max(0, math_floor(H.safeNum(vc.liveCount) or H.safeNum(vc.activeCount) or H.safeNum(vc.count) or 1))
+	local hasDepth = (vc.hasDepth == true)
+	local liveLadder = H.safeTbl(vc.liveLadder)
+	if (not hasDepth) and liveLadder and type(liveLadder.prices) == "table" and #liveLadder.prices >= 2 then
+		hasDepth = true
+	end
+	local quality = math_floor(H.safeNum(vc.quality) or 2)
+	local effLv = math_floor(H.safeNum(vc.effLv) or 0)
+	local subClassID = H.safeNum(vc.subClassID)
+	local suffixTier = H.safeStr(vc.suffixTier) or H.getSuffixTier(suffixID, canonSuffix, cat, effLv, subClassID)
 	local baseAnchor = math_max(0, math_floor(H.safeNum(vc.baseAnchorCopper) or H.safeNum(vc.baseAnchor) or 0))
 	local depPerRelist = H.safeNum(vc.depPerRelist)
 	local ahCutRate = H.safeNum(vc.ahCutRate) or C.DEFAULT_FACTION_CUT
 	local minProf = H.safeNum(minProfitCopper) or H.safeNum(vc.minProfitCopper) or C.DEFAULTS.minProfitCopper
+	local l2CapHint = (quality == 2) and (C.HARD_BRACKET_CAP_Q2[bracket] or 1500000) or 0
+	local p75q2 = p75Map and (H.safeNum(p75Map[bracket .. "|2"]) or H.safeNum(p75Map[bracket])) or nil
+	if quality == 2 and p75q2 and p75q2 > 0 then
+		l2CapHint = math_min(l2CapHint, math_floor(p75q2 * 3.0))
+	end
 
 	-- Extract daily representative asks from variant history (zero-alloc stride-6 flat cache preferred)
 	local histDays, histMed, maxDailyCount
+	local histUpperWicks, histLowerWicks, histSupportDays = 0, 0, 0
+	local multiListingDays, depthMultiDays = 0, 0
 	if cachedSummary then
 		histDays = cachedSummary.histDays or 0
 		histMed = cachedSummary.histMed
 		maxDailyCount = cachedSummary.maxDailyCount or 0
+		histUpperWicks = cachedSummary.histUpperWicks or 0
+		histLowerWicks = cachedSummary.histLowerWicks or 0
+		histSupportDays = cachedSummary.histSupportDays or histDays
+		multiListingDays = cachedSummary.multiListingDays or 0
+		depthMultiDays = cachedSummary.depthMultiDays or 0
 	elseif type(vc.histFlat) == "table" and (vc.histFlatCount or 0) > 0 then
 		local flat = vc.histFlat
 		local fcnt = vc.histFlatCount
@@ -2720,9 +3783,19 @@ function EFE.ResolveAverageSellPrice(variantCtx, peerTables, personalRec, bracke
 			local dFlg = flat[base + 6] or 0
 			local dHasDepth = (dFlg % 2 == 1)
 			local repAsk = (dHasDepth and dMed > 0) and dMed or dMin
+			-- Symmetrically heal persisted SV poison on latest unverified day (upward lock + 315 downward locks)
+			if i == fcnt and (not dHasDepth) and buyCopper > 0 and repAsk > 0 then
+				if buyCopper < repAsk or buyCopper > repAsk * 4 then
+					repAsk = buyCopper
+				end
+			end
 			if repAsk > 0 then
 				nd = nd + 1
 				dailyVals[nd] = repAsk
+			end
+			if dc >= 2 then
+				multiListingDays = multiListingDays + 1
+				if dHasDepth then depthMultiDays = depthMultiDays + 1 end
 			end
 			if dc > maxDailyCount then
 				maxDailyCount = dc
@@ -2733,39 +3806,72 @@ function EFE.ResolveAverageSellPrice(variantCtx, peerTables, personalRec, bracke
 		if histDays == 0 and liveCount > maxDailyCount then
 			maxDailyCount = liveCount
 		end
-		histMed = (nd > 0) and H.trimmedMedianInt(dailyVals, true) or nil
+		if nd > 0 then
+			local bVal, uw, lw, _, _, sup = H.computeLogBodyStats(dailyVals, nd, true)
+			histMed = bVal
+			histUpperWicks = uw or 0
+			histLowerWicks = lw or 0
+			histSupportDays = sup or nd
+		else
+			histMed = nil
+		end
 	else
 		local rawHist = vc.historyDays or vc.history
 		local histArr = nil
 		if type(rawHist) == "table" then
 			histArr = (type(rawHist.days) == "table") and rawHist.days or rawHist
 		end
-		local dailyVals = {}
+		local dailyVals = S.hierTmp
+		local nd = 0
 		maxDailyCount = 0
 		if type(histArr) == "table" then
-			for i = 1, #histArr do
+			local nh = #histArr
+			for i = 1, nh do
 				local d = H.safeTbl(histArr[i])
 				if d then
 					local dHasDepth = (d.hasDepth == true) or ((H.safeNum(d.flags) or 0) % 2 == 1)
 					local dMed = H.safeNum(d.medC) or 0
 					local dMin = H.safeNum(d.minC) or 0
 					local repAsk = (dHasDepth and dMed > 0) and math_floor(dMed) or math_floor(dMin)
+					if i == nh and (not dHasDepth) and buyCopper > 0 and repAsk > 0 then
+						if buyCopper < repAsk or buyCopper > repAsk * 4 then
+							repAsk = buyCopper
+						end
+					end
 					if repAsk > 0 then
-						dailyVals[#dailyVals + 1] = repAsk
+						nd = nd + 1
+						dailyVals[nd] = repAsk
 					end
 					local dc = math_floor(H.safeNum(d.count) or 0)
+					if dc >= 2 then
+						multiListingDays = multiListingDays + 1
+						if dHasDepth then depthMultiDays = depthMultiDays + 1 end
+					end
 					if dc > maxDailyCount then
 						maxDailyCount = dc
 					end
 				end
 			end
 		end
-		histDays = #dailyVals
+		for j = nd + 1, #dailyVals do dailyVals[j] = nil end
+		histDays = nd
 		if histDays == 0 and liveCount > maxDailyCount then
 			maxDailyCount = liveCount
 		end
-		histMed = H.trimmedMedianInt(dailyVals, true)
+		if nd > 0 then
+			local bVal, uw, lw, _, _, sup = H.computeLogBodyStats(dailyVals, nd, true)
+			histMed = bVal
+			histUpperWicks = uw or 0
+			histLowerWicks = lw or 0
+			histSupportDays = sup or nd
+		else
+			histMed = nil
+		end
 	end
+
+	local histWickBits = 0
+	if histUpperWicks > 0 then histWickBits = H.addWickBit(histWickBits, C.WICK_HIST_UPPER) end
+	if histLowerWicks > 0 then histWickBits = H.addWickBit(histWickBits, C.WICK_HIST_LOWER) end
 
 	local dep24h = nil
 	local vendorSell = H.safeNum(vc.vendorSell)
@@ -2775,10 +3881,10 @@ function EFE.ResolveAverageSellPrice(variantCtx, peerTables, personalRec, bracke
 		dep24h = math_max(C.MIN_DEPOSIT_COPPER, math_floor(vendorSell * rate24 * 24 / 200))
 	end
 
-	-- Tier 1: Personal Realized (21d) + live regime-shift shrinkage
+	-- Tier 1: Personal Realized (21d) + live regime-shift shrinkage (D_trash requires pSold >= 2)
 	local pSold = (pRec and H.safeNum(pRec.soldCount)) or 0
 	local pMed = (pRec and H.safeNum(pRec.medianGross)) or 0
-	if pSold >= 1 and pMed > 0 then
+	if pSold >= 1 and pMed > 0 and (suffixTier ~= "D_trash" or pSold >= 2) then
 		local rawSell
 		if pSold >= 2 and histDays >= 3 and histMed and histMed > 0 then
 			rawSell = 0.65 * pMed + 0.35 * histMed
@@ -2831,34 +3937,76 @@ function EFE.ResolveAverageSellPrice(variantCtx, peerTables, personalRec, bracke
 		res1.liveSecondC = liveSecondC
 		res1.liveCount = liveCount
 		res1.peerCohort = nil
+		res1.wickFlags = histWickBits
+		res1.isLowballVerify = false
+		res1._histUpperWicks = histUpperWicks
+		res1._histLowerWicks = histLowerWicks
+		res1._histSupportDays = histSupportDays
 		res1.tooltipLines = (not skipTooltip) and H.buildTierTooltipLines(res1) or nil
 		return res1
 	end
 
-	-- Tier 2: Variant Ask History (0.85 multi-seller / 0.75 single-seller, 0.97 wall cap, 0.93 dep24h trim)
-	local hasAskHistory = (histMed ~= nil and histMed > 0)
-		and (histDays >= 3 or (histDays >= 2 and (liveCount >= 2 or (liveSecondC > liveMinC))))
+	-- Evaluate live wall & Ask#1/Ask#2 wicks once (shared across T2, T3, T4)
+	local wallCapLive, ask2IsUpperWick, isLowballVerify, liveWickBits = H.evaluateLiveWallAndWick(
+		buyCopper, liveCount, liveSecondC, liveMedC, hasDepth, histMed, l2CapHint, liveLadder, histSupportDays
+	)
+	local allWickBits = histWickBits
+	if liveWickBits and liveWickBits > 0 then
+		if H.hasWickBit(liveWickBits, C.WICK_UPPER_ASK2) then allWickBits = H.addWickBit(allWickBits, C.WICK_UPPER_ASK2) end
+		if H.hasWickBit(liveWickBits, C.WICK_LOWER_ASK1) then allWickBits = H.addWickBit(allWickBits, C.WICK_LOWER_ASK1) end
+		if H.hasWickBit(liveWickBits, C.WICK_BROWSE_DIP) then allWickBits = H.addWickBit(allWickBits, C.WICK_BROWSE_DIP) end
+	end
+
+	-- Single-seller detection: 1 isolated Browse day never clears singleSellerAsk (requires depthMultiDays >= 1 or multiListingDays >= 2)
+	local singleSellerAsk = (maxDailyCount <= 1) or (depthMultiDays == 0 and multiListingDays < 2)
+
+	-- Tier 2: Variant Ask History (log-body, tightened 2-day depth gate, suffix-tier discipline, unified wall check)
+	local allowT2BySuffix = true
+	if suffixTier == "D_trash" then
+		allowT2BySuffix = (histDays >= 7 and maxDailyCount >= 3 and not singleSellerAsk
+			and histMed ~= nil and histMed <= math_max((vendorSell or 0) * 2.0, buyCopper * 1.15))
+	elseif suffixTier == "C_weak" and singleSellerAsk then
+		allowT2BySuffix = false
+	end
+	local hasDepth2d = (hasDepth or liveSecondC > 0) and (liveCount >= 2 or liveSecondC > liveMinC)
+		and liveSecondC > liveMinC and (not ask2IsUpperWick)
+	local hasAskHistory = allowT2BySuffix and (histMed ~= nil and histMed > 0)
+		and (histDays >= 3 or (histDays >= 2 and hasDepth2d))
 	if hasAskHistory then
 		local rawAsk
-		if liveSecondC > liveMinC and histDays < 3 then
+		if histDays < 3 and hasDepth2d then
 			local depthRef = (liveMedC > 0) and liveMedC or liveSecondC
-			rawAsk = math_min(depthRef, liveSecondC)
+			rawAsk = math_min(histMed, math_min(depthRef, liveSecondC))
 		else
 			rawAsk = histMed
 		end
-		local singleSellerAsk = (maxDailyCount <= 1)
+		-- Upward-wick Ask #2 cap: never let 0.97 * 99g inflate T2
+		if ask2IsUpperWick and l2CapHint > 0 and rawAsk > l2CapHint then
+			rawAsk = l2CapHint
+		end
 		local askHaircut = singleSellerAsk and C.SINGLE_SELLER_ASK_HAIRCUT or C.ASK_HAIRCUT
+		if suffixTier == "B_single_niche" then
+			askHaircut = askHaircut * 0.80
+		elseif suffixTier == "C_weak" then
+			askHaircut = askHaircut * 0.55
+		elseif suffixTier == "D_trash" then
+			askHaircut = askHaircut * 0.35
+		end
 		local rawT2 = rawAsk * askHaircut
 		local baseTarget = math_floor(rawT2)
+		if suffixTier == "B_single_niche" and singleSellerAsk then
+			local capNiche = math_max((vendorSell or 0) * 4, baseAnchor)
+			if capNiche > 0 and baseTarget > capNiche then baseTarget = math_floor(capNiche) end
+		elseif suffixTier == "C_weak" then
+			local capWeak = math_max((vendorSell or 0) * 2.5, baseAnchor * 0.75)
+			if capWeak > 0 and baseTarget > capWeak then baseTarget = math_floor(capWeak) end
+		end
 		local fairClear = baseTarget
 		local wallClamped = false
-		local wallCap = nil
-		if liveCount >= 2 and liveSecondC > 0 then
-			wallCap = math_floor(liveSecondC * C.WALL_CLAMP_MULT)
-			if wallCap < fairClear then
-				fairClear = wallCap
-				wallClamped = true
-			end
+		local wallCap = wallCapLive
+		if wallCap and wallCap > 0 and wallCap < fairClear then
+			fairClear = wallCap
+			wallClamped = true
 		end
 		if dep24h and dep24h > 0 and fairClear > 0 then
 			local estGross = math_floor(fairClear * (1 - ahCutRate)) - buyCopper
@@ -2866,7 +4014,7 @@ function EFE.ResolveAverageSellPrice(variantCtx, peerTables, personalRec, bracke
 				fairClear = math_floor(fairClear * 0.93)
 			end
 		end
-		local confGrade = (histDays >= 3 and maxDailyCount >= 2) and "B" or "C"
+		local confGrade = (histDays >= 3 and not singleSellerAsk and allWickBits == 0) and "B" or "C"
 		local maxRelists, depBudget = H.computeStopLossBudget(fairClear, buyCopper, depPerRelist, ahCutRate)
 		local res2 = optTbl and optTbl._out or {}
 		res2.priceTier = 2
@@ -2890,7 +4038,13 @@ function EFE.ResolveAverageSellPrice(variantCtx, peerTables, personalRec, bracke
 		res2.liveMinC = liveMinC
 		res2.liveMedC = liveMedC
 		res2.liveCount = liveCount
+		res2.buyCopper = buyCopper
 		res2.peerCohort = nil
+		res2.wickFlags = allWickBits
+		res2.isLowballVerify = isLowballVerify
+		res2._histUpperWicks = histUpperWicks
+		res2._histLowerWicks = histLowerWicks
+		res2._histSupportDays = histSupportDays
 		res2.tooltipLines = (not skipTooltip) and H.buildTierTooltipLines(res2) or nil
 		return res2
 	end
@@ -2902,21 +4056,28 @@ function EFE.ResolveAverageSellPrice(variantCtx, peerTables, personalRec, bracke
 				histDays = histDays,
 				histMed = histMed,
 				maxDailyCount = maxDailyCount,
+				histUpperWicks = histUpperWicks,
+				histLowerWicks = histLowerWicks,
+				histSupportDays = histSupportDays,
+				multiListingDays = multiListingDays,
+				depthMultiDays = depthMultiDays,
 			},
 		}
 	end
 
-	-- Tier 3: Clean-Clear Suffix Peer Multiplier blended with hierarchical prior hbPrior
-	local hbPrior = H.resolveHbPrior(peers, bracket, cat)
-	local skipT3OffStat = false
-	local sd = H.safeTbl(vc._staticDemand)
-	if sd then
-		if (H.safeNum(sd.matchedClasses) or 0) <= 1 and (H.safeNum(sd.statPts) or 0) < 15 then
-			skipT3OffStat = true
-		end
-	elseif vc.matchedClasses ~= nil and vc.statPts ~= nil then
-		if (H.safeNum(vc.matchedClasses) or 0) <= 1 and (H.safeNum(vc.statPts) or 0) < 15 then
-			skipT3OffStat = true
+	-- Tier 3: Clean-Clear Suffix Peer Multiplier (non-upward hbPrior, disabled on C_weak & D_trash)
+	local hbPrior = H.resolveHbPrior(peers, bracket, cat, quality, suffixTier)
+	local skipT3OffStat = (suffixTier == "D_trash" or suffixTier == "C_weak")
+	if not skipT3OffStat then
+		local sd = H.safeTbl(vc._staticDemand)
+		if sd then
+			if (H.safeNum(sd.matchedClasses) or 0) <= 1 and (H.safeNum(sd.statPts) or 0) < 15 then
+				skipT3OffStat = true
+			end
+		elseif vc.matchedClasses ~= nil and vc.statPts ~= nil then
+			if (H.safeNum(vc.matchedClasses) or 0) <= 1 and (H.safeNum(vc.statPts) or 0) < 15 then
+				skipT3OffStat = true
+			end
 		end
 	end
 
@@ -2946,24 +4107,30 @@ function EFE.ResolveAverageSellPrice(variantCtx, peerTables, personalRec, bracke
 			end
 		end
 		if peerRec then
-			local peerEst = baseAnchor * peerRec.mult * haircut
-			local blended = (hbPrior and hbPrior > 0) and (0.55 * peerEst + 0.45 * hbPrior) or peerEst
+			local effMult = peerRec.mult
+			if suffixTier == "A_meta_stat" then
+				local maxA = (peerRec.isColdStart == true) and 1.8 or 2.2
+				if effMult > maxA then effMult = maxA end
+			elseif suffixTier == "B_single_niche" then
+				local maxB = (peerRec.isColdStart == true) and 1.0 or 1.15
+				if effMult > maxB then effMult = maxB end
+			end
+			local peerEst = baseAnchor * effMult * haircut
+			-- Never allow hbPrior to pull T3 upward above peerEst
+			local blended = peerEst
+			if hbPrior and hbPrior > 0 then
+				local rawBlend = (suffixTier == "S_meta_sp" or suffixTier == "A_meta_stat")
+					and (0.70 * peerEst + 0.30 * hbPrior)
+					or (0.55 * peerEst + 0.45 * hbPrior)
+				blended = math_min(peerEst, rawBlend)
+			end
 			local baseTarget = math_floor(blended)
 			local fairClear = baseTarget
 			local wallClamped = false
-			local wallCap = nil
-			if liveCount >= 2 and liveSecondC > 0 then
-				wallCap = math_floor(liveSecondC * C.WALL_CLAMP_MULT)
-				if wallCap < fairClear then
-					fairClear = wallCap
-					wallClamped = true
-				end
-			elseif (vc.hasDepth ~= true) and liveSecondC == 0 and liveCount >= 3 and buyCopper >= baseAnchor * 1.15 then
-				wallCap = math_floor(buyCopper * 1.25)
-				if wallCap < fairClear then
-					fairClear = wallCap
-					wallClamped = true
-				end
+			local wallCap = wallCapLive
+			if wallCap and wallCap > 0 and wallCap < fairClear then
+				fairClear = wallCap
+				wallClamped = true
 			end
 			local maxRelists, depBudget = H.computeStopLossBudget(fairClear, buyCopper, depPerRelist, ahCutRate)
 			local peerTag = peerRec.isColdStart and "Peer Estimate" or "Suffix Peer Multiplier"
@@ -2986,7 +4153,7 @@ function EFE.ResolveAverageSellPrice(variantCtx, peerTables, personalRec, bracke
 			res3.maxDailyCount = maxDailyCount
 			res3.peerCohort = peerCohort
 			res3.peerCount = peerRec.count
-			res3.peerMult = peerRec.mult
+			res3.peerMult = effMult
 			res3.peerHaircut = haircut
 			res3.peerColdStart = (peerRec.isColdStart == true)
 			res3.peerLabel = peerTag
@@ -2994,30 +4161,45 @@ function EFE.ResolveAverageSellPrice(variantCtx, peerTables, personalRec, bracke
 			res3.buyCopper = buyCopper
 			res3.liveSecondC = liveSecondC
 			res3.liveCount = liveCount
+			res3.wickFlags = allWickBits
+			res3.isLowballVerify = isLowballVerify
+			res3._histUpperWicks = histUpperWicks
+			res3._histLowerWicks = histLowerWicks
+			res3._histSupportDays = histSupportDays
 			res3.tooltipLines = (not skipTooltip) and H.buildTierTooltipLines(res3) or nil
 			return res3
 		end
 	end
 
-	-- Tier 4: No Signal (Manual) - Kill cost-plus inflation!
-	local p75 = p75Map and H.safeNum(p75Map[bracket]) or nil
+	-- Tier 4: No Signal (Manual) - Quality-isolated ceiling, D_trash/C_weak never read hbPrior!
+	local p75 = p75Map and (H.safeNum(p75Map[bracket .. "|" .. tostring(quality)]) or H.safeNum(p75Map[bracket])) or nil
 	local bracketCeiling = p75 and math_floor(p75) or buyCopper
 	local fairClear
-	if hbPrior and hbPrior > 0 then
-		fairClear = hbPrior
-	elseif liveSecondC > 0 then
-		fairClear = math_floor(liveSecondC * C.WALL_CLAMP_MULT)
+	if suffixTier == "D_trash" or suffixTier == "C_weak" then
+		-- Zero phantom profit on unproven trash/weak suffixes
+		if wallCapLive and wallCapLive > 0 and wallCapLive < buyCopper then
+			fairClear = wallCapLive
+		else
+			fairClear = buyCopper
+		end
+	elseif hbPrior and hbPrior > 0 then
+		if suffixTier == "B_single_niche" then
+			local nCap = math_floor(hbPrior * 0.60)
+			if baseAnchor > 0 and baseAnchor < nCap then nCap = baseAnchor end
+			fairClear = nCap
+		else
+			fairClear = hbPrior
+		end
+	elseif wallCapLive and wallCapLive > 0 and (not ask2IsUpperWick) then
+		fairClear = wallCapLive
 	else
 		fairClear = buyCopper
 	end
 	local wallClamped = false
-	local wallCap = nil
-	if liveSecondC > 0 then
-		wallCap = math_floor(liveSecondC * C.WALL_CLAMP_MULT)
-		if wallCap < fairClear then
-			fairClear = wallCap
-			wallClamped = true
-		end
+	local wallCap = wallCapLive
+	if wallCap and wallCap > 0 and wallCap < fairClear then
+		fairClear = wallCap
+		wallClamped = true
 	end
 	local depForTarget = (depPerRelist and depPerRelist > 0) and depPerRelist or C.MIN_DEPOSIT_COPPER
 	local testTargetCopper = (bracketCeiling > 0) and math_min(fairClear, bracketCeiling) or fairClear
@@ -3043,6 +4225,11 @@ function EFE.ResolveAverageSellPrice(variantCtx, peerTables, personalRec, bracke
 	res4.histMed = histMed
 	res4.maxDailyCount = maxDailyCount
 	res4.peerCohort = nil
+	res4.wickFlags = allWickBits
+	res4.isLowballVerify = isLowballVerify
+	res4._histUpperWicks = histUpperWicks
+	res4._histLowerWicks = histLowerWicks
+	res4._histSupportDays = histSupportDays
 	res4.tooltipLines = (not skipTooltip) and H.buildTierTooltipLines(res4) or nil
 	return res4
 end
@@ -3291,28 +4478,14 @@ function H.computeExpectedRelists(calDemandScore, salesPerDay, personalRec)
 		end
 	end
 	local s = H.safeNum(calDemandScore) or 50
-	local baseRel
-	if s >= 90 then
-		baseRel = 1.04
-	elseif s >= 80 then
-		baseRel = 1.08
-	elseif s >= 70 then
-		baseRel = 1.11
-	elseif s >= 60 then
-		baseRel = 1.21
-	elseif s >= 50 then
-		baseRel = 1.35
-	elseif s >= 40 then
-		baseRel = 1.67
-	elseif s >= 30 then
-		baseRel = 1.76
-	else
-		baseRel = 2.16
-	end
-	return H.clamp(baseRel, 1.0, 12.0), "model"
+	local baseP = H.computeBaseOdds01(s)
+	local spd = H.safeNum(salesPerDay) or 0
+	local mVel = (spd <= 0 and 0.72) or (spd < 0.5 and 0.85) or (spd < 2.0 and 0.96 or 1.04)
+	local pEff = H.clamp(baseP * mVel, 0.01, 0.75)
+	return H.clamp(1.0 / pEff, 1.15, 12.0), "model"
 end
 
-function H.computeDepositMetricsInto(out, vendorSell, buyCopper, targetPrice, durationHours, expRelists, isNeutral, expRelistsSource, personalRec, cachedDepositFn)
+function H.computeDepositMetricsInto(out, vendorSell, buyCopper, targetPrice, durationHours, expRelists, isNeutral, expRelistsSource, personalRec, cachedDepositFn, lamH, uH)
 	local buyC = (buyCopper and buyCopper > 0) and math_floor(buyCopper) or 0
 	local targetC = (targetPrice and targetPrice > 0) and math_floor(targetPrice) or 0
 	local hours = (durationHours == 2 or durationHours == 8 or durationHours == 24) and durationHours or C.DEFAULTS.durationHours
@@ -3384,7 +4557,13 @@ function H.computeDepositMetricsInto(out, vendorSell, buyCopper, targetPrice, du
 		else
 			local raw8 = math_floor(vs * rate * 8 / 200)
 			local dep8 = (raw8 > C.MIN_DEPOSIT_COPPER) and raw8 or C.MIN_DEPOSIT_COPPER
-			dmr8h = math_floor(dep8 * expFailedRelists) / grossMargin
+			local expFailed8 = expFailedRelists
+			if lamH and lamH > 0 and uH ~= nil and relSource == "model" then
+				local tot8 = lamH + uH
+				local pFill8 = H.clamp((tot8 > 1e-9) and ((lamH / tot8) * (1.0 - math_exp(-tot8 * 8))) or 0.01, 0.01, 0.75)
+				expFailed8 = math_max(0.25, H.clamp(1.0 / pFill8, 1.15, 12.0) - 1.0)
+			end
+			dmr8h = math_floor(dep8 * expFailed8) / grossMargin
 		end
 		isDmrCaution = (dmr > C.DMR_CAUTION_THRESHOLD and dmr <= C.DMR_SEVERE_THRESHOLD)
 		isDmrSevere = (dmr > C.DMR_SEVERE_THRESHOLD)
@@ -3403,29 +4582,38 @@ function H.computeDepositMetricsInto(out, vendorSell, buyCopper, targetPrice, du
 	local suggest2hHint = false
 	local hint2hText = nil
 	local dmr2h, netProfit2h, expDepositBurn2h, dep2h = nil, nil, nil, nil
-	if isDepositTrap and hours > 2 and grossMargin > 0 then
-		local passiveFailed = expFailedRelists
-		local activeFailed = 0
-		if relSource == "personal" and type(personalRec) == "table" then
-			local sold = H.safeNum(personalRec.soldCount60) or H.safeNum(personalRec.soldCount) or 0
-			local exp = H.safeNum(personalRec.expireCount) or 0
-			local nonRep = H.safeNum(personalRec.nonRepriceCancelCount)
-			if nonRep == nil then nonRep = H.safeNum(personalRec.cancelCount) or 0 end
-			local rawPass = (sold > 0) and (exp / sold) or exp
-			local rawAct = (sold > 0) and ((0.5 * nonRep) / sold) or math_min(2.0, 0.5 * nonRep)
-			local rawSum = rawPass + rawAct
-			if rawSum > 0 then
-				local scale = math_min(1.0, expFailedRelists / rawSum)
-				passiveFailed = rawPass * scale
-				activeFailed = rawAct * scale
-			else
-				passiveFailed = 0
-				activeFailed = 0
-			end
-		end
+	if (isDepositTrap or isDmrCaution) and hours > 2 and grossMargin > 0 then
 		local raw2 = math_floor(vs * rate * 2 / 200)
 		dep2h = (raw2 > C.MIN_DEPOSIT_COPPER) and raw2 or C.MIN_DEPOSIT_COPPER
-		local expFailed2h = passiveFailed * (hours / 2) + activeFailed
+		local expFailed2h
+		if lamH and lamH > 0 and uH ~= nil and relSource == "model" then
+			local lam2 = lamH * 1.35
+			local tot2 = lam2 + uH
+			local pFill2 = H.clamp((tot2 > 1e-9) and ((lam2 / tot2) * (1.0 - math_exp(-tot2 * 2))) or 0.01, 0.01, 0.75)
+			local rel2 = H.clamp(1.0 / pFill2, 1.15, 12.0)
+			expFailed2h = math_max(0.25, rel2 - 1.0)
+		else
+			local passiveFailed = expFailedRelists
+			local activeFailed = 0
+			if relSource == "personal" and type(personalRec) == "table" then
+				local sold = H.safeNum(personalRec.soldCount60) or H.safeNum(personalRec.soldCount) or 0
+				local exp = H.safeNum(personalRec.expireCount) or 0
+				local nonRep = H.safeNum(personalRec.nonRepriceCancelCount)
+				if nonRep == nil then nonRep = H.safeNum(personalRec.cancelCount) or 0 end
+				local rawPass = (sold > 0) and (exp / sold) or exp
+				local rawAct = (sold > 0) and ((0.5 * nonRep) / sold) or math_min(2.0, 0.5 * nonRep)
+				local rawSum = rawPass + rawAct
+				if rawSum > 0 then
+					local scale = math_min(1.0, expFailedRelists / rawSum)
+					passiveFailed = rawPass * scale
+					activeFailed = rawAct * scale
+				else
+					passiveFailed = 0
+					activeFailed = 0
+				end
+			end
+			expFailed2h = passiveFailed * (hours / 2) + activeFailed
+		end
 		expDepositBurn2h = math_floor(dep2h * expFailed2h)
 		netProfit2h = grossMargin - expDepositBurn2h
 		dmr2h = expDepositBurn2h / grossMargin
@@ -3563,13 +4751,15 @@ function H.readBaseItemDemand(itemID, econKey, cacheByItem)
 
 	local baseListed = mktListed or (snapRec and H.safeNum(snapRec.qty)) or 0
 	local snapMarketValue = (snapRec and H.safeNum(snapRec.marketValue)) or 0
+	local snapHistorical = (snapRec and H.safeNum(snapRec.historical)) or 0
 	local liveMktPrice = mktPrice or 0
-	local baseMarketValue = (snapMarketValue > 0) and snapMarketValue or liveMktPrice
+	local baseMarketValue = (snapHistorical > 0) and snapHistorical or ((snapMarketValue > 0) and snapMarketValue or liveMktPrice)
 
 	local info = {
 		salesPerDay = salesPerDay,
 		baseListed = math_floor(baseListed),
 		snapMarketValue = math_floor(snapMarketValue),
+		snapHistorical = math_floor(snapHistorical),
 		mktPrice = math_floor(liveMktPrice),
 		baseMarketValue = math_floor(baseMarketValue),
 	}
@@ -3586,18 +4776,136 @@ function H.evaluateCraftedItem(itemID, econKey, craftCache, ad, boeCat)
 	local recList = rbo and H.safeTbl(rbo[itemID]) or nil
 	local hasRecipe = false
 	local bestCost = nil
+	local craftMoatTier = 0
+	local craftMinSkill = 300
+	local isLevelingDump = false
+	local craftWickBits = 0
+	local craftWickHigh = false
+	local craftThinMajor = false
+	local craftCrash = false
+
 	local adLoaded = (ad and type(ad.IsLoaded) == "function" and ad.IsLoaded() == true and type(ad.GetItem) == "function")
 	local bc = boeCat or H.getBoECatalog()
 	local bcGet = (bc and type(bc.GetItem) == "function") and bc.GetItem or nil
+
 	if recList and #recList > 0 then
+		for i = 1, #recList do
+			local rec = H.safeTbl(recList[i])
+			if rec and not rec.isEnchant and rec.bop ~= true then
+				hasRecipe = true
+				local sk = H.safeNum(rec.skill) or H.safeNum(rec.minSkill)
+				if sk and sk > 0 and sk < craftMinSkill then
+					craftMinSkill = math_floor(sk)
+				end
+			end
+		end
+	end
+
+	local cd = H.safeTbl(ns.CraftDefense)
+	if hasRecipe and cd and type(cd.GetNormalizedCraftCost) == "function" then
+		local cOut = S.craftOut
+		cOut.hasHighWick = false
+		cOut.hasLowWick = false
+		cOut.hasThinMajor = false
+		cOut.hasCrashReagent = false
+		cOut.matchedRec = nil
+		local cOpts = S.craftOpts
+		cOpts.econKey = econKey
+		cOpts.role = "craft"
+		cOpts.allowSubCraft = true
+		cOpts.out = cOut
+		local normC, _, moatT, _, missingCnt, matchedRec = cd.GetNormalizedCraftCost(itemID, cOpts)
+		if moatT ~= nil then
+			craftMoatTier = moatT
+		elseif type(cd.GetItemMoatTier) == "function" then
+			local mt = cd.GetItemMoatTier(itemID)
+			if mt ~= nil then craftMoatTier = mt end
+		end
+		if normC and normC > 0 and (missingCnt or 0) == 0 then
+			bestCost = normC
+			if cOut.hasLowWick then craftWickBits = H.addWickBit(craftWickBits, C.WICK_REAGENT_LOW) end
+			if cOut.hasHighWick then
+				craftWickBits = H.addWickBit(craftWickBits, C.WICK_REAGENT_HIGH)
+				craftWickHigh = true
+			end
+			craftThinMajor = (cOut.hasThinMajor == true)
+			craftCrash = (cOut.hasCrashReagent == true)
+		end
+		-- P1-1: Dual-role "floor" check detects upward reagent spikes (uHi) so 1u bait & swept spikes
+		-- cannot disable CRAFT_FEEDER or trigger false BELOW_MAT (while preserving "craft" lowball clamps!).
+		cOut.hasHighWick = false
+		cOut.hasLowWick = false
+		cOut.hasThinMajor = false
+		cOut.hasCrashReagent = false
+		cOpts.role = "floor"
+		local floorC, _, _, _, floorMissing, floorRec = cd.GetNormalizedCraftCost(itemID, cOpts)
+		cOpts.role = "craft"
+		local floorHighWick = (cOut.hasHighWick == true)
+		if floorHighWick then
+			craftWickBits = H.addWickBit(craftWickBits, C.WICK_REAGENT_HIGH)
+			craftWickHigh = true
+		end
+		if cOut.hasThinMajor == true then craftThinMajor = true end
+		if cOut.hasCrashReagent == true then craftCrash = true end
+		if floorHighWick and floorC and floorC > 0 and (floorMissing or 0) == 0 then
+			-- Cap spiked cost by floorC AND substitute unspiked histMedC for spiked reagents so
+			-- 1u reagent bait never inflates bcc past CRAFT_FEEDER thresholds.
+			local capCost = floorC
+			local useRec = floorRec or matchedRec
+			if useRec and type(cd.GetNormalizedReagentCost) == "function" then
+				local rgs = useRec.reagents or useRec.r
+				if type(rgs) == "table" and #rgs > 0 then
+					local rOpts = S.reagOpts
+					rOpts.econKey = econKey
+					rOpts.role = "floor"
+					rOpts.allowSubCraft = true
+					local numMade = (type(useRec.numMade) == "number" and useRec.numMade > 1) and useRec.numMade or 1
+					local unspikedSum = 0
+					local allOk = true
+					local spBit = (cd.RFLAG_SPIKED) or 8
+					for ri = 1, #rgs do
+						local rg = rgs[ri]
+						local rid = rg and (rg[1] or rg.itemID or rg.id) or nil
+						local rq = (rg and type(rg[2] or rg.qty) == "number" and (rg[2] or rg.qty) > 0) and (rg[2] or rg.qty) or 1
+						if rid and rid ~= itemID then
+							local uNorm, _, uFlags, _, uHistMed = cd.GetNormalizedReagentCost(rid, rq, rOpts)
+							if uNorm and uNorm > 0 then
+								local isSp = (uFlags ~= nil and math_floor(uFlags / spBit) % 2 == 1)
+								local unitUse = (isSp and uHistMed and uHistMed > 0 and uHistMed < uNorm) and uHistMed or uNorm
+								unspikedSum = unspikedSum + unitUse * rq
+							else
+								allOk = false
+								break
+							end
+						end
+					end
+					if allOk and unspikedSum > 0 then
+						local unitUnspiked = math_floor((unspikedSum / numMade) + 0.5)
+						if unitUnspiked < capCost then capCost = unitUnspiked end
+					end
+				end
+			end
+			if bestCost == nil or capCost < bestCost then
+				bestCost = capCost
+			end
+		end
+		if matchedRec then
+			local mSk = H.safeNum(matchedRec.skill) or H.safeNum(matchedRec.minSkill)
+			if mSk and mSk > 0 then craftMinSkill = math_floor(mSk) end
+		end
+		if type(cd.ClassifyLevelingByproduct) == "function" then
+			local isLvl = cd.ClassifyLevelingByproduct(itemID, matchedRec or econKey, matchedRec and econKey or nil)
+			isLevelingDump = (isLvl == true)
+		end
+	elseif hasRecipe and recList and #recList > 0 then
+		-- Fallback ONLY when CraftSupplyDefense is not loaded
 		local smartFn = ns.ComputeSmartCraftCost
 		local itemBopMap = H.safeTbl(ns.ITEM_BOP)
 		local adGet = adLoaded and ad.GetItem or nil
 		for i = 1, #recList do
 			local rec = H.safeTbl(recList[i])
 			if rec and not rec.isEnchant and rec.bop ~= true then
-				hasRecipe = true
-				local reagents = rec.reagents
+				local reagents = rec.reagents or rec.r
 				if type(smartFn) == "function" and type(reagents) == "table" and #reagents > 0 then
 					local hasBoPReagent = false
 					for ri = 1, #reagents do
@@ -3671,6 +4979,13 @@ function H.evaluateCraftedItem(itemID, econKey, craftCache, ad, boeCat)
 		baseCraftCost = bestCost and math_floor(bestCost + 0.5) or nil,
 		craftCost = expectedCost and math_floor(expectedCost + 0.5) or nil,
 		craftPoolCount = poolCount,
+		craftMoatTier = craftMoatTier,
+		craftMinSkill = craftMinSkill,
+		isLevelingDump = isLevelingDump,
+		craftWickBits = craftWickBits,
+		craftWickHigh = craftWickHigh,
+		craftThinMajor = craftThinMajor,
+		craftCrash = craftCrash,
 	}
 	craftCache[itemID] = res
 	return res
@@ -3680,12 +4995,15 @@ function H.isRowOversupplied(row, maxStock)
 	local lim = H.safeNum(maxStock)
 	if not lim or lim <= 0 then return false end
 	if not row then return false end
-	if row.sweepExact == true and (H.safeNum(row.sweepQty) or 0) >= 2 then
+	if row.sweepExact == true and (H.safeNum(row.sweepQty) or 0) >= 2
+		and row.isBaitTrap ~= true and row.sweepIsDepositTrap ~= true then
 		return false
 	end
 	local tgt = H.safeNum(row.targetEvalPrice) or H.safeNum(row.avgSellCopper) or H.safeNum(row.testTargetCopper) or 0
 	local buyC = H.safeNum(row.buyCopper) or 0
-	if tgt > 0 and buyC > 0 and buyC <= tgt * 0.35 then
+	-- Close Browse-only maxStock bypass: require verified depth or T1 for <= 0.35x exemption
+	if row.isBaitTrap ~= true and (row.hasDepth == true or row.priceTier == 1)
+		and tgt > 0 and buyC > 0 and buyC <= tgt * 0.35 then
 		return false
 	end
 	local compCnt = H.safeNum(row.competitiveCount)
@@ -3709,6 +5027,18 @@ end
 function H.rowPassesReadyGate(row, opts)
 	if not row or row.isLive ~= true then return false end
 	if (row.priceTier or 4) > 3 then return false end
+	if row.confGrade == "D" then return false end
+	if row.isBaitTrap == true then return false end
+	-- Split trap: hold unverified Browse lowball dips from Ready GP until 1-click depth verify confirms Ask #2
+	if row.isLowballVerify == true and row.hasDepth ~= true then return false end
+	if (row.suffixTier == "D_trash" or row.suffixTier == "C_dead_res")
+		and not (row.priceTier == 1 and (row.personalSoldCount or 0) >= 2) then
+		return false
+	end
+	local minOdds = (row.durationHours == 2) and 6 or 15
+	if row.sellOddsPct ~= nil and row.sellOddsPct < minOdds and row.priceTier ~= 1 then
+		return false
+	end
 	if row.depositUnknown == true then return false end
 	if row.listStatus == "bad" then return false end
 	local useSweep = (row.sweepExact == true and (H.safeNum(row.sweepQty) or 0) >= 2 and H.safeNum(row.sweepNetProfit, true) ~= nil)
@@ -3918,10 +5248,14 @@ function H.buildOwnedActiveCounts(econKey)
 	}
 end
 
-function H.addCompBucketCandidate(bySlotLv, sub, ownCounts)
-	local sd = sub and sub._staticDemand
-	if not (sub and sub.isLive == true and (sub.quality or 0) >= 2
-		and sub.compSlot and sd and (sd.classMask or 0) > 0) then
+function H.l1bTupleLess(a, b)
+	local ea, eb = a[1], b[1]
+	if ea ~= eb then return ea < eb end
+	return (a[5] or "") < (b[5] or "")
+end
+
+function H.addCompBucketCandidate(bySlotLv, sub, ownCounts, bySlotCatLv, l2Raw)
+	if not (sub and sub.isLive == true and (sub.quality or 0) >= 2 and sub.compSlot) then
 		return
 	end
 	local buyC = sub.buyCopper or 0
@@ -3943,10 +5277,19 @@ function H.addCompBucketCandidate(bySlotLv, sub, ownCounts)
 	if ownQty > 0 and compLiveCount <= 0 then return end
 
 	local secC = sub.liveSecondC or 0
-	-- Fat-finger guard: when >= 2 listed and min < 45% of 2nd ask, use 2nd ask
-	local effAsk = (compLiveCount >= 2 and secC > 0 and buyC < secC * 0.45) and secC or buyC
-	local hasDepthCred = ((sub.hasDepth == true) or (sub.hasLadder == true)) and compLiveCount >= 2 and secC > 0
-	local units = hasDepthCred and 2 or 1
+	-- Fixed fat-finger guard (mk-6): NEVER promote uncorroborated or upper-wick Ask #2 (e.g. [3s, 99g])!
+	local effAsk = buyC
+	if compLiveCount >= 2 and secC > 0 and buyC < secC * 0.45 then
+		local brk = sub.levelBracket or "1_19"
+		local hardCap = ((sub.quality or 2) == 2) and (C.HARD_BRACKET_CAP_Q2[brk] or 1500000) or math_huge
+		local bodyRef = sub.histMed or 0
+		local ask2Ok = (secC <= hardCap)
+			and (not H.hasWickBit(sub.wickFlags, C.WICK_UPPER_ASK2))
+			and (compLiveCount >= 3 or (bodyRef > 0 and secC <= bodyRef * 2.5))
+		if ask2Ok then
+			effAsk = secC
+		end
+	end
 
 	local effLv = sub.effLv or 1
 	if effLv < 1 then
@@ -3955,6 +5298,45 @@ function H.addCompBucketCandidate(bySlotLv, sub, ownCounts)
 		effLv = 60
 	end
 	local lvBin = math_floor((effLv - 1) / 5) + 1 -- 5-level bins: 1..12
+	local qual = sub.quality or 2
+	local cat = sub.category or ""
+	local brk = sub.levelBracket or "1_19"
+
+	-- Index ALL valid live q == 2 variants into L1b (eliminates L4111 empty-school bypass)
+	if bySlotCatLv and qual == 2 and cat ~= "" then
+		local scSlot = bySlotCatLv[sub.compSlot]
+		if not scSlot then scSlot = {}; bySlotCatLv[sub.compSlot] = scSlot end
+		local scCat = scSlot[cat]
+		if not scCat then scCat = {}; scSlot[cat] = scCat end
+		local scList = scCat[lvBin]
+		if not scList then scList = {}; scCat[lvBin] = scList end
+		local cScore, cInt = H.computeCasterStatScore(sub)
+		scList[#scList + 1] = { effAsk, effLv, cScore, cInt, sub.variantKey or "", sub.name or "", compLiveCount }
+	end
+
+	-- Index into quality-segregated L2 ask distributions
+	if l2Raw and (qual == 2 or qual == 3) then
+		local qStr = tostring(qual)
+		local k1 = sub.compSlot .. "|" .. cat .. "|" .. brk .. "|" .. qStr
+		local a1 = l2Raw[k1]; if not a1 then a1 = {}; l2Raw[k1] = a1 end; a1[#a1 + 1] = effAsk
+		local k2 = sub.compSlot .. "|" .. brk .. "|" .. qStr
+		local a2 = l2Raw[k2]; if not a2 then a2 = {}; l2Raw[k2] = a2 end; a2[#a2 + 1] = effAsk
+		if cat ~= "" then
+			local k3 = cat .. "|" .. brk .. "|" .. qStr
+			local a3 = l2Raw[k3]; if not a3 then a3 = {}; l2Raw[k3] = a3 end; a3[#a3 + 1] = effAsk
+		end
+		local k4 = brk .. "|" .. qStr
+		local a4 = l2Raw[k4]; if not a4 then a4 = {}; l2Raw[k4] = a4 end; a4[#a4 + 1] = effAsk
+	end
+
+	-- Index classMask > 0 variants into L1a exact school-power buckets
+	local sd = sub._staticDemand
+	if not (sd and (sd.classMask or 0) > 0) then
+		return
+	end
+	local hasDepthCred = ((sub.hasDepth == true) or (sub.hasLadder == true)) and compLiveCount >= 2 and secC > 0
+	local units = hasDepthCred and 2 or 1
+
 	local slotTbl = bySlotLv[sub.compSlot]
 	if not slotTbl then
 		slotTbl = {}
@@ -3967,8 +5349,8 @@ function H.addCompBucketCandidate(bySlotLv, sub, ownCounts)
 	end
 	local rec = sub.itemRec
 	local protFlag = ((rec and (rec.setID or 0) > 0) or (rec and type(rec.useText) == "string" and rec.useText ~= "")) and 1 or 0
-	local aRank = C.ARMOR_RANK[sub.category] or 0
-	-- Flat numeric tuple: {effAsk, units, effLv, classMask, classID, subClassID, armorRank, quality, protFlag, cand, sPowers}
+	local aRank = C.ARMOR_RANK[cat] or 0
+	-- Flat numeric tuple: {effAsk, units, effLv, classMask, classID, subClassID, armorRank, quality, protFlag, cand, sPowers, compLiveCount}
 	list[#list + 1] = {
 		effAsk,
 		units,
@@ -3977,10 +5359,11 @@ function H.addCompBucketCandidate(bySlotLv, sub, ownCounts)
 		sub.classID or 0,
 		sub.subClassID or 0,
 		aRank,
-		sub.quality or 0,
+		qual,
 		protFlag,
 		sub,
 		sd.schoolPowers,
+		compLiveCount,
 	}
 end
 
@@ -3990,14 +5373,7 @@ function H.compTupleLess(a, b)
 	return (a[10].variantKey or "") < (b[10].variantKey or "")
 end
 
-function H.buildCompBuckets(candidates, ownCounts)
-	local ae = H.safeTbl(ns.ArmoryEngine)
-	local aeConst = ae and H.safeTbl(ae.CONST) or nil
-	local wSubsMap = (aeConst and H.safeTbl(aeConst.CLASS_WEAPON_SUBS)) or C.CLASS_WEAPON_SUBS
-	local bySlotLv = {}
-	for i = 1, #candidates do
-		H.addCompBucketCandidate(bySlotLv, candidates[i], ownCounts)
-	end
+function H.finalizeCompBuckets(bySlotLv, bySlotCatLv, l2Raw, wSubsMap, bracketP75ByKey)
 	local sortFn = H.compTupleLess
 	for _, slotTbl in pairs(bySlotLv) do
 		for _, list in pairs(slotTbl) do
@@ -4006,11 +5382,222 @@ function H.buildCompBuckets(candidates, ownCounts)
 			end
 		end
 	end
+	if bySlotCatLv then
+		local sort1b = H.l1bTupleLess
+		for _, scSlot in pairs(bySlotCatLv) do
+			for _, scCat in pairs(scSlot) do
+				for _, scList in pairs(scCat) do
+					if #scList > 1 then
+						table_sort(scList, sort1b)
+					end
+				end
+			end
+		end
+	end
+	local l2Stats = {}
+	if l2Raw then
+		for k, arr in pairs(l2Raw) do
+			local n = #arr
+			if n >= 5 then
+				table_sort(arr)
+				l2Stats[k] = {
+					n = n,
+					p50 = arr[math_ceil(0.50 * n)],
+					p75 = arr[math_ceil(0.75 * n)],
+					p85 = arr[math_ceil(0.85 * n)],
+					p90 = arr[math_ceil(0.90 * n)],
+				}
+			end
+		end
+	end
 	return {
 		bySlotLv = bySlotLv,
-		_wSubsMap = wSubsMap,
+		bySlotCatLv = bySlotCatLv,
+		l2Stats = l2Stats,
+		bracketP75ByKey = bracketP75ByKey,
+		_wSubsMap = wSubsMap or C.CLASS_WEAPON_SUBS,
 		_flat = true,
 	}
+end
+
+function H.buildCompBuckets(candidates, ownCounts, bracketP75ByKey)
+	local ae = H.safeTbl(ns.ArmoryEngine)
+	local aeConst = ae and H.safeTbl(ae.CONST) or nil
+	local wSubsMap = (aeConst and H.safeTbl(aeConst.CLASS_WEAPON_SUBS)) or C.CLASS_WEAPON_SUBS
+	local bySlotLv = {}
+	local bySlotCatLv = {}
+	local l2Raw = {}
+	for i = 1, #candidates do
+		H.addCompBucketCandidate(bySlotLv, candidates[i], ownCounts, bySlotCatLv, l2Raw)
+	end
+	return H.finalizeCompBuckets(bySlotLv, bySlotCatLv, l2Raw, wSubsMap, bracketP75ByKey)
+end
+
+function H.evalCompL1b(cand, compBuckets, loBin, hiBin, cMinLv, cMaxLv, maxScanAsk)
+	local bySlotCatLv = compBuckets.bySlotCatLv
+	local scSlot = bySlotCatLv and bySlotCatLv[cand.compSlot]
+	local scCat = scSlot and scSlot[cand.category]
+	if not scCat then return nil, nil, nil, 0, false end
+
+	local cScore, cInt, hasCaster = H.computeCasterStatScore(cand)
+	local cSD = cand._staticDemand
+	local cRec = cand.itemRec
+	local cProt = (cRec and ((cRec.setID or 0) > 0 or (type(cRec.useText) == "string" and cRec.useText ~= "")))
+		or (cSD and cSD.hasSpecialStats == true)
+	local isOffStatRes = (not hasCaster) and (not cProt)
+	if (not hasCaster) and (not isOffStatRes) then
+		return nil, nil, nil, 0, false
+	end
+
+	local cVarKey = cand.variantKey
+	local reqScore = hasCaster and (0.90 * cScore) or 0
+	local reqInt = (hasCaster and cInt > 0) and math_floor(0.85 * cInt) or 0
+
+	local l1, l2, l3, n1, n2, n3 = nil, nil, nil, 0, 0, 0
+	local k = 0
+	for b = loBin, hiBin do
+		local lst = scCat[b]
+		if lst then
+			local ln = #lst
+			if ln > 0 and lst[1][1] <= maxScanAsk then
+				k = k + 1
+				if k == 1 then l1, n1 = lst, ln
+				elseif k == 2 then l2, n2 = lst, ln
+				else l3, n3 = lst, ln end
+			end
+		end
+	end
+	if k == 0 then return nil, nil, nil, 0, isOffStatRes end
+
+	local i1, i2, i3 = 1, 1, 1
+	local e1 = l1[1]
+	local e2 = l2 and l2[1] or nil
+	local e3 = l3 and l3[1] or nil
+	local a1 = e1[1]
+	local a2 = e2 and e2[1] or math_huge
+	local a3 = e3 and e3[1] or math_huge
+	local outAsks = S.subAsks
+	local outWeights = S.subWeights
+	local outNames = S.l1bNames
+	local mCnt = 0
+
+	while mCnt < 12 do
+		local bestEntry, bestAsk
+		if k == 1 then
+			if i1 > n1 or a1 > maxScanAsk then break end
+			bestEntry, bestAsk = e1, a1
+			i1 = i1 + 1
+			if i1 <= n1 then e1 = l1[i1]; a1 = e1[1] else a1 = math_huge end
+		elseif k == 2 then
+			if a1 <= a2 then
+				if a1 > maxScanAsk then break end
+				bestEntry, bestAsk = e1, a1
+				i1 = i1 + 1
+				if i1 <= n1 then e1 = l1[i1]; a1 = e1[1] else a1 = math_huge end
+			else
+				if a2 > maxScanAsk then break end
+				bestEntry, bestAsk = e2, a2
+				i2 = i2 + 1
+				if i2 <= n2 then e2 = l2[i2]; a2 = e2[1] else a2 = math_huge end
+			end
+		else
+			if a1 <= a2 and a1 <= a3 then
+				if a1 > maxScanAsk then break end
+				bestEntry, bestAsk = e1, a1
+				i1 = i1 + 1
+				if i1 <= n1 then e1 = l1[i1]; a1 = e1[1] else a1 = math_huge end
+			elseif a2 <= a3 then
+				if a2 > maxScanAsk then break end
+				bestEntry, bestAsk = e2, a2
+				i2 = i2 + 1
+				if i2 <= n2 then e2 = l2[i2]; a2 = e2[1] else a2 = math_huge end
+			else
+				if a3 > maxScanAsk then break end
+				bestEntry, bestAsk = e3, a3
+				i3 = i3 + 1
+				if i3 <= n3 then e3 = l3[i3]; a3 = e3[1] else a3 = math_huge end
+			end
+		end
+
+		local sLv = bestEntry[2]
+		if sLv >= cMinLv and sLv <= cMaxLv and bestEntry[5] ~= cVarKey then
+			local okPeer = true
+			if hasCaster then
+				if bestEntry[3] < reqScore or bestEntry[4] < reqInt then
+					okPeer = false
+				end
+			end
+			if okPeer then
+				mCnt = mCnt + 1
+				outAsks[mCnt] = bestAsk
+				outWeights[mCnt] = 1.0
+				outNames[mCnt] = bestEntry[6]
+			end
+		end
+	end
+
+	if mCnt == 0 then return nil, nil, nil, 0, isOffStatRes end
+	-- Lowball-immune anchor: use 2nd peer when >= 3 peers exist
+	local refIdx = (mCnt >= 3) and 2 or 1
+	local refAsk = outAsks[refIdx]
+	local refName = outNames[refIdx]
+	return math_floor(refAsk * C.COMP_CEILING_MULT), refName, refAsk, mCnt, isOffStatRes
+end
+
+function H.evalCompL2L3(cand, compBuckets, isOffStatRes)
+	local q = cand.quality or 2
+	if q >= 4 then return nil, nil, nil, nil end
+	if cand.priceTier == 1 and (cand.personalSoldCount or 0) >= 2 then
+		return nil, nil, nil, nil
+	end
+	local brk = cand.levelBracket or "1_19"
+	local cat = cand.category or ""
+	local slot = cand.compSlot or ""
+	local l2Stats = compBuckets.l2Stats
+	local l2Cap, l2Label = nil, nil
+
+	if q == 2 then
+		if l2Stats then
+			local st2 = l2Stats[slot .. "|" .. cat .. "|" .. brk .. "|2"]
+				or l2Stats[slot .. "|" .. brk .. "|2"]
+				or l2Stats[cat .. "|" .. brk .. "|2"]
+				or l2Stats[brk .. "|2"]
+			if st2 then
+				local sTier = cand.suffixTier or H.getSuffixTier(cand.suffixID, cand.canonicalSuffixName, cat, cand.effLv, cand.subClassID)
+				if isOffStatRes or sTier == "D_trash" or sTier == "C_weak" or sTier == "C_dead_res" then
+					l2Cap = st2.p50
+					l2Label = "Slot/Bracket P50"
+				elseif sTier == "S_meta_sp" or sTier == "S_wrath_sp" then
+					l2Cap = math_floor(st2.p90 * 1.25)
+					l2Label = "Slot/Bracket 1.25x P90"
+				elseif sTier == "A_meta_stat" then
+					l2Cap = st2.p85
+					l2Label = "Slot/Bracket P85"
+				else
+					l2Cap = st2.p75
+					l2Label = "Slot/Bracket P75"
+				end
+			end
+		end
+		-- L3: airtight dynamic + static cap for every q == 2 T2-T4 row
+		local hardCap = C.HARD_BRACKET_CAP_Q2[brk] or 1500000
+		local p75Map = compBuckets.bracketP75ByKey
+		local p75q2 = p75Map and (p75Map[brk .. "|2"] or p75Map[brk]) or nil
+		local l3Cap = (p75q2 and p75q2 > 0) and math_min(math_floor(p75q2 * 3.0), hardCap) or hardCap
+		return l2Cap, l2Label, l3Cap, "Bracket Hard Cap"
+	elseif q == 3 then
+		local rec = cand.itemRec
+		local isProt = (rec and ((rec.setID or 0) > 0 or (type(rec.useText) == "string" and rec.useText ~= "")))
+		if (not isProt) and l2Stats then
+			local st3 = l2Stats[brk .. "|3"]
+			if st3 and st3.n >= 10 then
+				l2Cap = st3.p90
+				l2Label = "Rare Bracket P90"
+			end
+		end
+		return l2Cap, l2Label, nil, nil
+	end
+	return nil, nil, nil, nil
 end
 
 function H.isCompSubstitute(cand, sub, wSubsMap)
@@ -4025,10 +5612,15 @@ function H.isCompSubstitute(cand, sub, wSubsMap)
 	local overlapMask = H.bitBand(cSD.classMask or 0, sSD.classMask or 0)
 	if overlapMask == 0 then return false end
 
-	-- Weapon Dagger split & CLASS_WEAPON_SUBS proficiency overlap
+	-- Weapon Dagger split & CLASS_WEAPON_SUBS proficiency overlap (caster/healer weapons allow Dagger <-> 1H swap)
+	local cSP = cSD.schoolPowers
+	local cIsCasterWpn = (cand.classID == 2) and (
+		(cand.suffixTier == "S_meta_sp")
+		or (cSP ~= nil and ((cSP.sp or 0) > 0 or (cSP.heal or 0) > 0 or (cSP.fire or 0) > 0 or (cSP.frost or 0) > 0 or (cSP.shadow or 0) > 0 or (cSP.arcane or 0) > 0 or (cSP.nature or 0) > 0))
+	)
 	if cand.classID == 2 or sub.classID == 2 then
 		if cand.classID ~= 2 or sub.classID ~= 2 then return false end
-		if (cand.subClassID == 15) ~= (sub.subClassID == 15) then return false end
+		if (not cIsCasterWpn) and ((cand.subClassID == 15) ~= (sub.subClassID == 15)) then return false end
 		local wsMap = wSubsMap
 		if not wsMap then
 			local ae = H.safeTbl(ns.ArmoryEngine)
@@ -4071,9 +5663,17 @@ function H.isCompSubstitute(cand, sub, wSubsMap)
 	if not cMatched or next(cMatched) == nil then return false end
 	local sPowers = sSD.schoolPowers
 	if not sPowers then return false end
+	local hasNonMelee = false
+	if cIsCasterWpn then
+		for sk in pairs(cMatched) do
+			if sk ~= "melee" then hasNonMelee = true; break end
+		end
+	end
 	for sk, candPwr in pairs(cMatched) do
-		if (sPowers[sk] or 0) < 0.95 * candPwr then
-			return false
+		if not (hasNonMelee and sk == "melee") then
+			if (sPowers[sk] or 0) < 0.95 * candPwr then
+				return false
+			end
 		end
 	end
 
@@ -4082,258 +5682,308 @@ end
 
 function H.applyCompCeilingToCand(cand, compBuckets)
 	if not cand or not compBuckets then return end
-	if cand.priceTier == 4 and (cand.targetEvalPrice or 0) <= (cand.buyCopper or 0) and (cand.fairClearPrice or 0) <= (cand.buyCopper or 0) then
+	if cand.priceTier == 4 and (cand.quality or 2) ~= 2 and (cand.targetEvalPrice or 0) <= (cand.buyCopper or 0) and (cand.fairClearPrice or 0) <= (cand.buyCopper or 0) then
 		cand.safeExitCap = cand.fairClearPrice or cand.targetEvalPrice
 		return
 	end
 	local compSlot = cand.compSlot
 	if not compSlot then return end
-	local bySlotLv = compBuckets.bySlotLv
-	local slotTbl = bySlotLv and bySlotLv[compSlot]
-	if not slotTbl then return end
 
 	local cLv = cand.effLv or 1
-	if cLv < 1 then
-		cLv = 1
-	elseif cLv > 60 then
-		cLv = 60
-	end
-	local loLv = cLv - 4
-	if loLv < 1 then loLv = 1 end
-	local hiLv = cLv + 4
-	if hiLv > 60 then hiLv = 60 end
-	local loBin = math_floor((loLv - 1) / 5) + 1
-	local hiBin = math_floor((hiLv - 1) / 5) + 1
+	if cLv < 1 then cLv = 1 elseif cLv > 60 then cLv = 60 end
+	local cMinLv = math_max(1, cLv - 4)
+	local cMaxLv = math_min(60, cLv + 4)
+	local loBin = math_floor((cMinLv - 1) / 5) + 1
+	local hiBin = math_floor((cMaxLv - 1) / 5) + 1
 
 	local cSD = cand._staticDemand
-	if not cSD then return end
-	local cMatched = cSD.matchedSchoolPowers
-	if not cMatched or next(cMatched) == nil then return end
-
-	local cVarKey = cand.variantKey
-	local cClassMask = cSD.classMask or 0
-	local cCid = cand.classID or 0
-	local cSub = cand.subClassID or 0
-	local cIsWpn = (cCid == 2)
-	local cIsDagger = (cSub == 15)
-	local cCat = cand.category
-	local armorRank = C.ARMOR_RANK
-	local cStrictArmor = ((cCat == "plate" or cCat == "mail" or cCat == "leather") and cSD.isPhysicalOrTank == true)
-	local cRank = cStrictArmor and (armorRank[cCat] or 0) or 0
-	local cQual = cand.quality or 0
-	local cRec = cand.itemRec
-	local cProt = (cQual >= 3) and (((cRec and (cRec.setID or 0) > 0) or (cRec and type(cRec.useText) == "string" and cRec.useText ~= "")))
-	local wSubsMap = compBuckets._wSubsMap or C.CLASS_WEAPON_SUBS
-	local classOrder = C.CLASS_ORDER
-	local classBits = C.CLASS_BITS
-	local nClasses = #classOrder
-	local bitLib = _G.bit
-	local nativeBand = (bitLib and type(bitLib.band) == "function") and bitLib.band or nil
-	local nibBand = C.NIB_BAND
+	local cMatched = cSD and cSD.matchedSchoolPowers or nil
+	local hasMatched = (cMatched ~= nil and next(cMatched) ~= nil)
 	local capTarget = cand.targetEvalPrice or 0
 	local ceilingMult = C.COMP_CEILING_MULT
-	local maxSubAsk = (capTarget > 0) and (capTarget / ceilingMult) or math_huge
+	local maxScanAsk = (capTarget > 0) and (capTarget * 1.15) or math_huge
 
-	-- Collect up to 3 active 5-level bins whose cheapest entry can undercut capTarget
-	local l1, l2, l3, n1, n2, n3 = nil, nil, nil, 0, 0, 0
-	local k = 0
-	for b = loBin, hiBin do
-		local lst = slotTbl[b]
-		if lst then
-			local ln = #lst
-			if ln > 0 and lst[1][1] < maxSubAsk then
-				k = k + 1
-				if k == 1 then
-					l1, n1 = lst, ln
-				elseif k == 2 then
-					l2, n2 = lst, ln
-				else
-					l3, n3 = lst, ln
+	local l1aCap, l1aName, l1aAsk = nil, nil, nil
+	local subCountN = 0
+	local subAsks = S.subAsks
+	local subWeights = S.subWeights
+
+	-- Level L1a: Exact school-power substitute scan (lowball-immune + caster weapon fix + compSubCount)
+	local bySlotLv = compBuckets.bySlotLv
+	local slotTbl = bySlotLv and bySlotLv[compSlot] or nil
+	if hasMatched and slotTbl then
+		local cVarKey = cand.variantKey
+		local cClassMask = cSD.classMask or 0
+		local cCid = cand.classID or 0
+		local cSub = cand.subClassID or 0
+		local cIsWpn = (cCid == 2)
+		local cIsDagger = (cSub == 15)
+		local cSP = cSD.schoolPowers
+		local cIsCasterWpn = cIsWpn and (
+			(cand.suffixTier == "S_meta_sp")
+			or (cSP ~= nil and ((cSP.sp or 0) > 0 or (cSP.heal or 0) > 0 or (cSP.fire or 0) > 0 or (cSP.frost or 0) > 0 or (cSP.shadow or 0) > 0 or (cSP.arcane or 0) > 0 or (cSP.nature or 0) > 0))
+		)
+		local cCat = cand.category
+		local cStrictArmor = ((cCat == "plate" or cCat == "mail" or cCat == "leather") and cSD.isPhysicalOrTank == true)
+		local cRank = cStrictArmor and (C.ARMOR_RANK[cCat] or 0) or 0
+		local cQual = cand.quality or 0
+		local cRec = cand.itemRec
+		local cProt = (cQual >= 3) and (((cRec and (cRec.setID or 0) > 0) or (cRec and type(cRec.useText) == "string" and cRec.useText ~= "")))
+		local wSubsMap = compBuckets._wSubsMap or C.CLASS_WEAPON_SUBS
+		local classOrder = C.CLASS_ORDER
+		local classBits = C.CLASS_BITS
+		local nClasses = #classOrder
+		local bitLib = _G.bit
+		local nativeBand = (bitLib and type(bitLib.band) == "function") and bitLib.band or nil
+		local nibBand = C.NIB_BAND
+
+		local l1, l2, l3, n1, n2, n3 = nil, nil, nil, 0, 0, 0
+		local k = 0
+		for b = loBin, hiBin do
+			local lst = slotTbl[b]
+			if lst then
+				local ln = #lst
+				if ln > 0 and lst[1][1] <= maxScanAsk then
+					k = k + 1
+					if k == 1 then l1, n1 = lst, ln
+					elseif k == 2 then l2, n2 = lst, ln
+					else l3, n3 = lst, ln end
 				end
 			end
 		end
-	end
-	if k == 0 then
-		cand.safeExitCap = cand.fairClearPrice or capTarget
-		return
-	end
 
-	-- Hoist up to 2 matched schools into scalars to avoid pairs(cMatched) in inner loop
-	local sk1, req1, sk2, req2 = nil, 0, nil, 0
-	local hasMoreSchools = false
-	for sk, cp in pairs(cMatched) do
-		if sk1 == nil then
-			sk1 = sk
-			req1 = 0.95 * cp
-		elseif sk2 == nil then
-			sk2 = sk
-			req2 = 0.95 * cp
-		else
-			hasMoreSchools = true
-			break
-		end
-	end
-
-	local anchorAsk = nil
-	local anchorName = nil
-	local i1, i2, i3 = 1, 1, 1
-	local e1 = l1[1]
-	local e2 = l2 and l2[1] or nil
-	local e3 = l3 and l3[1] or nil
-	local a1 = e1[1]
-	local a2 = e2 and e2[1] or math_huge
-	local a3 = e3 and e3[1] or math_huge
-	local cMinLv = cLv - 4
-	local cMaxLv = cLv + 4
-
-	-- Zero-closure, zero-loop k<=3 merge (fast scalar branches for k==1 & k==2!)
-	while true do
-		local bestEntry, bestAsk
-		if k == 1 then
-			if i1 > n1 or a1 >= maxSubAsk then break end
-			bestEntry, bestAsk = e1, a1
-			i1 = i1 + 1
-			if i1 <= n1 then e1 = l1[i1]; a1 = e1[1] else a1 = math_huge end
-		elseif k == 2 then
-			if a1 <= a2 then
-				if a1 >= maxSubAsk then break end
-				bestEntry, bestAsk = e1, a1
-				i1 = i1 + 1
-				if i1 <= n1 then e1 = l1[i1]; a1 = e1[1] else a1 = math_huge end
-			else
-				if a2 >= maxSubAsk then break end
-				bestEntry, bestAsk = e2, a2
-				i2 = i2 + 1
-				if i2 <= n2 then e2 = l2[i2]; a2 = e2[1] else a2 = math_huge end
+		if k > 0 then
+			local skipMelee = false
+			if cIsCasterWpn then
+				for sk in pairs(cMatched) do
+					if sk ~= "melee" then skipMelee = true; break end
+				end
 			end
-		else
-			if a1 <= a2 and a1 <= a3 then
-				if a1 >= maxSubAsk then break end
-				bestEntry, bestAsk = e1, a1
-				i1 = i1 + 1
-				if i1 <= n1 then e1 = l1[i1]; a1 = e1[1] else a1 = math_huge end
-			elseif a2 <= a3 then
-				if a2 >= maxSubAsk then break end
-				bestEntry, bestAsk = e2, a2
-				i2 = i2 + 1
-				if i2 <= n2 then e2 = l2[i2]; a2 = e2[1] else a2 = math_huge end
-			else
-				if a3 >= maxSubAsk then break end
-				bestEntry, bestAsk = e3, a3
-				i3 = i3 + 1
-				if i3 <= n3 then e3 = l3[i3]; a3 = e3[1] else a3 = math_huge end
-			end
-		end
-
-		local sLv = bestEntry[3]
-		if sLv >= cMinLv and sLv <= cMaxLv then
-			local sPowers = bestEntry[11]
-			if sPowers and (sPowers[sk1] or 0) >= req1 and (sk2 == nil or (sPowers[sk2] or 0) >= req2) then
-				local sCand = bestEntry[10]
-				if sCand.variantKey ~= cVarKey then
-					local sMask = bestEntry[4]
-					local overlapMask
-					if cClassMask == sMask then
-						overlapMask = cClassMask
-					elseif nativeBand then
-						overlapMask = nativeBand(cClassMask, sMask)
+			local sk1, req1, sk2, req2 = nil, 0, nil, 0
+			local hasMoreSchools = false
+			for sk, cp in pairs(cMatched) do
+				if not (skipMelee and sk == "melee") then
+					if sk1 == nil then
+						sk1 = sk; req1 = 0.95 * cp
+					elseif sk2 == nil then
+						sk2 = sk; req2 = 0.95 * cp
 					else
-						local lo = nibBand[cClassMask % 16][sMask % 16]
-						local a_1 = math_floor(cClassMask / 16)
-						local b_1 = math_floor(sMask / 16)
-						local mid = (a_1 > 0 and b_1 > 0) and (nibBand[a_1 % 16][b_1 % 16] * 16) or 0
-						local a_2 = math_floor(a_1 / 16)
-						local b_2 = math_floor(b_1 / 16)
-						local hi = (a_2 > 0 and b_2 > 0) and (nibBand[a_2 % 16][b_2 % 16] * 256) or 0
-						overlapMask = lo + mid + hi
+						hasMoreSchools = true; break
 					end
-					if overlapMask ~= 0 then
-						local okSub = true
-						if cIsWpn or bestEntry[5] == 2 then
-							if (not cIsWpn) or (bestEntry[5] ~= 2) or (cIsDagger ~= (bestEntry[6] == 15)) then
-								okSub = false
-							else
-								local profOk = false
-								local sSub = bestEntry[6]
-								for ci = 1, nClasses do
-									local bitC = classBits[ci]
-									local hit
-									if nativeBand then
-										hit = nativeBand(overlapMask, bitC) ~= 0
-									else
-										hit = (math_floor(overlapMask / bitC) % 2 == 1)
+				end
+			end
+
+			if sk1 ~= nil then
+				local sub1Ask, sub1Name, sub1LiveCnt = nil, nil, 1
+				local sub2Ask, sub2Name = nil, nil
+				local i1, i2, i3 = 1, 1, 1
+				local e1 = l1[1]
+				local e2 = l2 and l2[1] or nil
+				local e3 = l3 and l3[1] or nil
+				local a1 = e1[1]
+				local a2 = e2 and e2[1] or math_huge
+				local a3 = e3 and e3[1] or math_huge
+
+				while subCountN < 12 do
+					local bestEntry, bestAsk
+					if k == 1 then
+						if i1 > n1 or a1 > maxScanAsk then break end
+						bestEntry, bestAsk = e1, a1
+						i1 = i1 + 1
+						if i1 <= n1 then e1 = l1[i1]; a1 = e1[1] else a1 = math_huge end
+					elseif k == 2 then
+						if a1 <= a2 then
+							if a1 > maxScanAsk then break end
+							bestEntry, bestAsk = e1, a1
+							i1 = i1 + 1
+							if i1 <= n1 then e1 = l1[i1]; a1 = e1[1] else a1 = math_huge end
+						else
+							if a2 > maxScanAsk then break end
+							bestEntry, bestAsk = e2, a2
+							i2 = i2 + 1
+							if i2 <= n2 then e2 = l2[i2]; a2 = e2[1] else a2 = math_huge end
+						end
+					else
+						if a1 <= a2 and a1 <= a3 then
+							if a1 > maxScanAsk then break end
+							bestEntry, bestAsk = e1, a1
+							i1 = i1 + 1
+							if i1 <= n1 then e1 = l1[i1]; a1 = e1[1] else a1 = math_huge end
+						elseif a2 <= a3 then
+							if a2 > maxScanAsk then break end
+							bestEntry, bestAsk = e2, a2
+							i2 = i2 + 1
+							if i2 <= n2 then e2 = l2[i2]; a2 = e2[1] else a2 = math_huge end
+						else
+							if a3 > maxScanAsk then break end
+							bestEntry, bestAsk = e3, a3
+							i3 = i3 + 1
+							if i3 <= n3 then e3 = l3[i3]; a3 = e3[1] else a3 = math_huge end
+						end
+					end
+
+					local sLv = bestEntry[3]
+					if sLv >= cMinLv and sLv <= cMaxLv then
+						local sPowers = bestEntry[11]
+						if sPowers and (sPowers[sk1] or 0) >= req1 and (sk2 == nil or (sPowers[sk2] or 0) >= req2) then
+							local sCand = bestEntry[10]
+							if sCand.variantKey ~= cVarKey then
+								local sMask = bestEntry[4]
+								local overlapMask
+								if cClassMask == sMask then
+									overlapMask = cClassMask
+								elseif nativeBand then
+									overlapMask = nativeBand(cClassMask, sMask)
+								else
+									local lo = nibBand[cClassMask % 16][sMask % 16]
+									local a_1 = math_floor(cClassMask / 16)
+									local b_1 = math_floor(sMask / 16)
+									local mid = (a_1 > 0 and b_1 > 0) and (nibBand[a_1 % 16][b_1 % 16] * 16) or 0
+									local a_2 = math_floor(a_1 / 16)
+									local b_2 = math_floor(b_1 / 16)
+									local hi = (a_2 > 0 and b_2 > 0) and (nibBand[a_2 % 16][b_2 % 16] * 256) or 0
+									overlapMask = lo + mid + hi
+								end
+								if overlapMask ~= 0 then
+									local okSub = true
+									if cIsWpn or bestEntry[5] == 2 then
+										if (not cIsWpn) or (bestEntry[5] ~= 2) or ((not cIsCasterWpn) and (cIsDagger ~= (bestEntry[6] == 15))) then
+											okSub = false
+										else
+											local profOk = false
+											local sSub = bestEntry[6]
+											for ci = 1, nClasses do
+												local bitC = classBits[ci]
+												local hit = nativeBand and (nativeBand(overlapMask, bitC) ~= 0) or (math_floor(overlapMask / bitC) % 2 == 1)
+												if hit then
+													local ws = wSubsMap[classOrder[ci]]
+													if ws and ws[cSub] and ws[sSub] then profOk = true; break end
+												end
+											end
+											if not profOk then okSub = false end
+										end
 									end
-									if hit then
-										local ws = wSubsMap[classOrder[ci]]
-										if ws and ws[cSub] and ws[sSub] then profOk = true; break end
+									if okSub and cStrictArmor and bestEntry[7] < cRank then okSub = false end
+									if okSub and cProt and bestEntry[8] == 2 then okSub = false end
+									if okSub and hasMoreSchools then
+										for sk, candPwr in pairs(cMatched) do
+											if not (skipMelee and sk == "melee") then
+												if (sPowers[sk] or 0) < 0.95 * candPwr then okSub = false; break end
+											end
+										end
+									end
+									if okSub then
+										subCountN = subCountN + 1
+										subAsks[subCountN] = bestAsk
+										subWeights[subCountN] = (sCand.category == cCat) and 1.0 or 0.5
+										if sub1Ask == nil then
+											sub1Ask = bestAsk
+											sub1Name = sCand.name
+											sub1LiveCnt = bestEntry[12] or 1
+										elseif sub2Ask == nil then
+											sub2Ask = bestAsk
+											sub2Name = sCand.name
+										end
 									end
 								end
-								if not profOk then okSub = false end
 							end
-						end
-						if okSub and cStrictArmor and bestEntry[7] < cRank then okSub = false end
-						if okSub and cProt and bestEntry[8] == 2 then okSub = false end
-						if okSub and hasMoreSchools then
-							for sk, candPwr in pairs(cMatched) do
-								if (sPowers[sk] or 0) < 0.95 * candPwr then okSub = false; break end
-							end
-						end
-						if okSub then
-							anchorAsk = bestAsk
-							anchorName = sCand.name
-							break
 						end
 					end
+				end
+
+				if sub1Ask ~= nil then
+					-- Immune to 1-unit lowball substitute: skip sub1 if sub1 < 0.50 * sub2 and sub1 is 1 listing
+					if sub2Ask ~= nil and sub1Ask < sub2Ask * 0.50 and (sub1LiveCnt or 1) <= 1 then
+						l1aAsk = sub2Ask
+						l1aName = sub2Name
+					else
+						l1aAsk = sub1Ask
+						l1aName = sub1Name
+					end
+					l1aCap = math_floor(l1aAsk * ceilingMult)
 				end
 			end
 		end
 	end
 
-	if not anchorAsk or anchorAsk <= 0 then
-		cand.safeExitCap = cand.fairClearPrice or cand.targetEvalPrice
+	-- Level L1b: Empty-school-power substitute cap for q == 2 (eliminates L4111 31.4% bypass!)
+	local l1bCap, l1bName, l1bAsk = nil, nil, nil
+	local isOffStatRes = false
+	if (not hasMatched) and (cand.quality or 2) == 2
+		and not (cand.priceTier == 1 and (cand.personalSoldCount or 0) >= 2) then
+		local l1bN
+		l1bCap, l1bName, l1bAsk, l1bN, isOffStatRes = H.evalCompL1b(cand, compBuckets, loBin, hiBin, cMinLv, cMaxLv, maxScanAsk)
+		subCountN = l1bN or 0
+	end
+
+	-- Levels L2 & L3: Empirical slot/bracket percentile + airtight q == 2 hard floor
+	local l2Cap, l2Label, l3Cap, l3Label = H.evalCompL2L3(cand, compBuckets, isOffStatRes)
+
+	-- Monotone minimum cascade: safeExitCap = min(fairClearPrice, L1a, L1b, L2, L3)
+	local bestCap, bestSource, bestName, bestAsk = nil, nil, nil, nil
+	if l1aCap and l1aCap > 0 then
+		bestCap, bestSource, bestName, bestAsk = l1aCap, "L1a", l1aName, l1aAsk
+	end
+	if l1bCap and l1bCap > 0 and (not bestCap or l1bCap < bestCap) then
+		bestCap, bestSource, bestName, bestAsk = l1bCap, "L1b", l1bName, l1bAsk
+	end
+	if l2Cap and l2Cap > 0 and (not bestCap or l2Cap < bestCap) then
+		bestCap, bestSource, bestName, bestAsk = l2Cap, "L2", l2Label, l2Cap
+	end
+	if l3Cap and l3Cap > 0 and (not bestCap or l3Cap < bestCap) then
+		bestCap, bestSource, bestName, bestAsk = l3Cap, "L3", l3Label, l3Cap
+	end
+
+	local baseCap = cand.targetEvalPrice or cand.fairClearPrice or 0
+	local safeCap = (bestCap and bestCap > 0 and baseCap > 0 and bestCap < baseCap) and bestCap or baseCap
+	cand.safeExitCap = safeCap
+
+	-- Count qualifying substitutes within 1.15x of safeExitCap (cap 12)
+	if subCountN > 0 and safeCap > 0 then
+		local subCut = safeCap * 1.15
+		local wSum = 0.0
+		for si = 1, subCountN do
+			if subAsks[si] <= subCut then
+				wSum = wSum + subWeights[si]
+			end
+		end
+		local scInt = math_floor(wSum + 0.5)
+		if scInt > 12 then scInt = 12 end
+		if scInt > 0 then cand.compSubCount = scInt end
+	end
+
+	if not bestCap or bestCap <= 0 then
 		return
 	end
 
-	local ceiling = math_floor(anchorAsk * ceilingMult)
-	cand.compCeilingCopper = ceiling
-	cand.compCeilingSubName = anchorName
-	cand.compCeilingAsk = anchorAsk
+	cand.compCeilingCopper = bestCap
+	cand.compCeilingSource = bestSource
+	cand.compCeilingSubName = bestName
+	cand.compCeilingAsk = nil
 
-	if cand.baseTarget and cand.baseTarget > ceiling then
-		cand.baseTarget = ceiling
+	if cand.baseTarget and cand.baseTarget > bestCap then
+		cand.baseTarget = bestCap
 	end
-
-	local fair = cand.fairClearPrice or cand.targetEvalPrice or 0
-	local safeCap = (fair > 0 and ceiling < fair) and ceiling or fair
-	cand.safeExitCap = safeCap
 
 	local pRes = cand._priceRes
 	local curTarget = cand.targetEvalPrice or 0
-	if ceiling < curTarget then
+	if bestCap < curTarget then
 		cand.isCompCapped = true
-		cand.targetEvalPrice = ceiling
+		cand.targetEvalPrice = bestCap
 		if (cand.priceTier or 4) <= 3 then
-			cand.avgSellCopper = ceiling
-			if pRes then pRes.avgSellCopper = ceiling end
+			cand.avgSellCopper = bestCap
+			if pRes then pRes.avgSellCopper = bestCap end
 		else
 			cand.avgSellCopper = nil
 			if pRes then
 				pRes.avgSellCopper = nil
-				pRes.testTargetCopper = ceiling
+				pRes.testTargetCopper = bestCap
 			end
 		end
 		if pRes then
-			local maxRel, depBud = H.computeStopLossBudget(ceiling, cand.buyCopper, cand.depPerRelist, cand.ahCutRate)
+			local maxRel, depBud = H.computeStopLossBudget(bestCap, cand.buyCopper, cand.depPerRelist, cand.ahCutRate)
 			pRes.maxRelists = maxRel
 			pRes.depositBudget = depBud
-			if type(pRes.tooltipLines) == "table" then
-				pRes.tooltipLines[#pRes.tooltipLines + 1] = string_format(
-					"Safe Exit Cap: 95%% of %s (%s) -> %s",
-					anchorName or "Comp",
-					H.formatCopperShort(anchorAsk),
-					H.formatCopperShort(ceiling)
-				)
-			end
 		end
 	end
 end
@@ -4343,39 +5993,114 @@ function H.computePass4cCand(cand)
 	local baseAnchorCopper = cand.baseAnchorCopper or 0
 	local suffixPrem = (cand.suffixID == 0) and 1.0
 		or ((targetEvalPrice > 0 and baseAnchorCopper > 0) and (targetEvalPrice / baseAnchorCopper) or nil)
-	cand.suffixPremium = suffixPrem
 
 	local isCraftedGlut = false
+	local isBelowMatSteal = false
+	local craftRiskCode = nil
+
 	if cand.hasRecipe then
-		local baseCraftCost = cand.baseCraftCost
-		local craftCost = cand.craftCost
-		local buyCopper = cand.buyCopper or 0
-		local baseListed = (cand._baseInfo and cand._baseInfo.baseListed) or 0
-		if (cand.craftPoolCount or 1) <= 1 then
-			local isSteal = (baseCraftCost and baseCraftCost > 0 and buyCopper < baseCraftCost * 0.95)
-			if not isSteal then
-				isCraftedGlut = (baseCraftCost and baseCraftCost > 0 and baseCraftCost <= buyCopper * 0.95)
-					or (baseListed >= C.CRAFT_GLUT_SUPPLY_MIN)
-					or (baseCraftCost and baseCraftCost > 0 and targetEvalPrice > 0 and baseCraftCost < targetEvalPrice * 0.50)
-			end
+		local cf = rawget(cand, "_craft")
+		local bcc = cand.baseCraftCost
+		local cc = cand.craftCost
+		local buyC = cand.buyCopper or 0
+		local pool = cand.craftPoolCount or 1
+		local mt = cand.craftMoatTier or 0
+		local bInfo = cand._baseInfo
+		local baseListed = rawget(cand, "baseListed") or (bInfo and bInfo.baseListed) or 0
+		local liveCount = cand.liveCount or 1
+		local effSupply = math_max(baseListed, liveCount)
+		local histRef = (bInfo and ((bInfo.snapHistorical and bInfo.snapHistorical > 0 and bInfo.snapHistorical) or bInfo.snapMarketValue)) or 0
+		local spd = rawget(cand, "baseSalesPerDay") or (bInfo and bInfo.salesPerDay) or 0
+
+		local supplyMin = C.MOAT_SUPPLY_MIN[mt] or 10
+		local feederTgtR = C.MOAT_FEEDER_TGT_RATIO[mt] or 0.75
+		local feederBuyR = C.MOAT_FEEDER_BUY_RATIO[mt] or 0.90
+		-- M5 uniform below-mat steal ratio: 0.80 Faction (X >= 20%) / 0.70 Neutral across M0..M3
+		local stealR = (cand.isNeutral == true) and C.MOAT_STEAL_RATIO_NEUTRAL or C.MOAT_STEAL_RATIO
+		if pool > 1 then stealR = stealR - 0.05 end
+
+		local chronicBelowMat = (bcc ~= nil and bcc > 0 and histRef > 0 and histRef < bcc * 0.85)
+		local isLevelingDump = (cand._isLevelingDump == true) or (cf ~= nil and cf.isLevelingDump == true) or (mt == 0 and chronicBelowMat)
+		local sTier = cand.suffixTier or H.getSuffixTier(cand.suffixID, cand.canonicalSuffixName, cand.category, cand.effLv, cand.subClassID)
+		local isDudSuffix = (pool > 1) and ((sTier ~= nil and C.CRAFT_DUD_SUF_TIERS[sTier])
+			or (suffixPrem ~= nil and suffixPrem < 1.15))
+
+		-- Gate 1: Supply Flood (NEVER waived by below-mat steal)
+		local supplyFlood = false
+		if pool <= 1 then
+			supplyFlood = (effSupply >= supplyMin)
 		else
-			local isSteal = (baseCraftCost and baseCraftCost > 0 and buyCopper < baseCraftCost * 0.85)
-			if not isSteal then
-				local liveCount = cand.liveCount or 1
-				local highPremRare = (suffixPrem ~= nil and suffixPrem >= 1.5 and liveCount <= 2)
-				local supplyFlood = (not highPremRare) and (liveCount >= C.CRAFT_GLUT_SUPPLY_MIN)
-				local fullRollCheap = (craftCost and craftCost > 0 and targetEvalPrice > 0 and craftCost < targetEvalPrice * C.CRAFT_GLUT_COST_RATIO)
-				local byproductOrSpamProfitable = (baseCraftCost and baseCraftCost > 0 and baseCraftCost <= buyCopper * 0.95)
-					and ((suffixPrem == nil or suffixPrem <= 1.35)
-						or (baseAnchorCopper > 0 and baseCraftCost <= baseAnchorCopper * 0.55))
-				isCraftedGlut = supplyFlood or fullRollCheap or byproductOrSpamProfitable
+			local highPremRare = (suffixPrem ~= nil and suffixPrem >= 1.5 and liveCount <= 2 and not isDudSuffix)
+			supplyFlood = (not highPremRare) and (liveCount >= supplyMin or effSupply >= supplyMin * 3)
+		end
+
+		if supplyFlood then
+			isCraftedGlut = true
+			craftRiskCode = "CRAFT_SUPPLY"
+		elseif isLevelingDump and bcc and bcc > 0 then
+			-- Gate 2: Chronic Leveling-Byproduct Dump (V5 CraftSupplyDefense classifier)
+			if buyC < bcc * 1.05 then
+				isCraftedGlut = true
+				craftRiskCode = "LEVELING_DUMP"
+			elseif bcc <= buyC * feederBuyR or (targetEvalPrice > 0 and bcc < targetEvalPrice * feederTgtR) then
+				isCraftedGlut = true
+				craftRiskCode = "CRAFT_FEEDER"
+			end
+		elseif pool > 1 and isDudSuffix and bcc and bcc > 0 and buyC < bcc * 0.95 then
+			-- Gate 3: Random-Enchant Dud-Roll Dump
+			isCraftedGlut = true
+			craftRiskCode = "DUD_ROLL_DUMP"
+			cand.wickFlags = H.addWickBit(cand.wickFlags, C.WICK_DUD_CRAFT)
+		elseif bcc and bcc > 0
+			and buyC > 0 and buyC < bcc * stealR
+			and effSupply < 10
+			and not isLevelingDump
+			and not chronicBelowMat
+			and not isDudSuffix
+			and cand._craftWickHigh ~= true and not (cf ~= nil and cf.craftWickHigh == true)
+			and cand._craftThinMajor ~= true and not (cf ~= nil and cf.craftThinMajor == true)
+			and cand._craftCrash ~= true and not (cf ~= nil and cf.craftCrash == true)
+			and (mt >= 2 or spd >= 0.25 or histRef >= bcc * 0.90) then
+			-- Gate 4: Verified Moat-Aware Below-Mat Bargain (X >= 20% Faction / 30% Neutral)
+			isCraftedGlut = false
+			isBelowMatSteal = true
+			craftRiskCode = "BELOW_MAT"
+		elseif bcc and bcc > 0 then
+			-- Gate 5: Moat-Scaled Craft-Feeder Check
+			if pool <= 1 then
+				if (bcc <= buyC * feederBuyR) or (targetEvalPrice > 0 and bcc < targetEvalPrice * feederTgtR) then
+					isCraftedGlut = true
+					craftRiskCode = "CRAFT_FEEDER"
+				end
+			else
+				local fullRollCheap = (cc ~= nil and cc > 0 and targetEvalPrice > 0 and cc < targetEvalPrice * feederTgtR)
+				local byprod = (bcc <= buyC * feederBuyR)
+					and ((suffixPrem == nil or suffixPrem <= 1.35) or (baseAnchorCopper > 0 and bcc <= baseAnchorCopper * 0.55))
+				if fullRollCheap or byprod then
+					isCraftedGlut = true
+					craftRiskCode = "CRAFT_FEEDER"
+				end
 			end
 		end
+
+		if not craftRiskCode then
+			craftRiskCode = (mt >= 2) and "MOAT_CRAFT" or "CRAFT_OK"
+		end
 	end
-	cand.isCraftedGlut = (isCraftedGlut == true)
+
+	local hasMt = (getmetatable(cand) == C.ROW_DEFAULT_MT)
+	if hasMt then
+		cand.isCraftedGlut = (isCraftedGlut == true) or nil
+		cand.isBelowMatSteal = (isBelowMatSteal == true) or nil
+		cand.craftRiskCode = (craftRiskCode ~= "CRAFT_OK") and craftRiskCode or nil
+	else
+		cand.isCraftedGlut = (isCraftedGlut == true)
+		cand.isBelowMatSteal = (isBelowMatSteal == true)
+		cand.craftRiskCode = craftRiskCode
+	end
 end
 
-function H.computeSweepMetricsInto(out, liveLadder, buyCopper, liveCount, baseTarget, targetEvalPrice, depRes, maxBuyCopper, minProfitCopper, minRoiPct)
+function H.computeSweepMetricsInto(out, liveLadder, buyCopper, liveCount, baseTarget, targetEvalPrice, depRes, maxBuyCopper, minProfitCopper, minRoiPct, compCeilingCopper)
 	local hasLadder = (type(liveLadder) == "table" and type(liveLadder.prices) == "table" and #liveLadder.prices > 0)
 	local competitiveCount = math_max(1, math_floor(liveCount or 1))
 	if hasLadder and targetEvalPrice and targetEvalPrice > 0 then
@@ -4419,6 +6144,10 @@ function H.computeSweepMetricsInto(out, liveLadder, buyCopper, liveCount, baseTa
 	local depPerRelist = depRes.depPerRelist or 0
 	local expFailed = depRes.expFailedRelists or 0
 	local effBase = (baseTarget and baseTarget > 0) and baseTarget or targetEvalPrice
+	-- Clamp Sweep effBase to compCeilingCopper so sweeps NEVER exceed Safe Exit Cap!
+	if compCeilingCopper and compCeilingCopper > 0 and effBase > compCeilingCopper then
+		effBase = compCeilingCopper
+	end
 	local maxNetAtBase = math_floor(effBase * (1 - ahCutRate))
 	local maxM = math_min(#ladder, C.SWEEP_MAX_UNITS)
 	local bestQty, bestBuy, bestSell, bestNet, bestTarget, bestDep = 0, 0, 0, -math_huge, targetEvalPrice, 0
@@ -4433,7 +6162,8 @@ function H.computeSweepMetricsInto(out, liveLadder, buyCopper, liveCount, baseTa
 		if maxBuyCopper > 0 and cumBuy > maxBuyCopper then
 			break
 		end
-		local depBurnM = math_floor(depPerRelist * (expFailed + 0.25 * (m - 1)))
+		-- Realistic extra-unit relist drag: +0.50 per additional swept unit
+		local depBurnM = math_floor(depPerRelist * (expFailed + 0.50 * (m - 1)))
 		cumDep = cumDep + depBurnM
 		local nextWall = (m < #ladder) and math_floor(ladder[m + 1] * C.WALL_CLAMP_MULT) or nil
 		local effTarget = (nextWall and nextWall < effBase) and nextWall or effBase
@@ -4456,7 +6186,10 @@ function H.computeSweepMetricsInto(out, liveLadder, buyCopper, liveCount, baseTa
 	if bestQty >= 1 then
 		local sweepRoi = (bestBuy > 0) and (bestNet / bestBuy * 100) or 0
 		local sweepGross = bestNet + bestDep
-		local sweepTrap = (sweepGross > 0) and ((bestDep / sweepGross) > C.DEFAULTS.dmrTrapThreshold) or false
+		local sweepTrap = (sweepGross > 0) and (
+			((bestDep / sweepGross) > C.DEFAULTS.dmrTrapThreshold)
+			or (expFailed > 0 and depPerRelist > C.MIN_DEPOSIT_COPPER and (depPerRelist * bestQty) > sweepGross * 0.25)
+		) or false
 		out.hasLadder = true
 		out.sweepExact = true
 		out.sweepQty = bestQty
@@ -4485,8 +6218,8 @@ function H.computeSweepMetricsInto(out, liveLadder, buyCopper, liveCount, baseTa
 	return out
 end
 
-function H.computeSweepMetrics(liveLadder, buyCopper, liveCount, baseTarget, targetEvalPrice, depRes, maxBuyCopper, minProfitCopper, minRoiPct)
-	return H.computeSweepMetricsInto({}, liveLadder, buyCopper, liveCount, baseTarget, targetEvalPrice, depRes, maxBuyCopper, minProfitCopper, minRoiPct)
+function H.computeSweepMetrics(liveLadder, buyCopper, liveCount, baseTarget, targetEvalPrice, depRes, maxBuyCopper, minProfitCopper, minRoiPct, compCeilingCopper)
+	return H.computeSweepMetricsInto({}, liveLadder, buyCopper, liveCount, baseTarget, targetEvalPrice, depRes, maxBuyCopper, minProfitCopper, minRoiPct, compCeilingCopper)
 end
 
 function H.computeTier4Plan(buyCopper, depPerRelist, ahCutRate, minProfitCopper, bracketCeiling, fairClearPrior, skipTooltip)
@@ -4875,8 +6608,10 @@ function H.processOneCursorEntry(st, i)
 			local catMeta = C.CATEGORY_BY_KEY[cat]
 			local vendorSell = nil
 			local vendorSellSource = nil
+			local dynFlags = H.safeNum(itemRec.dynFlags) or 0
 			local gvFn = st.getVendorSellFn
-			if gvFn then
+			-- mk-17 EF-02: Never query bare "item:ID" link as live-verified on dynamically scaled BoEs (dynFlags > 0)
+			if gvFn and dynFlags == 0 then
 				local baseLink = itemRec._baseLink
 				if not baseLink then
 					baseLink = "item:" .. tostring(itemID)
@@ -4924,22 +6659,25 @@ function H.processOneCursorEntry(st, i)
 			end
 			im = {
 				itemRec = itemRec,
-				cat = cat,
+				category = cat,
 				catLabel = catMeta and catMeta.short or cat,
-				cid = cid,
-				sub = sub,
+				_catLower = cat,
+				classID = cid,
+				subClassID = sub,
 				equipLoc = equipLoc,
 				compSlot = H.getCompSlot(equipLoc, cid, sub),
 				slotKey = H.getSlotKey(equipLoc, cid, sub, cat),
 				effLv = effLv,
-				brk = bracketKey,
-				brkLabel = bracketLabel,
+				levelBracket = bracketKey,
+				bracketLabel = bracketLabel,
 				baseName = (type(itemRec.name) == "string" and itemRec.name) or ("Item #" .. tostring(itemID)),
-				q = itemRec.q or 1,
+				quality = itemRec.q or 1,
 				icon = itemRec.icon or 0,
-				vs = vendorSell,
-				vsSrc = vendorSellSource,
-				dep = depPerRelist,
+				_vs = vendorSell,
+				_vsSrc = vendorSellSource,
+				_dep = depPerRelist,
+				_dynFlags = dynFlags,
+				_baseIlvl = H.safeNum(itemRec.ilvl) or 0,
 			}
 		end
 		if imCache then imCache[itemID] = im end
@@ -4962,19 +6700,13 @@ function H.processOneCursorEntry(st, i)
 	end
 
 	local canonSuffix = (suf ~= 0) and EFE.GetCanonicalSuffixName(suf) or nil
-	local fullName, extKey, extLabel
+	local fullName
 	if suf == 0 then
 		fullName = im.baseName
-		extKey = "no_suffix"
-		extLabel = "No Suffix"
 	elseif canonSuffix then
 		fullName = im.baseName .. " " .. canonSuffix
-		extKey = canonSuffix
-		extLabel = canonSuffix
 	else
 		fullName = im.baseName .. " (Suffix #" .. tostring(suf) .. ")"
-		extKey = "suffix_" .. tostring(suf)
-		extLabel = "Suffix #" .. tostring(suf)
 	end
 
 	-- Zero-alloc history + live stats read (stride-6 flat array preferred)
@@ -5069,56 +6801,48 @@ function H.processOneCursorEntry(st, i)
 			liveLadder = lad
 		end
 	end
-	if liveSecondC == 0 and liveLadder and #liveLadder.prices >= 2 then
-		local p2 = liveLadder.prices[2]
-		if type(p2) == "number" and p2 > 0 then
-			liveSecondC = math_floor(p2)
+	if liveLadder then
+		local ladCnt = math_max(H.safeNum(liveLadder.totalCount) or 0, #liveLadder.prices)
+		if ladCnt > liveCount then
+			liveCount = math_floor(ladCnt)
+		end
+		if #liveLadder.prices >= 2 then
+			local p2 = liveLadder.prices[2]
+			if type(p2) == "number" and p2 > 0 then
+				liveSecondC = math_floor(p2)
+				hasDepth = true
+			end
 		end
 	end
 
-	local cand = {
+	local sufTier = H.getSuffixTier(suf, canonSuffix, im.category, im.effLv, im.subClassID)
+	local cand = setmetatable({
+		_im = im,
 		variantKey = canonKey,
 		itemID = itemID,
-		itemLevel = itemLevel or 0,
-		suffixID = suf,
+		itemLevel = (itemLevel and itemLevel ~= 0) and itemLevel or nil,
+		suffixID = (suf ~= 0) and suf or nil,
 		canonicalSuffixName = canonSuffix,
-		extensionKey = (suf ~= 0) and extKey or nil,
-		extensionLabel = (extLabel ~= extKey) and extLabel or nil,
-		baseName = im.baseName,
+		suffixTier = sufTier,
 		name = fullName,
-		quality = im.q,
-		icon = im.icon,
-		classID = im.cid,
-		subClassID = im.sub,
-		equipLoc = im.equipLoc,
-		compSlot = im.compSlot,
-		slotKey = im.slotKey,
-		itemRec = im.itemRec,
-		effLv = im.effLv,
-		levelBracket = im.brk,
-		bracketLabel = im.brkLabel,
-		category = im.cat,
-		catLabel = im.catLabel,
-		isLive = true,
+		isNeutral = st.isNeutral or nil,
 		isPartialFresh = (seenSeq > completeSeq) or nil,
 		buyCopper = liveMinC,
-		liveMinC = liveMinC,
 		liveMedC = (liveMedC > 0) and math_floor(liveMedC) or nil,
 		liveSecondC = (liveSecondC > 0) and math_floor(liveSecondC) or nil,
-		liveCount = liveCount,
+		liveCount = (liveCount ~= 1) and liveCount or nil,
 		hasDepth = hasDepth or nil,
-		hasLadder = (liveLadder ~= nil) or nil,
 		liveLadder = liveLadder,
 		seenSeq = seenSeq,
 		histFlat = histFlat,
 		histFlatCount = (histFlatCount > 0) and histFlatCount or nil,
 		historyDays = (histDaysArr and #histDaysArr > 0) and histDaysArr or nil,
-		vendorSell = im.vs,
-		vendorSellSource = im.vsSrc,
-		depositUnknown = (im.vs == nil) or nil,
-		needsLiveHydration = (im.vsSrc ~= "live") or nil,
-		depPerRelist = im.dep,
-	}
+		vendorSell = im._vs,
+		vendorSellSource = (im._vsSrc ~= "db2") and im._vsSrc or nil,
+		depositUnknown = (im._vs == nil) or nil,
+		needsLiveHydration = (im._vsSrc ~= "live" or im._dynFlags > 0) or nil,
+		depPerRelist = im._dep,
+	}, C.ROW_DEFAULT_MT)
 	if prev then
 		st.candByCanonKey[canonKey] = cand
 		st.candidates[prev._idx] = cand
@@ -5142,26 +6866,51 @@ function H.finalizePass2a(st)
 	end
 	st.bracketP75ByKey = bracketP75ByKey
 
-	-- Precompute item-wide P25 baseAnchorCopper once per itemID across all valid live siblings (zero leave-one-out)
+	-- Cap noSuffixAskByItem against 2x bracketP75_q2 for green items to prevent single-seller base bait
+	for iid, ask in pairs(st.noSuffixAskByItem) do
+		local sibs = st.liveVariantsByItem[iid]
+		local s1 = sibs and sibs[1]
+		if s1 and (s1.quality or 2) == 2 then
+			local p75 = bracketP75ByKey[s1.levelBracket .. "|2"] or bracketP75ByKey[s1.levelBracket]
+			if p75 and p75 > 0 and ask > p75 * 2.0 then
+				st.noSuffixAskByItem[iid] = math_floor(p75 * 2.0)
+			end
+		end
+	end
+
+	-- Precompute item-wide P25 baseAnchorCopper (excluding S_meta_sp/D_trash extremes when >=2 mid siblings exist)
 	local itemP25ByItem = {}
 	for iid, siblings in pairs(st.liveVariantsByItem) do
+		local midAsks = {}
 		local allAsks = {}
 		for si = 1, #siblings do
 			local sib = siblings[si]
 			local minValid = math_max(100, (sib.vendorSell or 0) * 1.15)
 			if sib.buyCopper > minValid then
 				allAsks[#allAsks + 1] = sib.buyCopper
+				local stier = sib.suffixTier
+				if stier ~= "S_meta_sp" and stier ~= "D_trash" then
+					midAsks[#midAsks + 1] = sib.buyCopper
+				end
 			end
 		end
-		local n = #allAsks
+		local useAsks = (#midAsks >= 2) and midAsks or allAsks
+		local n = #useAsks
 		if n >= 2 then
-			table_sort(allAsks)
-			local idx = (n >= 4) and (math_floor(n * 0.25) + 1) or 1
-			local anchor = allAsks[idx]
+			table_sort(useAsks)
+			local idx
+			if n >= 4 then
+				idx = math_floor(n * 0.25) + 1
+			elseif n == 3 and useAsks[2] > useAsks[1] * 2.5 then
+				idx = 2
+			else
+				idx = 1
+			end
+			local anchor = useAsks[idx]
 			local bInfo = st.baseDemandCache[iid]
-			local snapMV = (bInfo and bInfo.snapMarketValue) or 0
-			if snapMV > 0 and snapMV < anchor then
-				anchor = snapMV
+			local snapAnchor = (bInfo and ((bInfo.snapHistorical and bInfo.snapHistorical > 0 and bInfo.snapHistorical) or bInfo.snapMarketValue)) or 0
+			if snapAnchor > 0 and snapAnchor < anchor then
+				anchor = snapAnchor
 			end
 			itemP25ByItem[iid] = anchor
 		end
@@ -5179,6 +6928,7 @@ function H.buildPass5Row(st, i)
 	if grossQuick <= 0 and row.vendorSell ~= nil and not row.depositUnknown
 		and row._personalRec == nil and row.listStatus == nil
 		and row.liveLadder == nil
+		and row.isLowballVerify ~= true
 		and (st.minProfitCopper or 0) > 0
 		and not (specialItems and specialItems[row.itemID])
 		and not (cohortBC and cohortBC[row.levelBracket .. "|" .. row.category]) then
@@ -5186,23 +6936,52 @@ function H.buildPass5Row(st, i)
 		local buyC = row.buyCopper or 0
 		local netProfit = grossQuick - dep
 		local maxStock = st.maxStock
-		local compCnt = row.competitiveCount
-		if compCnt == nil then compCnt = row.liveCount or 1 end
+		local compCnt = row.competitiveCount or row.liveCount or 1
 		local isOver = (maxStock ~= nil and maxStock > 0 and compCnt > maxStock) or false
+		local bInfoF = row._baseInfo
+		local keepBaseF = (bInfoF ~= nil) and ((bInfoF.baseListed or 0) > 0 or (bInfoF.salesPerDay or 0) > 0 or (bInfoF.snapHistorical or 0) > 0 or (bInfoF.snapMarketValue or 0) > 0)
 		row.netProfit = netProfit
 		row.grossMargin = grossQuick
-		row.roiPct = (buyC > 0) and (netProfit / buyC * 100.0) or -100.0
-		row.isReadyFlip = false
-		row.isOversupplied = isOver
+		row.roiPct = nil
+		row.confGrade = row.confGrade or "D"
+		row.isReadyFlip = nil
+		row.isOversupplied = isOver or nil
+		-- Strip temporary scratch & default/derived keys so Pass 5 rows stay strictly <= 60 < 64 keys
+		row.seenSeq = nil
+		row.isLive = nil
+		row.liveMinC = nil
+		row.rawAvgSellCopper = nil
+		row.targetEvalPrice = nil
+		row.testTargetCopper = nil
+		row.suffixPremium = nil
+		row.dmr = nil
+		row.dep2h = nil
+		row.maxRelists = nil
+		row.depositBudget = nil
+		if rawget(row, "fairClearPrice") == safeCap then row.fairClearPrice = nil end
+		if (row.priceTier or 4) <= 3 and rawget(row, "avgSellCopper") == safeCap then row.avgSellCopper = nil end
+		if rawget(row, "wallCap") == safeCap then row.wallCap = nil end
+		row.histFlat = nil
+		row.histFlatCount = nil
 		row.historyDays = nil
 		row.itemRec = nil
 		row._idx = nil
 		row._dailySummary = nil
 		row._priceRes = nil
-		row._baseInfo = nil
+		if not keepBaseF then row._baseInfo = nil end
 		row._staticDemand = nil
+		row._craftMinSkill = nil
+		row._isLevelingDump = nil
+		row._craftWickHigh = nil
+		row._craftThinMajor = nil
+		row._craftCrash = nil
+		row._histUpperWicks = nil
+		row._histLowerWicks = nil
+		row._histSupportDays = nil
+		row._dynFlags = nil
+		row._baseIlvl = nil
 		st.rows[i] = row
-		setmetatable(row, C.ROW_DEFAULT_MT)
+		if getmetatable(row) ~= C.ROW_DEFAULT_MT then setmetatable(row, C.ROW_DEFAULT_MT) end
 		st.rowsByKey[row.variantKey] = row
 		local pTier = row.priceTier or 4
 		st.tierCounts[pTier] = (st.tierCounts[pTier] or 0) + 1
@@ -5213,47 +6992,81 @@ function H.buildPass5Row(st, i)
 	end
 	local pRec = row._personalRec
 	local bInfo = row._baseInfo
-	local sd = row._staticDemand
-	local spd = bInfo.salesPerDay
-	local liveCount = row.liveCount
+	local spd = (bInfo and bInfo.salesPerDay) or 0
+	local bListed = (bInfo and bInfo.baseListed) or 0
+	local liveCount = row.liveCount or 1
 	local isGlut = (row.isCraftedGlut == true)
+	local buyC = row.buyCopper or 0
+	local histUpperWicks = row._histUpperWicks or 0
+	local histSupportDays = row._histSupportDays or 0
+	local dynFlags = row._dynFlags or 0
+	local baseIlvl = row._baseIlvl or (row.itemRec and row.itemRec.ilvl) or nil
 
-	local suffixTier = H.getSuffixTier(row.suffixID, row.canonicalSuffixName)
+	local suffixTier = row.suffixTier or H.getSuffixTier(row.suffixID or 0, row.canonicalSuffixName, row.category, row.effLv, row.subClassID)
 	local slotKey = row.slotKey or H.getSlotKey(row.equipLoc, row.classID, row.subClassID, row.category)
-	local calDemandScore, sellOddsPct = H.computeCalibratedDemand(
-		liveCount, row.quality, row.buyCopper, row.vendorSell, slotKey, row.levelBracket, suffixTier, row.effLv
-	)
-
-	-- Legacy breadthPts/statPts kept strictly for substitute matching & diagnostics (decoupled from demandScore)
-	local velPts
-	if spd >= 5 then velPts = 12
-	elseif spd >= 2 then velPts = 9
-	elseif spd >= 0.5 then velPts = 6
-	elseif spd > 0 then velPts = 3
-	else velPts = 0 end
-	local supplyPts
-	if liveCount <= 3 then supplyPts = 8
-	elseif liveCount <= 6 then supplyPts = 5
-	elseif liveCount <= 9 then supplyPts = 2
-	else supplyPts = 0 end
-	local liqPts = isGlut and 0 or (velPts + supplyPts)
-	local demandBase = (sd and sd.breadthPts or 0) + (sd and sd.statPts or 0) + liqPts
-
-	local expRelists, expRelistsSource = H.computeExpectedRelists(calDemandScore, spd, pRec)
 	local targetEvalPrice = safeCap
 	local baseTarget = row.baseTarget or targetEvalPrice
+	-- Fix T_ATV denominator to safeExitCap / vendorSell
+	local calDemandScore = H.computeCalibratedDemand(
+		liveCount, row.quality, (targetEvalPrice > 0) and targetEvalPrice or buyC, row.vendorSell, slotKey, row.levelBracket, suffixTier, row.effLv
+	)
+
+	local sibList = st.liveVariantsByItem and st.liveVariantsByItem[row.itemID]
+	local liveSiblings = sibList and #sibList or 1
+	local isBounded = (row.compCeilingCopper ~= nil and row.compCeilingCopper > 0) or (row.isCompCapped == true) or (row.priceTier == 1)
+	local isVerifiedLowball = (row.isLowballVerify == true and row.hasDepth == true and (row.liveSecondC or 0) >= targetEvalPrice * 0.90)
+	local exactRivals = math_max(0, liveCount - 1)
+	local sellOddsPct, undercutRiskPct, expRelists, expRelistsSource, lamH, uH = H.computeCompetingRisks(
+		calDemandScore, st.durationHours, row.priceTier or 4, pRec,
+		row.singleSellerAsk == true, row.histDays or 0, row.peerColdStart == true,
+		isBounded, targetEvalPrice, buyC, isVerifiedLowball,
+		spd, suffixTier, liveSiblings, exactRivals, row.compSubCount or 0,
+		isGlut, row.craftMoatTier or 0
+	)
+
 	local depRes = S.depScratch
 	H.computeDepositMetricsInto(
-		depRes, row.vendorSell, row.buyCopper, targetEvalPrice, st.durationHours, expRelists, st.isNeutral, expRelistsSource, pRec, st.depositFn
+		depRes, row.vendorSell, buyC, targetEvalPrice, st.durationHours, expRelists, st.isNeutral, expRelistsSource, pRec, st.depositFn, lamH, uH
 	)
+
+	-- Wire ns.CraftDefense.ComputeHardFloorMetrics (mk-17 Rule G4; excludes 'est' epics & guards dynFlags > 0)
+	local hardFloor, floorSource, _, _, hfTier, hfNeedsHydration = 0, "none", 0, 0, "FLOOR_EXPOSED", false
+	local floorSafeOverride = false
+	local cd = H.safeTbl(ns.CraftDefense)
+	if cd and type(cd.ComputeHardFloorMetrics) == "function" then
+		local hfOpts = S.hfOpts
+		hfOpts.econKey = st.econKey
+		hfOpts.ahCutRate = st.ahCutRate
+		hfOpts.expDepositBurn = depRes.expDepositBurn or 0
+		hfOpts.vendorSell = depRes.vendorSell
+		hfOpts.vendorSellSource = row.vendorSellSource or "db2"
+		hfOpts.dynFlags = dynFlags
+		hfOpts.classID = row.classID
+		hfOpts.quality = row.quality
+		hfOpts.ilvl = baseIlvl
+		hfOpts.out = nil
+		hardFloor, floorSource, _, _, hfTier, hfNeedsHydration = cd.ComputeHardFloorMetrics(
+			row.itemID, row.link, buyC, row.vendorSellSource or "db2", hfOpts
+		)
+		-- Reconcile Deposit-Trap flag with FLOOR_SAFE (recovery >= 80%) greens when 2h rescues deposit
+		if hfTier == "FLOOR_SAFE" and (row.quality or 2) == 2 and depRes.isDepositTrap == true
+			and depRes.suggest2hHint == true and depRes.dep2h ~= nil
+			and depRes.dep2h <= math_max(C.MIN_DEPOSIT_COPPER, math_floor((depRes.grossMargin or 0) * 0.25)) then
+			depRes.isDepositTrap = false
+			depRes.isDmrCaution = true
+			depRes.needsShortDuration = true
+			floorSafeOverride = true
+		end
+	end
+
 	local sw = S.sweepScratch
 	H.computeSweepMetricsInto(
-		sw, row.liveLadder, row.buyCopper, liveCount, baseTarget, targetEvalPrice, depRes,
-		st.maxBuyCopper, st.minProfitCopper, st.minRoiPct
+		sw, row.liveLadder, buyC, liveCount, baseTarget, targetEvalPrice, depRes,
+		st.maxBuyCopper, st.minProfitCopper, st.minRoiPct, row.compCeilingCopper
 	)
 
 	local pKey = nil
-	if row.suffixID == 0 or row.canonicalSuffixName ~= nil then
+	if (row.suffixID or 0) == 0 or row.canonicalSuffixName ~= nil then
 		pKey = EFE.MakePersonalKey(row.itemID, row.canonicalSuffixName)
 	end
 	local empScore = pRec and pRec.empScore or nil
@@ -5273,115 +7086,162 @@ function H.buildPass5Row(st, i)
 	local listStatus, listReason, listOverride = H.resolveListStatus(pRec, override, empScoreSource)
 	local ucRec = (pKey and st.undercutMap) and st.undercutMap[pKey] or nil
 
-	-- Mutate cand in-place keeping <= 56 non-nil keys (stays inside a SINGLE Lua 5.1 64-node hash slab!)
-	row.personalKey = pKey
-	row._nameLower = string_lower(row.name or "")
-	row._catLower = string_lower(row.catLabel or row.category or "")
-	row.slotKey = slotKey
-	row.suffixTier = suffixTier
-	row.competitiveCount = sw.competitiveCount
-	row.sweepQty = sw.sweepQty
-	if sw.hasLadder then
-		row.hasLadder = true
-		row.sweepExact = sw.sweepExact
-		row.totalBuyCopper = sw.totalBuyCopper
-		row.totalSellCopper = sw.totalSellCopper
-		row.sweepNetProfit = sw.sweepNetProfit
-		row.sweepRoiPct = sw.sweepRoiPct
-		row.sweepTargetUnit = sw.sweepTargetUnit
-		row.sweepIsDepositTrap = sw.sweepIsDepositTrap
-		if sw.maxBuyableRung ~= nil then row.maxBuyableRung = sw.maxBuyableRung end
-	else
-		row.sweepExact = false
-	end
-	row.histDays = row.histDays or 0
-	row.confGrade = row.confGrade or "D"
-	row.safeExitCap = safeCap
-	row.targetEvalPrice = targetEvalPrice
-	if baseTarget ~= targetEvalPrice then row.baseTarget = baseTarget end
-	if row.isCompCapped ~= true then row.isCompCapped = false end
-	if row.isCompCapped == true then
-		local maxRel, depBud = H.computeStopLossBudget(safeCap, row.buyCopper, row.depPerRelist, st.ahCutRate)
-		row.maxRelists = maxRel
-		row.depositBudget = depBud
-	end
-	if row.rawAvgSellCopper == nil then row.rawAvgSellCopper = row.fairClearPrice end
-	if pRec then
-		row.personalSoldCount = pRec.soldCount or 0
-		row.personalSoldCount60 = pRec.soldCount60 or 0
-		row.personalMedianGross = pRec.medianGross
-		row.personalExpireCount = pRec.expireCount or 0
-		row.personalCancelCount = pRec.cancelCount or 0
-		row.personalNonRepriceCancelCount = pRec.nonRepriceCancelCount or 0
-		row.personalRepriceCancelCount = pRec.repriceCancelCount or 0
-		row.personalCostedSales = pRec.costedSales or 0
-		row.personalRealizedNetProfit = pRec.realizedNetProfit or 0
-		row.personalMedianTtsHours = pRec.medianTtsHours
-	else
-		row._personalRec = nil
-	end
-	if empScore ~= nil then
-		row.empScore = empScore
-		row.empScoreSource = empScoreSource
-		row.empEffSettled = empEffSettled
-		if empCohortSettled ~= nil then row.empCohortSettled = empCohortSettled end
-	end
-	if listStatus ~= nil then row.listStatus = listStatus end
-	if listReason ~= nil then row.listReason = listReason end
-	if listOverride ~= nil then row.listOverride = listOverride end
-	if ucRec ~= nil then
-		row.isUndercut = true
-		row.undercutInfo = ucRec
-	end
-	if isGlut then row.isCraftedGlut = true end
-	row.baseSalesPerDay = spd
-	row.baseListed = bInfo.baseListed
-	row.demandBase = demandBase
-	row.liqPts = liqPts
-	row.depositBonus = depRes.depositBonus
-	row.calDemandScore = calDemandScore
-	row.demandScore = calDemandScore
-	row.sellOddsPct = sellOddsPct
-	row.vendorSell = depRes.vendorSell
-	if depRes.depositUnknown then row.depositUnknown = true end
-	row.depPerRelist = depRes.depPerRelist
-	row.expRelists = expRelists
-	row.expFailedRelists = depRes.expFailedRelists
-	row.expRelistsSource = expRelistsSource
-	row.expDepositBurn = depRes.expDepositBurn
-	row.grossMargin = depRes.grossMargin
-	row.netProfit = depRes.netProfit
-	row.roiPct = depRes.roiPct
-	if depRes.dmr ~= nil then row.dmr = depRes.dmr end
-	if depRes.dmr8h ~= nil and depRes.dmr8h > C.DMR_CAUTION_THRESHOLD then
-		row.dmr8h = depRes.dmr8h
-		row.needsShortDuration = true
-	end
-	if depRes.isDmrCaution then row.isDmrCaution = true end
-	if depRes.isDmrSevere then row.isDmrSevere = true end
-	row.isDepositTrap = depRes.isDepositTrap
-	if depRes.suggest2hHint == true then
-		row.suggest2hHint = true
-		row.hint2hText = depRes.hint2hText
-		row.dmr2h = depRes.dmr2h
-		row.netProfit2h = depRes.netProfit2h
-		row.expDepositBurn2h = depRes.expDepositBurn2h
-		row.dep2h = depRes.dep2h
-	end
-	row.isOversupplied = H.isRowOversupplied(row, st.maxStock)
-	row.isReadyFlip = H.rowPassesReadyGate(row, st.readyGateOpts)
-
-	-- Release scratch refs not needed post-build
+	local keepBase = (bInfo ~= nil) and ((bInfo.baseListed or 0) > 0 or (bInfo.salesPerDay or 0) > 0 or (bInfo.snapHistorical or 0) > 0 or (bInfo.snapMarketValue or 0) > 0)
+	-- P1-3: Strip ALL Pass 1-4 scratch & derived keys BEFORE writing Pass 5 keys so
+	-- simultaneous live key count NEVER crosses 64 (prevents permanent 128-node Lua 5.1 slab rehash!).
+	row.seenSeq = nil
+	row.isLive = nil
+	row.liveMinC = nil
+	row.rawAvgSellCopper = nil
+	row.targetEvalPrice = nil
+	row.testTargetCopper = nil
+	row.suffixPremium = nil
+	row.dmr = nil
+	row.dep2h = nil
+	row.maxRelists = nil
+	row.depositBudget = nil
+	row.compCeilingAsk = nil
+	row.craftCost = nil
+	row.histFlat = nil
+	row.histFlatCount = nil
 	row.historyDays = nil
 	row.itemRec = nil
 	row._idx = nil
 	row._dailySummary = nil
 	row._priceRes = nil
-	row._baseInfo = nil
-	if not pRec then row._staticDemand = nil end
+	if not keepBase then row._baseInfo = nil end
+	row._staticDemand = nil
+	row._craftMinSkill = nil
+	row._isLevelingDump = nil
+	row._craftWickHigh = nil
+	row._craftThinMajor = nil
+	row._craftCrash = nil
+	row._histUpperWicks = nil
+	row._histLowerWicks = nil
+	row._histSupportDays = nil
+	row._dynFlags = nil
+	row._baseIlvl = nil
+	if rawget(row, "fairClearPrice") == safeCap then row.fairClearPrice = nil end
+	if (row.priceTier or 4) <= 3 and rawget(row, "avgSellCopper") == safeCap then row.avgSellCopper = nil end
+	if rawget(row, "wallCap") == safeCap then row.wallCap = nil end
+	if rawget(row, "craftRiskCode") == "CRAFT_OK" then row.craftRiskCode = nil end
+	if row.isCraftedGlut ~= true then row.isCraftedGlut = nil end
+	if row.isBelowMatSteal ~= true then row.isBelowMatSteal = nil end
+	if (row.histDays or 0) == 0 then row.histDays = nil end
+	if (row.wickFlags or 0) == 0 then row.wickFlags = nil end
+	if row.isLowballVerify ~= true then row.isLowballVerify = nil end
+
+	-- Mutate cand in-place omitting default & __index-derived values (keeps peak & post keys <= 56 < 61 < 64!)
+	row._nameLower = string_lower(row.name or "")
+	row.personalKey = pKey
+	row.suffixTier = suffixTier
+	row.competitiveCount = (sw.competitiveCount ~= 1) and sw.competitiveCount or nil
+	row.sweepQty = (sw.sweepQty ~= 1) and sw.sweepQty or nil
+	if sw.hasLadder then
+		row.sweepExact = sw.sweepExact or nil
+		row.totalBuyCopper = sw.totalBuyCopper
+		row.sweepNetProfit = sw.sweepNetProfit
+		row.sweepTargetUnit = (sw.sweepTargetUnit ~= (baseTarget or targetEvalPrice)) and sw.sweepTargetUnit or nil
+		row.sweepIsDepositTrap = sw.sweepIsDepositTrap or nil
+		if sw.maxBuyableRung ~= nil then row.maxBuyableRung = sw.maxBuyableRung end
+	else
+		row.sweepExact = nil
+	end
+	row.safeExitCap = safeCap
+	if baseTarget ~= targetEvalPrice then row.baseTarget = baseTarget else row.baseTarget = nil end
+	row.isCompCapped = (row.isCompCapped == true) or nil
+	-- All personal* & item empScore fields live on shared row._personalRec (0 extra keys on row!)
+	if not pRec then
+		row._personalRec = nil
+		if empScore ~= nil then
+			row.empScore = empScore
+			row.empScoreSource = empScoreSource
+			row.empEffSettled = empEffSettled
+			if empCohortSettled ~= nil then row.empCohortSettled = empCohortSettled end
+		end
+	elseif empScoreSource == "cohort" and empScore ~= nil then
+		row.empScore = empScore
+		row.empScoreSource = empScoreSource
+		if empCohortSettled ~= nil then row.empCohortSettled = empCohortSettled end
+	end
+	if listStatus ~= nil and not (listOverride ~= nil and listStatus == listOverride) then
+		row.listStatus = listStatus
+	else
+		row.listStatus = nil
+	end
+	if listReason ~= nil and not (listOverride ~= nil and listReason == ("manual_" .. tostring(listOverride))) then
+		row.listReason = listReason
+	end
+	if listOverride ~= nil then row.listOverride = listOverride end
+	if ucRec ~= nil then
+		row.undercutInfo = ucRec
+	end
+	row.isCraftedGlut = isGlut or nil
+	row.calDemandScore = calDemandScore
+	row.sellOddsPct = sellOddsPct
+	row.undercutRiskPct = (undercutRiskPct and undercutRiskPct > 0) and undercutRiskPct or nil
+	row.vendorSell = depRes.vendorSell
+	if depRes.depositUnknown then row.depositUnknown = true else row.depositUnknown = nil end
+	row.depPerRelist = depRes.depPerRelist
+	row.expRelists = expRelists
+	row.expRelistsSource = (expRelistsSource ~= "model") and expRelistsSource or nil
+	row.expFailedRelists = (expRelistsSource ~= "model") and depRes.expFailedRelists or nil
+	row.expDepositBurn = depRes.expDepositBurn
+	row.grossMargin = (depRes.depositUnknown or depRes.netProfit == nil) and depRes.grossMargin or nil
+	row.netProfit = depRes.netProfit
+	row.durationHours = (st.durationHours ~= 8) and st.durationHours or nil
+	if st.durationHours ~= 8 and depRes.dmr8h ~= nil and depRes.dmr8h > C.DMR_CAUTION_THRESHOLD then
+		row.dmr8h = depRes.dmr8h
+	end
+	if floorSafeOverride then
+		row.isDmrCaution = true
+	end
+	row.isDepositTrap = (depRes.isDepositTrap == true) or nil
+	if depRes.suggest2hHint == true then
+		row.suggest2hHint = true
+		row.expDepositBurn2h = depRes.expDepositBurn2h
+	end
+	if hardFloor and hardFloor > 0 then row.hardFloorCopper = hardFloor end
+	if floorSource and floorSource ~= "none" and floorSource ~= "vendor" then row.hardFloorSource = floorSource end
+	if hfTier and hfTier ~= "FLOOR_EXPOSED" then row.hardFloorTier = hfTier end
+	if hfNeedsHydration then row.needsLiveHydration = true end
+
+	-- Evaluate split UPWARD_WICK_BAIT trap & post-Pass-4b/5 confGrade (A/B/C/D)
+	local isBait, baitReason = H.evaluateBaitTrap(row, histUpperWicks, histSupportDays)
+	row.isBaitTrap = isBait or nil
+	row.baitReason = isBait and baitReason or nil
+
+	local pTier = row.priceTier or 4
+	local confGrade
+	if isBait or pTier >= 4 then
+		confGrade = "D"
+	elseif isGlut and (row.craftRiskCode == "LEVELING_DUMP" or row.craftRiskCode == "DUD_ROLL_DUMP") then
+		confGrade = "D"
+	elseif suffixTier == "D_trash" and not (pTier == 1 and (pRec and (pRec.soldCount or 0) >= 2)) then
+		confGrade = "D"
+	elseif pTier == 1 then
+		confGrade = (pRec and (pRec.soldCount or 0) >= 2 and (row.histDays or 0) >= 3) and "A" or "B"
+	elseif pTier == 2 then
+		local cleanT2 = (row.histDays or 0) >= 3 and row.singleSellerAsk ~= true and isBounded
+		if cleanT2 and ((row.wickFlags or 0) == 0 or isVerifiedLowball) and sellOddsPct >= ((st.durationHours == 2) and 6 or 15) then
+			confGrade = "B"
+		elseif row.singleSellerAsk == true and sellOddsPct < 8 then
+			confGrade = "D"
+		else
+			confGrade = "C"
+		end
+	else
+		confGrade = (suffixTier == "C_weak" or suffixTier == "D_trash") and "D" or "C"
+	end
+	row.confGrade = confGrade
+	if getmetatable(row) ~= C.ROW_DEFAULT_MT then setmetatable(row, C.ROW_DEFAULT_MT) end
+
+	local isOver = H.isRowOversupplied(row, st.maxStock)
+	row.isOversupplied = isOver or nil
+	local isReady = H.rowPassesReadyGate(row, st.readyGateOpts)
+	row.isReadyFlip = isReady or nil
 
 	st.rows[i] = row
-	setmetatable(row, C.ROW_DEFAULT_MT)
 	if (depRes.grossMargin and depRes.grossMargin > 0) or depRes.depositUnknown then
 		local pg = st.posGrossRows
 		pg[#pg + 1] = row
@@ -5389,7 +7249,7 @@ function H.buildPass5Row(st, i)
 	st.rowsByKey[row.variantKey] = row
 
 	st.tierCounts[row.priceTier] = (st.tierCounts[row.priceTier] or 0) + 1
-	if row.isDepositTrap or row.depositUnknown then
+	if row.isDepositTrap or row.depositUnknown or row.isBaitTrap then
 		st.trapCount = st.trapCount + 1
 	end
 	if row.depositUnknown then
@@ -5611,10 +7471,13 @@ function H.runDatasetSlice(st, allowYield, onProgress)
 			local cand = candidates[st.p2aIdx]
 			local iid = cand.itemID
 			cand._baseInfo = H.readBaseItemDemand(iid, econKey, st.baseDemandCache)
-			if cand.suffixID == 0 then
-				local prev = st.noSuffixAskByItem[iid]
-				if not prev or cand.buyCopper < prev then
-					st.noSuffixAskByItem[iid] = cand.buyCopper
+			if (cand.suffixID or 0) == 0 then
+				local minValid = math_max(100, (cand.vendorSell or 0) * 1.15)
+				if cand.buyCopper > minValid then
+					local prev = st.noSuffixAskByItem[iid]
+					if not prev or cand.buyCopper < prev then
+						st.noSuffixAskByItem[iid] = cand.buyCopper
+					end
 				end
 			end
 			local list = st.liveVariantsByItem[iid]
@@ -5624,12 +7487,22 @@ function H.runDatasetSlice(st, allowYield, onProgress)
 			end
 			list[#list + 1] = cand
 
-			local bList = st.asksByBracket[cand.levelBracket]
-			if not bList then
-				bList = {}
-				st.asksByBracket[cand.levelBracket] = bList
+			local q = cand.quality or 2
+			local bqKey = cand.levelBracket .. "|" .. tostring(q)
+			local bqList = st.asksByBracket[bqKey]
+			if not bqList then
+				bqList = {}
+				st.asksByBracket[bqKey] = bqList
 			end
-			bList[#bList + 1] = cand.buyCopper
+			bqList[#bqList + 1] = cand.buyCopper
+			if q == 2 then
+				local bList = st.asksByBracket[cand.levelBracket]
+				if not bList then
+					bList = {}
+					st.asksByBracket[cand.levelBracket] = bList
+				end
+				bList[#bList + 1] = cand.buyCopper
+			end
 
 			st.p2aIdx = st.p2aIdx + 1
 			if budgetReached(1) then
@@ -5646,7 +7519,7 @@ function H.runDatasetSlice(st, allowYield, onProgress)
 			local cand = candidates[st.p2bIdx]
 			local iid = cand.itemID
 			cand._staticDemand = H.computeStaticDemand(
-				cand.itemRec, iid, cand.itemLevel, cand.suffixID, nil, st.isWearableFn, st.schoolPowerFn
+				cand.itemRec, iid, cand.itemLevel or 0, cand.suffixID or 0, nil, st.isWearableFn, st.schoolPowerFn
 			)
 
 			local anchor = st.noSuffixAskByItem[iid]
@@ -5655,12 +7528,13 @@ function H.runDatasetSlice(st, allowYield, onProgress)
 			end
 			if not anchor or anchor <= 0 then
 				local bInfo = cand._baseInfo
+				local snapH = (bInfo and bInfo.snapHistorical) or 0
 				local snapMV = (bInfo and bInfo.snapMarketValue) or 0
-				anchor = (snapMV > 0) and snapMV or (bInfo and bInfo.baseMarketValue) or 0
+				anchor = (snapH > 0) and snapH or ((snapMV > 0) and snapMV or (bInfo and bInfo.baseMarketValue) or 0)
 			end
 			cand.baseAnchorCopper = anchor
 
-			local pRec = EFE.GetPersonalRecord(st.personalIndex, iid, cand.suffixID)
+			local pRec = EFE.GetPersonalRecord(st.personalIndex, iid, cand.suffixID or 0)
 			cand._personalRec = pRec
 			local t12 = EFE.ResolveAverageSellPrice(cand, nil, pRec, st.bracketP75ByKey, st.minProfitCopper, {
 				skipTooltip = true,
@@ -5674,7 +7548,7 @@ function H.runDatasetSlice(st, allowYield, onProgress)
 				cand.avgSellCopper = t12.avgSellCopper
 				cand.targetEvalPrice = t12.avgSellCopper or 0
 				if (t12.baseTarget or cand.targetEvalPrice) ~= cand.targetEvalPrice then cand.baseTarget = t12.baseTarget end
-				cand.histDays = t12.histDays or 0
+				if (t12.histDays or 0) > 0 then cand.histDays = t12.histDays end
 				if t12.histMed ~= nil then cand.histMed = t12.histMed end
 				if (t12.maxDailyCount or 0) > 1 then cand.maxDailyCount = t12.maxDailyCount end
 				if t12.singleSellerAsk == true then cand.singleSellerAsk = true end
@@ -5682,8 +7556,11 @@ function H.runDatasetSlice(st, allowYield, onProgress)
 					cand.wallClamped = true
 					if t12.wallCap ~= nil then cand.wallCap = t12.wallCap end
 				end
-				cand.maxRelists = t12.maxRelists
-				cand.depositBudget = t12.depositBudget
+				if (t12.wickFlags or 0) > 0 then cand.wickFlags = t12.wickFlags end
+				if t12.isLowballVerify == true then cand.isLowballVerify = true end
+				if (t12._histUpperWicks or 0) > 0 then cand._histUpperWicks = t12._histUpperWicks end
+				if (t12._histLowerWicks or 0) > 0 then cand._histLowerWicks = t12._histLowerWicks end
+				if t12._histSupportDays ~= nil then cand._histSupportDays = t12._histSupportDays end
 			elseif t12.dailySummary then
 				cand._dailySummary = t12.dailySummary
 			end
@@ -5728,27 +7605,45 @@ function H.runDatasetSlice(st, allowYield, onProgress)
 					local tier = r.priceTier
 					local peerPrice = nil
 					local isT12 = false
-					if tier and tier <= 2 then
-						local p = r.fairClearPrice or r.avgSellCopper
-						if p and p > 0 then peerPrice = p; isT12 = true end
-					elseif (r.liveCount or 0) >= 2 then
-						local medC = r.liveMedC or 0
-						local secC = r.liveSecondC or 0
-						if medC > 0 then peerPrice = medC elseif secC > 0 then peerPrice = secC end
+					local isDirtyT2 = (tier == 2) and (
+						(r.singleSellerAsk == true)
+						or (r._histSupportDays ~= nil and r._histSupportDays < 2)
+						or ((r._histUpperWicks or 0) > 0)
+						or (r.isBaitTrap == true)
+					)
+					if not isDirtyT2 then
+						if tier and tier <= 2 then
+							local p = r.fairClearPrice or r.avgSellCopper
+							if p and p > 0 then peerPrice = p; isT12 = true end
+						elseif (r.liveCount or 1) >= 2 and (r.hasDepth == true) and not H.hasWickBit(r.wickFlags, C.WICK_UPPER_ASK2) then
+							local medC = r.liveMedC or 0
+							local secC = r.liveSecondC or 0
+							if medC > 0 then peerPrice = medC elseif secC > 0 then peerPrice = secC end
+						end
 					end
 					if peerPrice and peerPrice > 0 then
 						local minValid = math_max(100, (r.vendorSell or 0) * 1.15)
-						if peerPrice > minValid then
+						local tGroup = H.getHbTierGroup(r.suffixTier)
+						if peerPrice > minValid and tGroup ~= nil then
 							local lp = mlog(peerPrice)
+							local qBucket = ((r.quality or 2) >= 3) and "rare_plus" or "green"
 							acc.hbGLogSum = acc.hbGLogSum + lp
 							acc.hbGCnt = acc.hbGCnt + 1
 							if bracket then
-								hb2LogSum[bracket] = (hb2LogSum[bracket] or 0) + lp
-								hb2Cnt[bracket] = (hb2Cnt[bracket] or 0) + 1
+								local bkq = bracket .. "|" .. qBucket
+								hb2LogSum[bkq] = (hb2LogSum[bkq] or 0) + lp
+								hb2Cnt[bkq] = (hb2Cnt[bkq] or 0) + 1
+								if qBucket == "green" then
+									hb2LogSum[bracket] = (hb2LogSum[bracket] or 0) + lp
+									hb2Cnt[bracket] = (hb2Cnt[bracket] or 0) + 1
+								end
 								if cat then
-									local hk = bracket .. "|" .. cat
-									hb1LogSum[hk] = (hb1LogSum[hk] or 0) + lp
-									hb1Cnt[hk] = (hb1Cnt[hk] or 0) + 1
+									local hkTier = bracket .. "|" .. cat .. "|" .. qBucket .. "|" .. tGroup
+									hb1LogSum[hkTier] = (hb1LogSum[hkTier] or 0) + lp
+									hb1Cnt[hkTier] = (hb1Cnt[hkTier] or 0) + 1
+									local hkQ = bracket .. "|" .. cat .. "|" .. qBucket
+									hb1LogSum[hkQ] = (hb1LogSum[hkQ] or 0) + lp
+									hb1Cnt[hkQ] = (hb1Cnt[hkQ] or 0) + 1
 								end
 							end
 						end
@@ -5849,6 +7744,11 @@ function H.runDatasetSlice(st, allowYield, onProgress)
 					cand.wallClamped = true
 					if res.wallCap ~= nil then cand.wallCap = res.wallCap end
 				end
+				if (res.wickFlags or 0) > 0 then cand.wickFlags = res.wickFlags end
+				if res.isLowballVerify == true then cand.isLowballVerify = true end
+				if (res._histUpperWicks or 0) > 0 then cand._histUpperWicks = res._histUpperWicks end
+				if (res._histLowerWicks or 0) > 0 then cand._histLowerWicks = res._histLowerWicks end
+				if res._histSupportDays ~= nil then cand._histSupportDays = res._histSupportDays end
 				if res.peerCohort ~= nil then
 					cand.peerCohort = res.peerCohort
 					cand.peerCount = res.peerCount
@@ -5857,8 +7757,6 @@ function H.runDatasetSlice(st, allowYield, onProgress)
 					if res.peerColdStart == true then cand.peerColdStart = true end
 					cand.peerLabel = res.peerLabel
 				end
-				cand.maxRelists = res.maxRelists
-				cand.depositBudget = res.depositBudget
 			end
 			cand._dailySummary = nil
 			st.p3Idx = st.p3Idx + 1
@@ -5882,10 +7780,15 @@ function H.runDatasetSlice(st, allowYield, onProgress)
 			while st.p4aIdx <= nCand do
 				local cand = candidates[st.p4aIdx]
 				local cInfo = H.evaluateCraftedItem(cand.itemID, econKey, st.craftCache, st.ad, st.boeCat)
-				cand.hasRecipe = cInfo.hasRecipe
-				cand.craftCost = cInfo.craftCost
-				cand.baseCraftCost = cInfo.baseCraftCost
-				cand.craftPoolCount = cInfo.craftPoolCount
+				if cInfo.hasRecipe then
+					cand._craft = cInfo
+					if (cInfo.craftWickBits or 0) > 0 then
+						local wf = cand.wickFlags or 0
+						if H.hasWickBit(cInfo.craftWickBits, C.WICK_REAGENT_LOW) then wf = H.addWickBit(wf, C.WICK_REAGENT_LOW) end
+						if H.hasWickBit(cInfo.craftWickBits, C.WICK_REAGENT_HIGH) then wf = H.addWickBit(wf, C.WICK_REAGENT_HIGH) end
+						cand.wickFlags = wf
+					end
+				end
 				st.p4aIdx = st.p4aIdx + 1
 				if st.p4aIdx <= nCand and budgetReached(2) then
 					hitBudget = true
@@ -5897,13 +7800,6 @@ function H.runDatasetSlice(st, allowYield, onProgress)
 			pcall(ns.EndEval)
 		end
 		if not okPass4a then
-			for i = 1, nCand do
-				local cand = candidates[i]
-				if cand.hasRecipe == nil then
-					cand.hasRecipe = false
-					cand.craftPoolCount = 1
-				end
-			end
 			st.p4aIdx = nCand + 1
 		elseif hitBudget and st.p4aIdx <= nCand then
 			emitProgress(0.67 + 0.07 * (st.p4aIdx / math_max(1, nCand)), "pass4a")
@@ -5917,39 +7813,33 @@ function H.runDatasetSlice(st, allowYield, onProgress)
 			if allowYield and nCand > 400 then
 				if not st.p4bBuildBySlotLv then
 					st.p4bBuildBySlotLv = {}
+					st.p4bBuildBySlotCatLv = {}
+					st.p4bBuildL2Raw = {}
 					st.p4bBuildIdx = 1
 					st.ownCounts = st.ownCounts or H.buildOwnedActiveCounts(econKey)
 				end
 				local bySlotLv = st.p4bBuildBySlotLv
+				local bySlotCatLv = st.p4bBuildBySlotCatLv
+				local l2Raw = st.p4bBuildL2Raw
 				local ownCounts = st.ownCounts
 				while st.p4bBuildIdx <= nCand do
-					H.addCompBucketCandidate(bySlotLv, candidates[st.p4bBuildIdx], ownCounts)
+					H.addCompBucketCandidate(bySlotLv, candidates[st.p4bBuildIdx], ownCounts, bySlotCatLv, l2Raw)
 					st.p4bBuildIdx = st.p4bBuildIdx + 1
 					if st.p4bBuildIdx <= nCand and budgetReached(1) then
 						emitProgress(0.74 + 0.02 * (st.p4bBuildIdx / math_max(1, nCand)), "pass4b")
 						return false, nil
 					end
 				end
-				local sortFn = H.compTupleLess
-				for _, slotTbl in pairs(bySlotLv) do
-					for _, list in pairs(slotTbl) do
-						if #list > 1 then
-							table_sort(list, sortFn)
-						end
-					end
-				end
-				st.compBuckets = {
-					bySlotLv = bySlotLv,
-					_wSubsMap = st.wSubsMap or C.CLASS_WEAPON_SUBS,
-					_flat = true,
-				}
+				st.compBuckets = H.finalizeCompBuckets(bySlotLv, bySlotCatLv, l2Raw, st.wSubsMap or C.CLASS_WEAPON_SUBS, st.bracketP75ByKey)
 				st.p4bBuildBySlotLv = nil
+				st.p4bBuildBySlotCatLv = nil
+				st.p4bBuildL2Raw = nil
 				if budgetReached(16) then
 					emitProgress(0.76, "pass4b")
 					return false, nil
 				end
 			else
-				st.compBuckets = H.buildCompBuckets(candidates, st.ownCounts or H.buildOwnedActiveCounts(econKey))
+				st.compBuckets = H.buildCompBuckets(candidates, st.ownCounts or H.buildOwnedActiveCounts(econKey), st.bracketP75ByKey)
 			end
 		end
 		while st.p4bIdx <= nCand do
@@ -6064,6 +7954,18 @@ function EFE.ApplyViewFilters(dataset, opts)
 	local p75Map = ds.bracketP75ByKey
 	local depScratch = S.depScratch
 	local sweepScratch = S.sweepScratch
+	local sibCounts = nil
+	if forceRebuild and type(ds.rows) == "table" then
+		sibCounts = S.sibCountByItem
+		for k in pairs(sibCounts) do sibCounts[k] = nil end
+		local allRows = ds.rows
+		for j = 1, #allRows do
+			local r0 = allRows[j]
+			if r0 and r0.itemID then
+				sibCounts[r0.itemID] = (sibCounts[r0.itemID] or 0) + 1
+			end
+		end
+	end
 	for i = 1, #rows do
 		local row = rows[i]
 		if row then
@@ -6071,7 +7973,8 @@ function EFE.ApplyViewFilters(dataset, opts)
 				local buyCopper = row.buyCopper or 0
 				local depPerRelist = row.depPerRelist
 				local ahCutRate = row.ahCutRate or ds.ahCutRate or C.DEFAULT_FACTION_CUT
-				local p75 = p75Map and p75Map[row.levelBracket or "1_19"] or nil
+				local brk = row.levelBracket or "1_19"
+				local p75 = p75Map and (p75Map[brk .. "|" .. tostring(row.quality or 2)] or p75Map[brk]) or nil
 				local bracketCeiling = (p75 and p75 > 0) and math_floor(p75) or buyCopper
 				local depForTarget = (depPerRelist and depPerRelist > 0) and depPerRelist or C.MIN_DEPOSIT_COPPER
 				local fairClear = row.fairClearPrice or row.rawTarget or buyCopper
@@ -6083,42 +7986,61 @@ function EFE.ApplyViewFilters(dataset, opts)
 					compCapped = true
 				end
 				if testTargetCopper ~= row.testTargetCopper or compCapped ~= row.isCompCapped or o._force == true then
-					local maxRelists, depositBudget = H.computeStopLossBudget(testTargetCopper, buyCopper, depForTarget, ahCutRate)
-					row.isCompCapped = compCapped
-					row.rawTarget = fairClear
+					row.isCompCapped = compCapped or nil
 					row.bracketCeiling = bracketCeiling
-					row.testTargetCopper = testTargetCopper
+					row.testTargetCopper = (getmetatable(row) == C.ROW_DEFAULT_MT) and nil or testTargetCopper
 					row.safeExitCap = testTargetCopper
-					row.targetEvalPrice = testTargetCopper
-					row.baseTarget = testTargetCopper
-					row.maxRelists = maxRelists
-					row.depositBudget = depositBudget
+					row.targetEvalPrice = nil
+					row.fairClearPrice = (fairClear ~= testTargetCopper) and fairClear or nil
+					row.baseTarget = nil
+					row.maxRelists = nil
+					row.depositBudget = nil
 					row.priceTooltipLines = nil
-					-- P1: Recompute suffixPremium & isCraftedGlut when T4 targetEvalPrice changes
+					-- P1: Recompute suffixPremium & isCraftedGlut when T4 targetEvalPrice changes (baseListed preserved!)
 					H.computePass4cCand(row)
-					if not row.depositUnknown and row.vendorSell ~= nil then
-						H.computeDepositMetricsInto(
-							depScratch, row.vendorSell, buyCopper, testTargetCopper, row.durationHours,
-							row.expRelists, row.isNeutral, row.expRelistsSource, row._personalRec, nil
+					local grossT4 = math_floor(testTargetCopper * (1 - ahCutRate)) - buyCopper
+					if not row.depositUnknown and row.vendorSell ~= nil and (rawget(row, "expRelists") ~= nil or grossT4 > 0) then
+						local durH4 = row.durationHours or ds.durationHours or C.DEFAULTS.durationHours
+						local sufTier4 = row.suffixTier or H.getSuffixTier(row.suffixID or 0, row.canonicalSuffixName, row.category, row.effLv, row.subClassID)
+						local slotK4 = row.slotKey or H.getSlotKey(row.equipLoc, row.classID, row.subClassID, row.category)
+						local cal4 = H.computeCalibratedDemand(
+							row.liveCount or 1, row.quality, (testTargetCopper > 0) and testTargetCopper or buyCopper, row.vendorSell, slotK4, row.levelBracket, sufTier4, row.effLv
 						)
-						row.expFailedRelists = depScratch.expFailedRelists
+						local isBnd4 = (row.compCeilingCopper ~= nil and row.compCeilingCopper > 0) or (row.isCompCapped == true)
+						local liveSibs4 = (sibCounts and row.itemID and sibCounts[row.itemID]) or 1
+						local sOdds4, ucRisk4, eRel4, eRelSrc4, lamH4, uH4 = H.computeCompetingRisks(
+							cal4, durH4, 4, row._personalRec,
+							row.singleSellerAsk == true, row.histDays or 0, row.peerColdStart == true,
+							isBnd4, testTargetCopper, buyCopper, false,
+							row.baseSalesPerDay or 0, sufTier4, liveSibs4, math_max(0, (row.liveCount or 1) - 1), row.compSubCount or 0,
+							row.isCraftedGlut == true, row.craftMoatTier or 0
+						)
+						row.calDemandScore = cal4
+						row.sellOddsPct = sOdds4
+						row.undercutRiskPct = (ucRisk4 and ucRisk4 > 0) and ucRisk4 or nil
+						row.expRelists = eRel4
+						row.expRelistsSource = (eRelSrc4 ~= "model") and eRelSrc4 or nil
+						H.computeDepositMetricsInto(
+							depScratch, row.vendorSell, buyCopper, testTargetCopper, durH4,
+							eRel4, row.isNeutral or ds.isNeutral, eRelSrc4, row._personalRec, nil, lamH4, uH4
+						)
+						row.expFailedRelists = (rawget(row, "expRelistsSource") ~= nil) and depScratch.expFailedRelists or nil
 						row.expDepositBurn = depScratch.expDepositBurn
-						row.grossMargin = depScratch.grossMargin
+						row.grossMargin = (depScratch.depositUnknown or depScratch.netProfit == nil) and depScratch.grossMargin or nil
 						row.netProfit = depScratch.netProfit
-						row.roiPct = depScratch.roiPct
-						row.dmr = depScratch.dmr
-						row.dmr8h = depScratch.dmr8h
-						row.isDmrCaution = depScratch.isDmrCaution
-						row.isDmrSevere = depScratch.isDmrSevere
-						row.needsShortDuration = depScratch.needsShortDuration
-						row.isDepositTrap = depScratch.isDepositTrap
-						row.suggest2hHint = (depScratch.suggest2hHint == true)
-						row.hint2hText = depScratch.hint2hText
-						row.dmr2h = depScratch.dmr2h
-						row.netProfit2h = depScratch.netProfit2h
-						row.expDepositBurn2h = depScratch.expDepositBurn2h
-						row.dep2h = depScratch.dep2h
-						row.depositBonus = depScratch.depositBonus
+						row.roiPct = nil
+						row.dmr = (getmetatable(row) == C.ROW_DEFAULT_MT) and nil or depScratch.dmr
+						row.dmr8h = (durH4 ~= 8 and depScratch.dmr8h ~= nil and depScratch.dmr8h > C.DMR_CAUTION_THRESHOLD) and depScratch.dmr8h or nil
+						row.isDmrCaution = nil
+						row.isDmrSevere = nil
+						row.needsShortDuration = nil
+						row.isDepositTrap = (depScratch.isDepositTrap == true) or nil
+						row.suggest2hHint = (depScratch.suggest2hHint == true) or nil
+						row.hint2hText = nil
+						row.dmr2h = nil
+						row.netProfit2h = nil
+						row.expDepositBurn2h = (depScratch.suggest2hHint == true) and depScratch.expDepositBurn2h or nil
+						row.dep2h = nil
 					end
 				end
 			end
@@ -6133,19 +8055,18 @@ function EFE.ApplyViewFilters(dataset, opts)
 				H.computeSweepMetricsInto(
 					sweepScratch, row.liveLadder, row.buyCopper, row.liveCount or 1,
 					row.baseTarget or row.targetEvalPrice or 0, row.targetEvalPrice or 0,
-					depScratch, maxBuy, minProf, minRoi
+					depScratch, maxBuy, minProf, minRoi, row.compCeilingCopper
 				)
-				row.hasLadder = sweepScratch.hasLadder
-				row.sweepExact = sweepScratch.sweepExact
-				row.sweepQty = sweepScratch.sweepQty
+				row.sweepExact = sweepScratch.sweepExact or nil
+				row.sweepQty = (sweepScratch.sweepQty ~= 1) and sweepScratch.sweepQty or nil
 				row.totalBuyCopper = sweepScratch.totalBuyCopper
-				row.totalSellCopper = sweepScratch.totalSellCopper
+				row.totalSellCopper = nil
 				row.sweepNetProfit = sweepScratch.sweepNetProfit
-				row.sweepRoiPct = sweepScratch.sweepRoiPct
-				row.sweepTargetUnit = sweepScratch.sweepTargetUnit
-				row.sweepIsDepositTrap = sweepScratch.sweepIsDepositTrap
+				row.sweepRoiPct = nil
+				row.sweepTargetUnit = (sweepScratch.sweepTargetUnit ~= (row.baseTarget or row.safeExitCap)) and sweepScratch.sweepTargetUnit or nil
+				row.sweepIsDepositTrap = sweepScratch.sweepIsDepositTrap or nil
 				row.maxBuyableRung = sweepScratch.maxBuyableRung
-				row.competitiveCount = sweepScratch.competitiveCount
+				row.competitiveCount = (sweepScratch.competitiveCount ~= 1) and sweepScratch.competitiveCount or nil
 			end
 		end
 	end
@@ -6288,107 +8209,173 @@ function EFE.PatchHydratedVendorSell(dataset, itemIDSet)
 
 	local patched = 0
 	local rows = ds.rows
+	-- P2-2: Pre-count live siblings per itemID once (zero alloc via scratch table) for competing-risks parity
+	local sibCounts = S.sibCountByItem
+	for k in pairs(sibCounts) do sibCounts[k] = nil end
+	for i = 1, #rows do
+		local r0 = rows[i]
+		if r0 and r0.itemID then
+			sibCounts[r0.itemID] = (sibCounts[r0.itemID] or 0) + 1
+		end
+	end
 	for i = 1, #rows do
 		local row = rows[i]
 		if row and (row.depositUnknown == true or row.needsLiveHydration == true) and row.itemID and itemIDSet[row.itemID] == true then
-			local okV, vsRaw = pcall(getVendorSellFn, row.itemID, row.link, false)
-			local vs = okV and H.safeNum(vsRaw) or nil
+			local im = rawget(row, "_im")
+			local dynFlags = (im and im._dynFlags) or row._dynFlags or 0
+			local lnk = row.link
+			local isBareLink = H.isBareItemLink(lnk)
+			-- P1-2 (mk-17 EF-02): Never hydrate dynFlags > 0 items from bare "item:ID" / nil links or unverified returns
+			local canQuery = (dynFlags == 0) or (not isBareLink)
+			local vs = nil
+			if canQuery then
+				local okV, vsRaw, linkVerified = pcall(getVendorSellFn, row.itemID, lnk, false)
+				if okV and (dynFlags == 0 or linkVerified == true) then
+					vs = H.safeNum(vsRaw)
+				end
+			end
 			if vs ~= nil then
+				if getmetatable(row) == nil then
+					setmetatable(row, C.ROW_DEFAULT_MT)
+				end
 				vs = math_floor(vs)
 				local depPerRelist = H.computeForeverDeposit(vs, 1, row.durationHours, row.isNeutral)
 				local buyCopper = row.buyCopper or 0
 				local ahCutRate = row.ahCutRate or C.DEFAULT_FACTION_CUT
 				if row.priceTier == 4 then
-					local p75 = ds.bracketP75ByKey and H.safeNum(ds.bracketP75ByKey[row.levelBracket or "1_19"]) or nil
+					local brk = row.levelBracket or "1_19"
+					local p75 = ds.bracketP75ByKey and (H.safeNum(ds.bracketP75ByKey[brk .. "|" .. tostring(row.quality or 2)]) or H.safeNum(ds.bracketP75ByKey[brk])) or nil
 					local bracketCeiling = (p75 and p75 > 0) and math_floor(p75) or buyCopper
-					local testTargetCopper, fairClear, maxRelists, depositBudget, lines = H.computeTier4Plan(
+					local testTargetCopper, fairClear, _, _, lines = H.computeTier4Plan(
 						buyCopper, depPerRelist, ahCutRate, minProfit, bracketCeiling, row.fairClearPrice
 					)
 					local ceiling = H.safeNum(row.compCeilingCopper)
 					if ceiling and ceiling > 0 and ceiling < testTargetCopper then
 						testTargetCopper = math_floor(ceiling)
-						maxRelists, depositBudget = H.computeStopLossBudget(
-							testTargetCopper, buyCopper, (depPerRelist > 0) and depPerRelist or C.MIN_DEPOSIT_COPPER, ahCutRate
-						)
 						lines[#lines + 1] = string_format(
-							"Safe Exit Cap: 95%% of %s (%s) -> %s",
+							"Safe Exit Cap (%s): %s -> %s",
+							row.compCeilingSource or "Comp",
 							row.compCeilingSubName or "Comp",
-							H.formatCopperShort(row.compCeilingAsk or 0),
 							H.formatCopperShort(testTargetCopper)
 						)
 						row.isCompCapped = true
 					else
-						row.isCompCapped = false
+						row.isCompCapped = nil
 					end
-					row.fairClearPrice = fairClear
-					row.testTargetCopper = testTargetCopper
+					row.fairClearPrice = (fairClear ~= testTargetCopper) and fairClear or nil
+					row.testTargetCopper = nil
 					row.safeExitCap = testTargetCopper
-					row.targetEvalPrice = testTargetCopper
-					row.baseTarget = testTargetCopper
-					row.maxRelists = maxRelists
-					row.depositBudget = depositBudget
+					row.targetEvalPrice = nil
+					row.baseTarget = nil
+					row.maxRelists = nil
+					row.depositBudget = nil
 					row.priceTooltipLines = lines
 				else
-					local targetPrice = row.avgSellCopper or row.targetEvalPrice or 0
-					local maxRelists, depositBudget = H.computeStopLossBudget(
-						targetPrice, buyCopper, (depPerRelist > 0) and depPerRelist or C.MIN_DEPOSIT_COPPER, ahCutRate
-					)
-					row.maxRelists = maxRelists
-					row.depositBudget = depositBudget
+					row.maxRelists = nil
+					row.depositBudget = nil
 				end
 
-				local depRes = EFE.ComputeDepositMetrics(
-					vs, buyCopper, row.targetEvalPrice or 0, row.durationHours, row.expRelists, row.isNeutral, row.expRelistsSource, row._personalRec
-				)
-				row.vendorSell = depRes.vendorSell
-				row.vendorSellSource = "live"
-				row.depositUnknown = false
-				row.needsLiveHydration = false
-				row.depPerRelist = depRes.depPerRelist
-				row.expFailedRelists = depRes.expFailedRelists
-				row.expDepositBurn = depRes.expDepositBurn
-				row.grossMargin = depRes.grossMargin
-				row.netProfit = depRes.netProfit
-				row.roiPct = depRes.roiPct
-				row.dmr = depRes.dmr
-				row.dmr8h = depRes.dmr8h
-				row.isDmrCaution = depRes.isDmrCaution == true
-				row.isDmrSevere = depRes.isDmrSevere == true
-				row.needsShortDuration = depRes.needsShortDuration == true
-				row.isDepositTrap = depRes.isDepositTrap
-				row.suggest2hHint = depRes.suggest2hHint == true
-				row.hint2hText = depRes.hint2hText
-				row.dmr2h = depRes.dmr2h
-				row.netProfit2h = depRes.netProfit2h
-				row.expDepositBurn2h = depRes.expDepositBurn2h
-				row.dep2h = depRes.dep2h
-				row.depositBonus = depRes.depositBonus
-				local suffixTier = H.getSuffixTier(row.suffixID, row.canonicalSuffixName)
+				-- P2 Ordering Fix (L6340): Recompute calibrated demand & competing-risks BEFORE ComputeDepositMetrics!
+				local suffixTier = row.suffixTier or H.getSuffixTier(row.suffixID or 0, row.canonicalSuffixName, row.category, row.effLv, row.subClassID)
 				local slotKey = row.slotKey or H.getSlotKey(row.equipLoc, row.classID, row.subClassID, row.category)
-				local calDemandScore, sellOddsPct = H.computeCalibratedDemand(
-					row.liveCount, row.quality, buyCopper, depRes.vendorSell, slotKey, row.levelBracket, suffixTier, row.effLv
+				local tgtEval = row.safeExitCap or row.targetEvalPrice or 0
+				local durHrs = row.durationHours or ds.durationHours or C.DEFAULTS.durationHours
+				local calDemandScore = H.computeCalibratedDemand(
+					row.liveCount or 1, row.quality, (tgtEval > 0) and tgtEval or buyCopper, vs, slotKey, row.levelBracket, suffixTier, row.effLv
+				)
+				local isBounded = (row.compCeilingCopper ~= nil and row.compCeilingCopper > 0) or (row.isCompCapped == true) or (row.priceTier == 1)
+				local isVerifiedLowball = (row.isLowballVerify == true and row.hasDepth == true and (row.liveSecondC or 0) >= tgtEval * 0.90)
+				local liveSibs = sibCounts[row.itemID] or 1
+				local sellOddsPct, undercutRiskPct, expRelists, expRelistsSource, lamH, uH = H.computeCompetingRisks(
+					calDemandScore, durHrs, row.priceTier or 4, row._personalRec,
+					row.singleSellerAsk == true, row.histDays or 0, row.peerColdStart == true,
+					isBounded, tgtEval, buyCopper, isVerifiedLowball,
+					row.baseSalesPerDay or 0, suffixTier, liveSibs, math_max(0, (row.liveCount or 1) - 1), row.compSubCount or 0,
+					row.isCraftedGlut == true, row.craftMoatTier or 0
 				)
 				row.calDemandScore = calDemandScore
-				row.demandScore = calDemandScore
+				row.demandScore = nil
 				row.sellOddsPct = sellOddsPct
+				row.undercutRiskPct = (undercutRiskPct and undercutRiskPct > 0) and undercutRiskPct or nil
+				row.expRelists = expRelists
+				row.expRelistsSource = (expRelistsSource ~= "model") and expRelistsSource or nil
+
+				local depRes = S.depScratch
+				H.computeDepositMetricsInto(
+					depRes, vs, buyCopper, tgtEval, durHrs, expRelists, row.isNeutral or ds.isNeutral, expRelistsSource, row._personalRec, nil, lamH, uH
+				)
+				-- Hard floor metrics with hydrated live vendorSell + FLOOR_SAFE reconciliation
+				local floorSafeOv = false
+				local cd = H.safeTbl(ns.CraftDefense)
+				if cd and type(cd.ComputeHardFloorMetrics) == "function" then
+					local hfOpts = S.hfOpts
+					hfOpts.econKey = ds.econKey
+					hfOpts.ahCutRate = ahCutRate
+					hfOpts.expDepositBurn = depRes.expDepositBurn or 0
+					hfOpts.vendorSell = depRes.vendorSell
+					hfOpts.vendorSellSource = "live"
+					hfOpts.dynFlags = dynFlags
+					hfOpts.classID = row.classID
+					hfOpts.quality = row.quality
+					hfOpts.ilvl = (im and im._baseIlvl) or nil
+					hfOpts.out = nil
+					local hf, fSrc, _, _, hfTier = cd.ComputeHardFloorMetrics(row.itemID, lnk, buyCopper, "live", hfOpts)
+					row.hardFloorCopper = (hf and hf > 0) and hf or nil
+					row.hardFloorSource = (fSrc and fSrc ~= "none" and fSrc ~= "vendor") and fSrc or nil
+					row.hardFloorRecoveryPct = nil
+					row.maxLossCopper = nil
+					row.hardFloorTier = (hfTier and hfTier ~= "FLOOR_EXPOSED") and hfTier or nil
+					if hfTier == "FLOOR_SAFE" and (row.quality or 2) == 2 and depRes.isDepositTrap == true
+						and depRes.suggest2hHint == true and depRes.dep2h ~= nil
+						and depRes.dep2h <= math_max(C.MIN_DEPOSIT_COPPER, math_floor((depRes.grossMargin or 0) * 0.25)) then
+						depRes.isDepositTrap = false
+						depRes.isDmrCaution = true
+						depRes.needsShortDuration = true
+						floorSafeOv = true
+					end
+				end
+
+				row.vendorSell = depRes.vendorSell
+				row.vendorSellSource = "live"
+				row.depositUnknown = nil
+				row.needsLiveHydration = nil
+				row.depPerRelist = depRes.depPerRelist
+				row.expFailedRelists = (expRelistsSource ~= "model") and depRes.expFailedRelists or nil
+				row.expDepositBurn = depRes.expDepositBurn
+				row.grossMargin = (depRes.depositUnknown or depRes.netProfit == nil) and depRes.grossMargin or nil
+				row.netProfit = depRes.netProfit
+				row.roiPct = nil
+				row.dmr = nil
+				row.dmr8h = (durHrs ~= 8 and depRes.dmr8h ~= nil and depRes.dmr8h > C.DMR_CAUTION_THRESHOLD) and depRes.dmr8h or nil
+				row.isDmrCaution = floorSafeOv or nil
+				row.isDmrSevere = nil
+				row.needsShortDuration = nil
+				row.isDepositTrap = (depRes.isDepositTrap == true) or nil
+				row.suggest2hHint = (depRes.suggest2hHint == true) or nil
+				row.hint2hText = nil
+				row.dmr2h = nil
+				row.netProfit2h = nil
+				row.expDepositBurn2h = (depRes.suggest2hHint == true) and depRes.expDepositBurn2h or nil
+				row.dep2h = nil
 
 				local sw = H.computeSweepMetrics(
-					row.liveLadder, buyCopper, row.liveCount or 1, row.baseTarget or row.targetEvalPrice or 0,
-					row.targetEvalPrice or 0, depRes, maxBuy, minProfit, minRoi
+					row.liveLadder, buyCopper, row.liveCount or 1, row.baseTarget or tgtEval,
+					tgtEval, depRes, maxBuy, minProfit, minRoi, row.compCeilingCopper
 				)
-				row.hasLadder = sw.hasLadder
-				row.sweepExact = sw.sweepExact
-				row.sweepQty = sw.sweepQty
-				row.totalBuyCopper = sw.totalBuyCopper
-				row.totalSellCopper = sw.totalSellCopper
-				row.sweepNetProfit = sw.sweepNetProfit
-				row.sweepRoiPct = sw.sweepRoiPct
-				row.sweepTargetUnit = sw.sweepTargetUnit
-				row.sweepIsDepositTrap = sw.sweepIsDepositTrap
-				row.maxBuyableRung = sw.maxBuyableRung
-				row.competitiveCount = sw.competitiveCount
-				row.isOversupplied = H.isRowOversupplied(row, maxStock)
-				row.isReadyFlip = H.rowPassesReadyGate(row, readyGateOpts)
+				row.sweepExact = sw.sweepExact or nil
+				row.sweepQty = (sw.sweepQty ~= 1) and sw.sweepQty or nil
+				if sw.hasLadder then
+					row.totalBuyCopper = sw.totalBuyCopper
+					row.totalSellCopper = nil
+					row.sweepNetProfit = sw.sweepNetProfit
+					row.sweepRoiPct = nil
+					row.sweepTargetUnit = (sw.sweepTargetUnit ~= (row.baseTarget or tgtEval)) and sw.sweepTargetUnit or nil
+					row.sweepIsDepositTrap = sw.sweepIsDepositTrap or nil
+					row.maxBuyableRung = sw.maxBuyableRung
+				end
+				row.competitiveCount = (sw.competitiveCount ~= 1) and sw.competitiveCount or nil
+				row.isOversupplied = H.isRowOversupplied(row, maxStock) or nil
+				row.isReadyFlip = H.rowPassesReadyGate(row, readyGateOpts) or nil
 				patched = patched + 1
 			end
 		end
@@ -6402,7 +8389,7 @@ function EFE.PatchHydratedVendorSell(dataset, itemIDSet)
 		for i = 1, #rows do
 			local row = rows[i]
 			if row then
-				if row.isDepositTrap or row.depositUnknown then
+				if row.isDepositTrap or row.depositUnknown or row.isBaitTrap then
 					trapCount = trapCount + 1
 				end
 				if row.depositUnknown then
@@ -6544,7 +8531,7 @@ function EFE.BuildOverviewGroups(dataset, groupBy, filterOpts)
 			elseif tier == 4 then
 				b.tier4Count = b.tier4Count + 1
 			end
-			if r.isDepositTrap == true or r.depositUnknown == true then
+			if r.isDepositTrap == true or r.depositUnknown == true or r.isBaitTrap == true then
 				b.trapCount = b.trapCount + 1
 			end
 			if H.rowPassesReadyGate(r, gateOpts) then
@@ -6691,8 +8678,12 @@ function EFE.FilterAndSortOpportunities(dataset, filterOpts, sortOpts)
 			end
 			local useSweep = (r.sweepExact == true and (H.safeNum(r.sweepQty) or 0) >= 2 and H.safeNum(r.sweepNetProfit, true) ~= nil)
 			local effTrap = useSweep and (r.sweepIsDepositTrap == true) or (r.isDepositTrap == true)
-			if ok and hideTraps and (effTrap or r.depositUnknown == true) then
-				ok = false
+			if ok and hideTraps then
+				if r.isBaitTrap == true or r.depositUnknown == true then
+					ok = false
+				elseif effTrap and not (r.isLowballVerify == true and r.hasDepth ~= true) then
+					ok = false
+				end
 			end
 			if ok and hideGlut and r.isCraftedGlut == true then
 				ok = false
@@ -6788,6 +8779,40 @@ function EFE.SortOpportunityRows(rows, sortOpts, sweepMode)
 				return (a.variantKey or "") < (b.variantKey or "")
 			end)
 		end
+	elseif (col == "netProfit" or col == "sweepNetProfit") and not asc then
+		-- Trust-tiered default descending profit sort: Verified Conf A/B bounded first -> Speculative Conf C -> Conf D / Bait last
+		local function trustRank(r)
+			if not r then return 4 end
+			if r.isBaitTrap == true or r.confGrade == "D" or (r.priceTier or 4) >= 4 then
+				return 3
+			end
+			local bounded = (r.compCeilingCopper ~= nil and r.compCeilingCopper > 0) or (r.isCompCapped == true) or (r.priceTier == 1)
+			if (r.confGrade == "A" or r.confGrade == "B") and bounded and r.isLowballVerify ~= true then
+				return 1
+			end
+			return 2
+		end
+		table_sort(out, function(a, b)
+			local ra, rb = trustRank(a), trustRank(b)
+			if ra ~= rb then return ra < rb end
+			local va, vb = a[col], b[col]
+			if va == vb then return (a.variantKey or "") < (b.variantKey or "") end
+			if va == nil then return false end
+			if vb == nil then return true end
+			return va > vb
+		end)
+	elseif col == "confGrade" then
+		table_sort(out, function(a, b)
+			local cmp = H.compareWithNilLast(a.confGrade, b.confGrade, asc)
+			if cmp ~= 0 then return cmp < 0 end
+			local pa, pb = a.netProfit, b.netProfit
+			if pa ~= pb then
+				if pa == nil then return false end
+				if pb == nil then return true end
+				return pa > pb
+			end
+			return (a.variantKey or "") < (b.variantKey or "")
+		end)
 	elseif col == "netProfit" or col == "buyCopper" or col == "dmr" or col == "targetEvalPrice"
 		or col == "safeExitCap" or col == "fairClearPrice" or col == "calDemandScore"
 		or col == "sellOddsPct" or col == "demandScore" or col == "effLv" or col == "liveCount"
@@ -7376,6 +9401,9 @@ function EFE.InvalidateCacheOnly()
 	S.suffixNameAdLoaded = false
 	S.suffixTierCache = {}
 	S.p2cAcc = nil
+	if ns.CraftDefense and type(ns.CraftDefense.ClearCache) == "function" then
+		ns.CraftDefense.ClearCache()
+	end
 	return true
 end
 
