@@ -2996,6 +2996,8 @@ function MinimizedBar.Ensure(panel, appRef)
 				end
 			end
 		elseif ev == "GLOBAL_MOUSE_DOWN" and state.drawerOpen then
+			local T = getTheme()
+			if T and T.IsMouseOverDropDown and T.IsMouseOverDropDown() then return end
 			if not isMouseOverFrame(state.drawer)
 				and not isMouseOverFrame(state.pill and state.pill.toolsBtn) then
 				MinimizedBar.CloseDrawer()

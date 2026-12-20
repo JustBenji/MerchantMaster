@@ -762,6 +762,28 @@ do
 		check(dd1:IsShown(), "UI-001: Re-opened ddMenu for owner OnHide check")
 		ddOwn1:Hide()
 		check(not dd1:IsShown(), "UI-001: Hiding owner frame dismisses orphaned ddMenu")
+		-- IsMouseOverDropDown & _dropDownMenu compatibility alias
+		check(Theme._dropDownMenu == dd1, "IsMouseOverDropDown: Theme._dropDownMenu aliases GetDropDownMenu()")
+		check(type(Theme.IsMouseOverDropDown) == "function" and Theme.IsMouseOverDropDown() == false,
+			"IsMouseOverDropDown: returns false when menu hidden")
+		ddOwn1:Show()
+		Theme.OpenDropDown(ddOwn1, { { key = "a", label = "Alpha" }, { key = "b", label = "Beta" } }, "a", function() end)
+		local origDdO = dd1.IsMouseOver
+		local origBgO = dd1._appleBg and dd1._appleBg.IsMouseOver or nil
+		local origR2O = dd1.rows[2] and dd1.rows[2].IsMouseOver or nil
+		dd1.IsMouseOver = function() return false end
+		if dd1._appleBg then dd1._appleBg.IsMouseOver = function() return false end end
+		dd1.rows[2].IsMouseOver = function() return false end
+		check(Theme.IsMouseOverDropDown() == false, "IsMouseOverDropDown: returns false when neither menu nor rows hovered")
+		dd1.IsMouseOver = function() return true end
+		check(Theme.IsMouseOverDropDown() == true, "IsMouseOverDropDown: returns true when ddMenu hovered")
+		dd1.IsMouseOver = function() return false end
+		dd1.rows[2].IsMouseOver = function() return true end
+		check(Theme.IsMouseOverDropDown() == true, "IsMouseOverDropDown: returns true when only a shown row is hovered")
+		dd1.IsMouseOver = origDdO
+		if dd1._appleBg then dd1._appleBg.IsMouseOver = origBgO end
+		dd1.rows[2].IsMouseOver = origR2O
+		dd1:Hide()
 		_G.InCombatLockdown = origInCombat
 	end
 

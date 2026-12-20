@@ -5980,6 +5980,7 @@ function Theme.OpenDropDown(owner, options, currentKey, onPick, minWidth, ddOpts
 		ddCatcher:Hide()
 
 		ddMenu = CreateFrame("Frame", nil, UIParent)
+		Theme._dropDownMenu = ddMenu
 		ddMenu:SetFrameStrata("FULLSCREEN_DIALOG")
 		ddMenu:SetFrameLevel(25)
 		ddMenu:EnableMouse(true)
@@ -6228,6 +6229,28 @@ end
 
 function Theme.GetDropDownMenu()
 	return ddMenu
+end
+
+function Theme.IsMouseOverDropDown()
+	local function over(f)
+		if not (f and f.IsShown and f:IsShown()) then return false end
+		if f.IsMouseOver then
+			local ok, hit = pcall(f.IsMouseOver, f)
+			if ok and hit then return true end
+		end
+		return false
+	end
+	if ddMenu and ddMenu:IsShown() then
+		if over(ddMenu) or over(ddMenu._appleBg) then return true end
+		local rows = ddMenu.rows
+		if rows then
+			for i = 1, #rows do
+				if over(rows[i]) then return true end
+			end
+		end
+	end
+	if over(_G.DropDownList1) or over(_G.DropDownList2) then return true end
+	return false
 end
 
 function Theme.CloseDropDown()

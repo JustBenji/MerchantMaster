@@ -1478,6 +1478,7 @@ function uiCache.attachPopoverDismiss(pop, anchorOrFn, onClose, onHideExtra)
                 uiCache.enableEscape(self)
             end
         elseif event == 'GLOBAL_MOUSE_DOWN' then
+            if ns.Theme and ns.Theme.IsMouseOverDropDown and ns.Theme.IsMouseOverDropDown() then return end
             local anchor = type(anchorOrFn) == 'function' and anchorOrFn(self) or anchorOrFn
             if not isMouseOverFrame(self) and not isMouseOverFrame(anchor) then
                 onClose()

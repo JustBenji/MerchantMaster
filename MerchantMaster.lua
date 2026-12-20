@@ -7441,7 +7441,8 @@ end
 		elseif ev == "GLOBAL_MOUSE_DOWN" then
 			if not self:IsShown() then return end
 			if isPopMouseOver(self) or isPopMouseOver(self._anchorBtn) or isPopMouseOver(toolsBtn) then return end
-			local dd = ns.Theme and ns.Theme._dropDownMenu
+			if ns.Theme and ns.Theme.IsMouseOverDropDown and ns.Theme.IsMouseOverDropDown() then return end
+			local dd = ns.Theme and ((ns.Theme.GetDropDownMenu and ns.Theme.GetDropDownMenu()) or ns.Theme._dropDownMenu)
 			if dd and isPopMouseOver(dd) then return end
 			self:Hide()
 		end
@@ -24765,6 +24766,7 @@ end
 				enableRepPopEsc()
 			end
 		elseif event == "GLOBAL_MOUSE_DOWN" then
+			if ns.Theme and ns.Theme.IsMouseOverDropDown and ns.Theme.IsMouseOverDropDown() then return end
 			if not isOverRepWidget(self) and not isOverRepWidget(repColSettingsBtn) then
 				app.toggleRepColumnSettings(false)
 			end

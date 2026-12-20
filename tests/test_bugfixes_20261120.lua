@@ -380,6 +380,52 @@ end
 	onEv(pop, "GLOBAL_MOUSE_DOWN")
 	check(not pop:IsShown(), "UIUX-48/CORE-006: GLOBAL_MOUSE_DOWN outside closes sidebarOptionsHost")
 
+	-- Extended dropdown click-outside guard: clicking rows extending outside FILTERS frame (e.g. Master Chef 5/5) must work
+	local mcBtn = app.ui.superListMasterChefBtn
+	check(mcBtn ~= nil, "FILTERS dropdown: superListMasterChefBtn exists")
+	local origMCVal = MerchantMasterDB.superListMasterChef
+	local origPopOver = pop.IsMouseOver
+	local origAnchorOver = pop._anchorBtn and pop._anchorBtn.IsMouseOver or nil
+	pop.IsMouseOver = function() return false end
+	if pop._anchorBtn then pop._anchorBtn.IsMouseOver = function() return false end end
+	if app.openSidebarPopover then app.openSidebarPopover("filters", nil) else pop:Show() end
+	local mcClick = mcBtn:GetScript("OnClick")
+	check(type(mcClick) == "function", "FILTERS dropdown: superListMasterChefBtn has OnClick")
+	mcClick(mcBtn, "LeftButton")
+	local dd = ns.Theme and ns.Theme.GetDropDownMenu and ns.Theme.GetDropDownMenu()
+	check(dd and dd:IsShown() and dd.rows and dd.rows[7], "FILTERS dropdown: Master Chef menu opened with 7th row (5/5)")
+	local row7 = dd.rows[7]
+	local origDdOver = dd.IsMouseOver
+	local origBgOver = dd._appleBg and dd._appleBg.IsMouseOver or nil
+	local origRowOver = row7.IsMouseOver
+	dd.IsMouseOver = function() return false end
+	if dd._appleBg then dd._appleBg.IsMouseOver = function() return false end end
+	row7.IsMouseOver = function() return true end
+	onEv(pop, "GLOBAL_MOUSE_DOWN")
+	check(pop:IsShown() and dd:IsShown(), "FILTERS dropdown: clicking extended row 5/5 (only row hovered) keeps popover and menu open")
+	dd.IsMouseOver = function() return true end
+	row7.IsMouseOver = function() return false end
+	onEv(pop, "GLOBAL_MOUSE_DOWN")
+	check(pop:IsShown() and dd:IsShown(), "FILTERS dropdown: clicking extended dropdown frame keeps popover and menu open")
+	row7:GetScript("OnClick")(row7, "LeftButton")
+	check(MerchantMasterDB.superListMasterChef == 5 and mcBtn:GetText() == "Master Chef: 5/5 (+50%)",
+		"FILTERS dropdown: clicking 5/5 row updates DB and button text (got " .. tostring(MerchantMasterDB.superListMasterChef) .. " / " .. tostring(mcBtn:GetText()) .. ")")
+	-- Clicking outside BOTH popover and dropdown still closes both cleanly
+	mcClick(mcBtn, "LeftButton")
+	check(dd:IsShown(), "FILTERS dropdown: re-opened menu for outside-click test")
+	dd.IsMouseOver = function() return false end
+	row7.IsMouseOver = function() return false end
+	onEv(pop, "GLOBAL_MOUSE_DOWN")
+	check(not pop:IsShown() and not dd:IsShown(), "FILTERS dropdown: GLOBAL_MOUSE_DOWN outside both popover and menu closes both")
+	-- Restore mocks and DB
+	pop.IsMouseOver = origPopOver
+	if pop._anchorBtn then pop._anchorBtn.IsMouseOver = origAnchorOver end
+	dd.IsMouseOver = origDdOver
+	if dd._appleBg then dd._appleBg.IsMouseOver = origBgOver end
+	row7.IsMouseOver = origRowOver
+	MerchantMasterDB.superListMasterChef = origMCVal
+	if app.syncSuperListLegacyControls then app.syncSuperListLegacyControls() end
+
 	-- UIUX-49: outlierSelectedIcon cropped to 0.08..0.92
 	local tc = app.ui.outlierSelectedIcon and app.ui.outlierSelectedIcon._texCoord
 	if tc then
